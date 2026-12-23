@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import type { GitNewObject } from "fast-fs-hash";
 import { GitRepository } from "fast-fs-hash";
-import { afterAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeEach, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
 import { BOTH_FORMATS } from "./_git-cases";
@@ -284,11 +284,11 @@ describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
     expect(fsck()).toBe("");
   });
 
-  it("lets two processes write the same objects at once", async () => {
+  it.each([true, false])("lets two processes write the same objects at once, fresh: %s", async (fresh) => {
     const loose = Array.from({ length: 30 }, (_unused, i) => [`loose ${i}`]);
     const packed = Array.from({ length: 3 }, (_unused, i) => ["a", "b", "c"].map((name) => `${name}${i}`));
     const calls = [...loose, ...packed];
-    const args = JSON.stringify({ mode: "write-same-objects", root, calls });
+    const args = JSON.stringify({ mode: "write-same-objects", root, calls, fresh });
     const children = [0, 1].map(() => spawn(process.execPath, [HELPER, args], { stdio: ["pipe", "pipe", "inherit"] }));
     const ended = children.map((child) => once(child, "exit"));
     await Promise.all(children.map((child) => once(child.stdout, "data")));
@@ -325,6 +325,7 @@ describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
     const child = spawn(process.execPath, [HELPER, JSON.stringify({ mode: "write-objects", root })], {
       stdio: "inherit",
     });
+    onTestFinished(() => void child.kill("SIGKILL"));
     const ended = once(child, "exit");
     const half = () => readdirSync(pack).some((name) => name.startsWith("tmp_"));
     while (child.exitCode === null && !half()) {

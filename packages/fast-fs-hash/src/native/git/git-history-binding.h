@@ -492,9 +492,9 @@ namespace fast_fs_hash {
     bool told = false;
   };
 
-  /** (handle, types[], bodies[]); types: GIT_OBJECT_* */
+  /** (handle, types[], bodies[], fresh); types: GIT_OBJECT_* */
   struct GitWriteObjectsCall : GitWriteCall {
-    explicit GitWriteObjectsCall(const Napi::CallbackInfo & info) {
+    explicit GitWriteObjectsCall(const Napi::CallbackInfo & info) : fresh(arg_true_(info[3])) {
       const auto types = info[1].As<Napi::Array>();
       const auto bodies = info[2].As<Napi::Array>();
       this->objects.resize(types.Length());
@@ -514,10 +514,11 @@ namespace fast_fs_hash {
     }
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
-      this->told = git_write_objects_run(repository, this->objects, this->answer);
+      this->told = git_write_objects_run(repository, this->objects, this->fresh, this->answer);
     }
 
     std::vector<GitNewObject> objects;
+    bool fresh;
   };
 
   /** (handle, ours, theirs, base or undefined, favorTheirs) → GitWriteCall's, its string the tree's id, then each path
@@ -636,8 +637,17 @@ namespace fast_fs_hash {
     std::string id;
   };
 
+  static Napi::Value bindGitSyncsForTests(const Napi::CallbackInfo & info) {
+    const auto syncs = Napi::Array::New(info.Env(), std::size(git_syncs_));
+    for (uint32_t i = 0; i < std::size(git_syncs_); ++i) {
+      syncs.Set(i, git_syncs_[i].load(std::memory_order_relaxed));
+    }
+    return syncs;
+  }
+
   static void git_history_exports(Napi::Object & exports) {
     using For = GitRevisions::For;
+    exports.Set("gitSyncsForTests", Napi::Function::New(exports.Env(), bindGitSyncsForTests));
     git_export_<GitHistoryCall<git_resolve_call_, GIT_REV_PARSE>>(exports, "gitResolve");
     git_export_<GitReadCall>(exports, "gitRead");
     git_export_<GitWriteObjectsCall>(exports, "gitWriteObjects");

@@ -1172,13 +1172,17 @@ const [tree] = repository.writeObjectsSync([{ type: "tree", data: entry }])!;
 - `data` is stored byte for byte. What `git hash-object` refuses (a tree out of order, a commit without its author, an
   entry macOS or Windows may take for `.git`) and an object over 1 GiB throw a `TypeError` before anything is written. Whether the objects a tree, commit or tag names
   are there is not checked: they may come in the same call, in any order.
-- One or two new objects are a file each; three or more are one pack, two files, a new pack begun past 64 MiB.
+- It writes as git does in a repository in use: a file for each new object, or one pack from `fetch.unpackLimit` or
+  `transfer.unpackLimit` (100) on, synced as `core.fsync` and `core.fsyncMethod` say, with `core.sharedRepository`'s
+  modes. By default git syncs a pack and not a file of one object, which a power cut may then lose; so here.
+- An object already there, in a pack or an alternate too, is not written but made young, as git's upkeep deletes one no
+  ref leads to once it is two weeks old.
+- `{ fresh: true }` is for a repository you have just made, such as a test's fixture: three new objects or more are one
+  pack, two files, nothing waits for the disk, and that config is not followed. In a repository in use many small packs
+  would pile up.
+- A pack ends past 64 MiB, and another begins.
 - A file that cannot be written throws an `Error` with the system's `code`; the call may be made again. Where the process
   is killed half way, git reads all it had.
-- For now it is for a repository you have just made, such as a test's fixture: say so with `{ fresh: true }`, which keeps
-  this quick form once the default is one for a repository in use. In one people work in, many small packs may
-  pile up until git's upkeep joins them, `core.sharedRepository` is not followed, and a power cut may lose or damage what
-  was written just before, as no write waits for the disk.
 
 #### Git index written
 
@@ -1196,8 +1200,8 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 - Write the objects first: an entry whose blob is not in the repository throws a `TypeError` before anything is written,
   as does a path git refuses. A submodule's commit need not be there. Where a tree, one of a folder in it or
   an entry's blob is gone that a partial clone may fetch, the answer is `null` and nothing is written.
-- For now it is for a repository you have just made, as `writeObjects()` is: a sparse checkout is not
-  followed, and a file only a filter's program can tell looks changed until `git status` or
+- For now it is for a repository you have just made: a sparse checkout is not followed, and a file only a filter's
+  program can tell looks changed until `git status` or
   `git update-index --refresh` has asked it.
 
 #### Git work tree reset
@@ -1228,7 +1232,7 @@ if (repository.resetWorkTreeSync(commit) === null) {
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an
   `Error` with its `code`: the files done so far stay, the index is the one of before, as git leaves them.
 - A file the tree does not have that the system will not delete stays, untracked, and the call goes on, as git's does.
-- It is for a repository you have just made, as `writeObjects()` is, with no other program changing the tree meanwhile.
+- It is for a repository you have just made, with no other program changing the tree meanwhile.
 
 #### Git pathspecs
 
