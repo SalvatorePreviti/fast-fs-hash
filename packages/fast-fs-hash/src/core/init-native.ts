@@ -866,7 +866,7 @@ export interface BindingExportNative {
   fileLockWaitId(this: void): number;
   /**
    * As fileLockTake, once the lock is had or cannot be, and after one that answered 0; `id`: for fileLockCancel.
-   * `mark`: a slot held, shared, while it waits, in whichever file that is; under 0: none.
+   * `mark`: a slot held, shared, while it waits, in whichever file that is.
    */
   fileLockWait(this: void, path: number, key: string, shared: boolean, id: number, mark: number): Promise<number>;
   /** The wait resolves to 0, unless it was settled before. */
