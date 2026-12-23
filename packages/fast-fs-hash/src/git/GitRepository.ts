@@ -31,7 +31,7 @@ import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitVariables } from "./git-env";
 import { gitRepositoryEnv, programEnv } from "./git-env";
-import { diffRecordsOf, linesOf, logRecordsOf, refListOf, refsOf, worktreesOf } from "./git-records";
+import { diffRecordsOf, linesOf, LOG_FIELDS, logRecordsOf, refListOf, refsOf, worktreesOf } from "./git-records";
 import type {
   GitAheadBehind,
   GitChangesOptions,
@@ -43,7 +43,8 @@ import type {
   GitDiffRecordsOptions,
   GitFileStatus,
   GitLogOptions,
-  GitLogRecord,
+  GitLogField,
+  GitLogRecordOf,
   GitLogRecordsOptions,
   GitMergedTree,
   GitMergeTreeOptions,
@@ -306,6 +307,20 @@ function revisionsOf(value: string | readonly string[]): readonly string[] {
 }
 
 const GIT_REVISION_REFUSAL = "git: a revision must be a string";
+
+/** The sum of LOG_FIELDS `options` ask for: a wrong one would silently be left out. */
+function logFieldsOf(options: GitLogRecordsOptions<GitLogField> | undefined): number {
+  const given: unknown = options?.fields ?? ["files"];
+  let sum = 0;
+  for (let i = 0, count = Array.isArray(given) ? given.length : 1; i < count; ++i) {
+    const field: unknown = Array.isArray(given) ? given[i] : undefined;
+    if (typeof field !== "string" || !Object.hasOwn(LOG_FIELDS, field)) {
+      throw new TypeError(`logRecords: fields must be an array of ${Object.keys(LOG_FIELDS).join(", ")}`);
+    }
+    sum |= LOG_FIELDS[field as GitLogField];
+  }
+  return sum;
+}
 
 /** The least digits of a short id, 0 for `core.abbrev`'s. */
 function digitsOf(options: GitShortIdOptions | undefined): number {
@@ -1662,24 +1677,25 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
-    return linesOf(this.#told("log", await gitLog(...this.#logArgs("log", options, 0))));
+    return linesOf(this.#told("log", (await gitLog(...this.#logArgs("log", options, 0, 0))) as Buffer | null));
   }
 
   /** {@link log} on the JS thread. */
   public logSync(options?: GitLogOptions): string[] | null {
-    return linesOf(this.#told("log", gitLogSync(...this.#logArgs("log", options, 0))));
+    return linesOf(this.#told("log", gitLogSync(...this.#logArgs("log", options, 0, 0)) as Buffer | null));
   }
 
   /**
-   * The commits {@link log} gives, each with the files it changed, as `git log --name-status -z --no-renames
-   * --ignore-submodules=untracked` tells them, or with `renames` `-M -l0`: of a commit with no parent (one a shallow
-   * clone was cut at too) every file, added; of a merge none, but with `firstParent` what differs from its first
-   * parent. Files are in the order of {@link diff}, by `diff.orderFile` too; the rest of git's `log.*` and `diff.*`
-   * config changes nothing but by a value git refuses, in the user's files too. It costs a {@link diff} of two trees
-   * for each commit given.
+   * The commits {@link log} gives, each with what `fields` names, by default the files it changed: these as
+   * `git log --name-status -z --no-renames --ignore-submodules=untracked` tells them, or with `renames` `-M -l0`: of a
+   * commit with no parent (one a shallow clone was cut at too) every file, added; of a merge none, but with
+   * `firstParent` what differs from its first parent. Files are in the order of {@link diff}, by `diff.orderFile` too;
+   * the rest of git's `log.*` and `diff.*` config changes nothing but by a value git refuses, in the user's files too.
+   * They cost a {@link diff} of two trees for each commit given.
    *
-   * `null` as {@link log}, where {@link diff} is by git's config or the files compared, and where a commit given or
-   * its first parent is gone and the commit-graph has it. A parent gone otherwise throws, whatever the `limit`.
+   * `null` as {@link log}, and with the files where {@link diff} is by git's config or the files compared, and where a
+   * commit given or its first parent is gone and the commit-graph has it. With the files a parent gone otherwise
+   * throws, whatever the `limit`.
    *
    * @example
    * ```ts
@@ -1687,22 +1703,26 @@ export class GitRepository {
    * for (const { id, files } of (await repository.logRecords({ since: day, maxParents: 1 })) ?? []) {
    *   console.log(id, files.map((file) => `${file.status} ${file.path}`));
    * }
+   * // The commit HEAD's history has of a tree, no file compared
+   * const same = (await repository.logRecords({ fields: ["tree"] }))?.find((commit) => commit.tree === tree);
    * ```
-   * @throws TypeError as {@link log}.
+   * @throws TypeError as {@link log}, and for `fields` that are no array of {@link GitLogField}.
    * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
-  public async logRecords(options?: GitLogRecordsOptions): Promise<GitLogRecord[] | null> {
-    return logRecordsOf(
-      this.#told("logRecords", await gitLog(...this.#logArgs("logRecords", options, options?.renames ? 2 : 1))),
-    );
+  public async logRecords<F extends GitLogField = "files">(
+    options?: GitLogRecordsOptions<F>,
+  ): Promise<GitLogRecordOf<F>[] | null> {
+    const fields = logFieldsOf(options);
+    return logRecordsOf<F>(this.#told("logRecords", await gitLog(...this.#logRecordsArgs(options, fields))), fields);
   }
 
   /** {@link logRecords} on the JS thread. */
-  public logRecordsSync(options?: GitLogRecordsOptions): GitLogRecord[] | null {
-    return logRecordsOf(
-      this.#told("logRecords", gitLogSync(...this.#logArgs("logRecords", options, options?.renames ? 2 : 1))),
-    );
+  public logRecordsSync<F extends GitLogField = "files">(
+    options?: GitLogRecordsOptions<F>,
+  ): GitLogRecordOf<F>[] | null {
+    const fields = logFieldsOf(options);
+    return logRecordsOf<F>(this.#told("logRecords", gitLogSync(...this.#logRecordsArgs(options, fields))), fields);
   }
 
   /**
@@ -1958,7 +1978,12 @@ export class GitRepository {
     return [this.#native, ours, theirs, base, favor === "theirs"];
   }
 
-  #logArgs(method: string, options: GitLogOptions | undefined, names: number): NativeGitLog {
+  #logRecordsArgs(options: GitLogRecordsOptions<GitLogField> | undefined, fields: number): NativeGitLog {
+    const names = (fields & LOG_FIELDS.files) === 0 ? 0 : options?.renames ? 2 : 1;
+    return this.#logArgs("logRecords", options, names, fields & ~LOG_FIELDS.files);
+  }
+
+  #logArgs(method: string, options: GitLogOptions | undefined, names: number, fields: number): NativeGitLog {
     refusePath(options, "from");
     const maxParents = Math.trunc(numberOf(method, options, "maxParents") ?? -1);
     const before = numberOf(method, options, "before");
@@ -1977,6 +2002,7 @@ export class GitRepository {
       options?.ancestryPath ?? false,
       options?.boundary ?? false,
       names,
+      fields,
     ];
   }
 }

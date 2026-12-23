@@ -612,10 +612,17 @@ export interface GitLogOptions {
   message?: string | undefined;
 }
 
-/** Options for {@link GitRepository.logRecords}: those of {@link GitRepository.log}, and how a rename is told. */
-export interface GitLogRecordsOptions extends GitLogOptions {
-  /** As in {@link GitDiffOptions}: a deleted and an added file at least half alike are one change, `R`. Default
-   *  `false`. */
+/** A field of {@link GitLogRecord} to ask {@link GitRepository.logRecords} for. */
+export type GitLogField = "parents" | "tree" | "commitTime" | "files";
+
+/** Options for {@link GitRepository.logRecords}: those of {@link GitRepository.log}, what to tell of each commit, and
+ *  how a rename is told. */
+export interface GitLogRecordsOptions<F extends GitLogField = "files"> extends GitLogOptions {
+  /** What each record has beside `id` and `boundary`; `[]`: nothing. `"files"` costs a diff for each commit; the others
+   *  no object read where git has a commit-graph. Default `["files"]`. */
+  fields?: readonly F[] | undefined;
+  /** With the field `"files"`, as in {@link GitDiffOptions}: a deleted and an added file at least half alike are one
+   *  change, `R`. Default `false`. */
   renames?: boolean | undefined;
 }
 
@@ -630,12 +637,23 @@ export interface GitLogFile {
   readonly oldPath: string | null;
 }
 
-/** A commit {@link GitRepository.logRecords} gives. */
+/** A commit {@link GitRepository.logRecords} gives, with every field it may be asked for: {@link GitLogRecordOf} has
+ *  those asked. */
 export interface GitLogRecord {
   /** Its whole id, 40 or 64 hex digits. */
   readonly id: string;
   /** Whether it is one that `boundary` added. */
   readonly boundary: boolean;
+  /** The ids of its parents as git sees them: those a graft or a replacement gives it, none where a shallow clone was
+   *  cut. */
+  readonly parents: readonly string[];
+  /** The id of its tree; of a replaced commit, its replacement's. */
+  readonly tree: string;
+  /** When it was committed, in milliseconds since 1970, by which git orders commits; 0 where its text names no time. */
+  readonly commitTime: number;
   /** What it changed; empty for a merge, but with `firstParent`, and for a commit of no change. */
   readonly files: readonly GitLogFile[];
 }
+
+/** A commit with the fields `F`, those asked. */
+export type GitLogRecordOf<F extends GitLogField> = Pick<GitLogRecord, "id" | "boundary" | F>;

@@ -79,6 +79,11 @@ namespace fast_fs_hash {
       return layer.names + (static_cast<size_t>(position - layer.first) * this->oidSize_);
     }
 
+    /** The id of its tree. */
+    const uint8_t * tree(uint32_t position) const noexcept {
+      return this->rowOf_(this->layerOf_(position), position) - this->oidSize_;
+    }
+
     /** The committer's time, as many of its bits as the file keeps: what git orders by. */
     uint64_t time(uint32_t position) const noexcept {
       return timeOf_(this->rowOf_(this->layerOf_(position), position));
