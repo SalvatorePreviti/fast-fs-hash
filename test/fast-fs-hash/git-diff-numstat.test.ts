@@ -64,12 +64,6 @@ async function countedAwaited(dir: string, options: GitDiffOptions): Promise<str
   return rowsOf(texts);
 }
 
-/** As {@link counted}, a git for each form: one asked for the counts and a patch at once begins the patch by the
- *  algorithm of the last file it counted. */
-async function countedApart(dir: string, options: GitDiffOptions): Promise<string[]> {
-  return rowsOf(await Promise.all(COUNTED.map((form) => cases.expectDiff(dir, { ...options, ...form }))));
-}
-
 /** The rows of {@link COUNTED}'s first two answers. */
 function rowsOf([numstat, renamed]: readonly (string | null)[]): string[] {
   const rows: string[] = [];
@@ -434,7 +428,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     const renamed = { from: first, to: second, renames: true, format: "numstat" } as const;
     expect(await cases.diff(dir, renamed), "git counts x to z by x's patience").toContain("12\t20\t\x00x\x00z\x00");
     const rows = ["1\t9\tw w2", "12\t20\tx z"];
-    expect(await countedApart(dir, { from: first, to: second, filter: "R" })).toEqual(rows);
+    expect(await counted(dir, { from: first, to: second, filter: "R" })).toEqual(rows);
     const other = cases.next(dir, (now) => cases.puts(now, { ".gitattributes": "w2 diff=alg\n" }));
     // w2's patience is a new path's: git counts with myers
     expect(await counted(other, { from: first, to: second, filter: "R" })).toEqual(["1\t9\tw w2", "1\t9\tx z"]);
@@ -461,7 +455,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     });
     const staged = { to: INDEX, format: "numstat" } as const;
     expect(await cases.diff(dir, staged)).toBe("0\t0\tu\x0012\t20\ty\x00");
-    expect(await countedApart(dir, { to: INDEX })).toEqual(["0\t0\tu", "12\t20\ty", "0\t0\tu", "12\t20\ty"]);
+    expect(await counted(dir, { to: INDEX })).toEqual(["0\t0\tu", "12\t20\ty", "0\t0\tu", "12\t20\ty"]);
     // by myers: patience takes out lines 4 to 23
     expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toContain("y\0@@ -3,0 +4 @@\n");
   });
@@ -531,7 +525,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.puts(dir, { ".git/order": "y\n" });
     configured('[diff]\n\torderFile = .git/order\n[diff "alg"]\n\talgorithm = patience\n');
     const ordered = ["1\t9\ty", "12\t20\tx"];
-    expect(await cases.keepAnswers(() => countedApart(dir, two))).toEqual([...ordered, ...ordered]);
+    expect(await cases.keepAnswers(() => counted(dir, two))).toEqual([...ordered, ...ordered]);
     // a driver no file counted names: git's default
     const unused = '[diff "unused"]\n\talgorithm = patience\n';
     configured(unused);
