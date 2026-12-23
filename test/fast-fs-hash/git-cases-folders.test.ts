@@ -168,14 +168,16 @@ describe("GitRepository.status of a folder with nothing tracked in it", () => {
     await expectTop("untracked");
   });
 
-  it("is unknown where git dies on a repository in it, whose common directory it cannot read", async () => {
+  it("is unknown where git dies on a repository in it that no file beside it decides before", async () => {
     const dir = cases.keptRepo({ t: "1\n" }, (dir) => {
-      nested(dir, ["holds/own"]);
-      cases.puts(dir, { "holds/own/.git/commondir": "" });
+      nested(dir, ["holds/own", "beside/own"]);
+      cases.puts(dir, { "holds/own/.git/commondir": "", "beside/own/.git/commondir": "", "beside/a": "" });
     });
-    expect(await cases.states(dir, ["holds"])).toBeNull();
-    const ours = cases.repository(dir).statusSync(["holds", "holds/own"].map((name) => `${dir}/${name}`));
-    expect(ours).toEqual(["unknown", "unknown"]);
+    for (const name of ["holds", "beside"]) {
+      expect(await cases.ask(dir, ["ls-files", "--others", name]), name).toBeNull(); // it cannot read the commondir
+    }
+    const paths = ["holds", "holds/own", "beside", "beside/own"].map((name) => `${dir}/${name}`);
+    expect(cases.repository(dir).statusSync(paths)).toEqual(["unknown", "unknown", "untracked", "unknown"]);
   });
 
   it("is unknown where git dies on a file of the rules, when what they leave out is asked for", async () => {

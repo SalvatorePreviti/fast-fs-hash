@@ -278,14 +278,11 @@ namespace fast_fs_hash {
     if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 && holding()) {
       return GIT_STATUS_TRACKED;
     }
-    const uint8_t link = git_win_link_(wide, attributes);
-    if (link == 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-      if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        return GIT_STATUS_UNKNOWN;  // a junction, which git reads as a folder (a link to one is a link: git lists it)
-      }
+    const GitEntryKind kind = git_entry_kind_(wide, attributes);
+    if (kind == GitEntryKind::FOLDER) {
       code = GIT_STATUS_FOLDER;
-    } else if (link == 2) {
-      return GIT_STATUS_UNKNOWN;
+    } else if (kind != GitEntryKind::FILE) {
+      return GIT_STATUS_UNKNOWN;  // a junction, which git reads as a folder (a link to one is a link: git lists it)
     }
 #else
     struct stat st{};

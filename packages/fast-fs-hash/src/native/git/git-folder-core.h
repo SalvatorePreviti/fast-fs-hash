@@ -24,7 +24,7 @@ namespace fast_fs_hash {
 
   /** What `folder` holds, the work tree's top (`top`) or below it, nothing of the index in it; another repository, by
    *  `gitDir` ours, counts as a file. With no `rules` any file is UNTRACKED. UNKNOWN where nothing beside a folder that
-   *  may not be listed tells. Read to its end only where all its files are ignored, or it has none. */
+   *  may not be listed tells. Read on past a file only where the rules leave that one out, not the folder it is in. */
   inline GitFolderHolds git_folder_holds_(
     const std::string & folder,
     bool top,

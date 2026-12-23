@@ -1239,6 +1239,19 @@ describe("GitRepository.config", () => {
         expect(ask(root, at(path)), `${path} from ${from}`).toEqual(entries);
         expect(ask(root, at(path), true), `${path} from ${from}`).toEqual([["a.b", "1"]]);
       }
+      // A path from where that git is installed, asked by the same PATH from two folders of one repository
+      const include = "%(prefix)/own.inc";
+      const own = cases.next(dir, (dir) => {
+        writeFileSync(join(dir, ".git/config"), `[include]\npath = ${include}\n`);
+        writeFileSync(join(dir, "sys/own.inc"), "[p]\nq = 1\n");
+      });
+      const installed = [
+        ["s.t", "1"],
+        ["include.path", include],
+        ["p.q", "1"],
+      ];
+      expect(["", "sys", ""].map((from) => ask(join(own, from), at("bin")))).toEqual([null, installed, null]);
+      expect(ask(own, at(`sys/bin:${sys}`))).toEqual(installed);
       // A git found there is judged as any other
       const script = cases.next(dir, (dir) => {
         writeFileSync(join(dir, "git"), '#!/bin/sh\nexec git "$@"\n', { mode: 0o755 });

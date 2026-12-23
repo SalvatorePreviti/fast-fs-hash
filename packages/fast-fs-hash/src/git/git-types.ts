@@ -102,9 +102,10 @@ export interface GitRepositoryInfo {
  * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of; a submodule
  *   git fails on; below a folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says
  *   where); a FIFO with no entry below it; in a folder the user may not enter or, for a file there not in the index,
- *   may not list, or a folder with no file but in such ones; on Windows a junction; a file that changes at each of
- *   three reads; the index, or what decides the file's attributes, cannot be read; or git fails on a touched file, as
- *   where the program of a `filter` with `required` fails on it, or converts it by what is not worked out here:
+ *   may not list, or a folder with no file but in such ones; a folder that holds a repository git fails on, met before
+ *   a file that decides; on Windows a junction; a file that changes at each of three reads; the index, or what decides
+ *   the file's attributes, cannot be read; or git fails on a touched file, as where the program of a `filter` with
+ *   `required` fails on it, or converts it by what is not worked out here:
  *   - a `filter` with a command, on Windows or without {@link GitRepositoryOptions.filters}: but Git LFS's own
  *     (`git-lfs filter-process`, `git-lfs clean -- %f`) with `git-lfs` on `PATH`, no `lfs.extension.*` configured,
  *     and a file that is not under 1,024 bytes, naming Git LFS and no pointer;
@@ -131,8 +132,8 @@ export interface GitStatusOptions {
    * Answer `"ignored"`, not `"untracked"`, for an untracked file the rules of `.gitignore`, `info/exclude` and
    * `core.excludesFile` leave out, as `git status --ignored` marks it. One below an ignored folder is ignored too; a
    * tracked file keeps its own state, whatever the rules say. A folder with nothing tracked in it is ignored where all
-   * it holds is: read to its end then, as where it holds no file, else up to the first file that is not. Default
-   * `false`: up to its first file.
+   * it holds is: read to its first file where the rules leave out the folder itself, else to the first file they do not
+   * leave out, or its end. Default `false`: read to its first file.
    *
    * A `.gitignore` marked skip-worktree that is not on disk is read from the index, as git reads it. An untracked file
    * answers `"unknown"` where only git can tell its rules: such a `.gitignore` above it cannot be read there; its name
