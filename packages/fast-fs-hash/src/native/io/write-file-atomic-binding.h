@@ -1,4 +1,4 @@
-/** napi bindings: writeFileAtomic{,Sync}(path, data, mode, newMode, onlyIfChanged, flush). */
+/** napi bindings: writeFileAtomic{,Sync}(path, data, mode, newMode, onlyIfChanged, flush, makeFolders). */
 
 #ifndef _FAST_FS_HASH_WRITE_FILE_ATOMIC_BINDING_H
 #define _FAST_FS_HASH_WRITE_FILE_ATOMIC_BINDING_H
@@ -64,10 +64,11 @@ namespace fast_fs_hash {
     }
     write.onlyIfChanged = info[4].IsUndefined() || arg_true_(info[4]);
     write.flush = info[5].IsUndefined() || arg_true_(info[5]);
+    write.folders = info[6].IsUndefined() || arg_true_(info[6]);
     return !env.IsExceptionPending();
   }
 
-  /** writeFileAtomicSync(path, data, mode, newMode, onlyIfChanged, flush) → boolean: whether it wrote */
+  /** writeFileAtomicSync(path, data, mode, newMode, onlyIfChanged, flush, makeFolders) → boolean: whether it wrote */
   static Napi::Value bindWriteFileAtomicSync(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     FshAtomicWrite write;
@@ -85,7 +86,7 @@ namespace fast_fs_hash {
     return Napi::Boolean::New(env, result == 1);
   }
 
-  /** writeFileAtomic(path, data, mode, newMode, onlyIfChanged, flush) → Promise of writeFileAtomicSync's boolean */
+  /** writeFileAtomic(path, data, mode, newMode, onlyIfChanged, flush, makeFolders) → Promise of the same */
   static Napi::Value bindWriteFileAtomic(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     FshAtomicWrite write;

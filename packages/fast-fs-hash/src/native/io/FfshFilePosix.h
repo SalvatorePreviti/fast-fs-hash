@@ -278,14 +278,14 @@ namespace fast_fs_hash {
       return file;
     }
 
-    /** Create `path` for read/write, its parent folders too, failing when it exists: a name no other writer holds.
-     *  Its mode is `mode` less the umask. */
-    static FSH_NO_INLINE FfshFile create_new(const char * path, int mode = 0666) noexcept {
+    /** Create `path` for read/write, its missing parent `folders` too, failing when it exists: a name no other writer
+     *  holds. Its mode is `mode` less the umask. */
+    static FSH_NO_INLINE FfshFile create_new(const char * path, int mode = 0666, bool folders = true) noexcept {
       FfshFile file;
       if ((path == nullptr) || path[0] == '\0') [[unlikely]] {
         return file;
       }
-      file.fd = open_rw_mkdir_fd_(path, O_EXCL, mode);
+      file.fd = folders ? open_rw_mkdir_fd_(path, O_EXCL, mode) : open_rw_fd_(path, O_EXCL, mode);
       return file;
     }
 
