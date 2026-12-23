@@ -437,6 +437,21 @@ describe("FileValueCache kept on disk", () => {
     expect(computed(disk, [c, b, a], "1", 2)).toEqual([c, a]);
   });
 
+  it("makes the folders of its file, or refuses one missing with makeFolders: false", () => {
+    const file = path.join(path.dirname(place()), "gone/values.json");
+    const source = fileOf("a");
+    later();
+    const saveTo = (makeFolders?: boolean) => {
+      const cache = new FileValueCache<string>({ disk: { file, version: "1", makeFolders } });
+      cache.getSync(source, () => "value");
+      cache.saveSync();
+    };
+    expect(() => saveTo(false)).toThrow(expect.objectContaining({ code: "ENOENT", path: file }));
+    expect(existsSync(path.dirname(file))).toBe(false);
+    saveTo();
+    expect(existsSync(file)).toBe(true);
+  });
+
   it("throws JSON's error for a value it refuses, the file as it was and the value held", () => {
     const [a, b] = [fileOf("a"), fileOf("b")];
     const disk = place();

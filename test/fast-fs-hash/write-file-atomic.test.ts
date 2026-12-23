@@ -197,6 +197,14 @@ describe.each(twins)("%s", (name, write) => {
     ]);
   });
 
+  test("makeFolders: false refuses a missing parent folder and makes none, and writes into one there", async () => {
+    const missing = path.join(dir, "gone/file.txt");
+    const refused = { code: "ENOENT", syscall: "writeFileAtomic", path: missing };
+    await expect((async () => write(missing, "x", { makeFolders: false }))()).rejects.toMatchObject(refused);
+    const file = path.join(dir, "there.txt");
+    expect([await write(file, "x", { makeFolders: false }), readdirSync(dir)]).toEqual([true, ["there.txt"]]);
+  });
+
   test("a file that cannot be written throws the system's error and leaves no temp file", async () => {
     const blocker = path.join(dir, "blocker");
     writeFileSync(blocker, "not a folder");

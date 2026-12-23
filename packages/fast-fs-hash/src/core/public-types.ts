@@ -568,6 +568,12 @@ export interface WriteFileAtomicOptions {
    * cut or a system crash may then leave it empty or cut, never a process that stops: for a cache. Default: `true`.
    */
   flush?: boolean | undefined;
+
+  /**
+   * Make the parent folders that are missing. `false` throws `ENOENT` instead, for a folder another process may have
+   * removed: it does not come back holding this file alone. Default: `true`.
+   */
+  makeFolders?: boolean | undefined;
 }
 
 /** Options of {@link FileValueCache}. */
@@ -594,6 +600,8 @@ export interface FileValueCacheOptions {
          * under another version are dropped. They must be what JSON gives back unchanged; `undefined` is not saved.
          */
         readonly version: string;
+        /** As {@link WriteFileAtomicOptions.makeFolders}, when the file is saved. Default: `true`. */
+        readonly makeFolders?: boolean | undefined;
       }
     | undefined;
 }

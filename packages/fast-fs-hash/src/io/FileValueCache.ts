@@ -105,8 +105,8 @@ export class FileValueCache<T> {
     if (disk !== undefined) {
       // Its own copy, the file made absolute: the save goes where the read did, whatever changes meanwhile.
       const file = absolutePath(disk.file);
-      const version = disk.version;
-      this.#disk = { file, version };
+      const { version, makeFolders } = disk;
+      this.#disk = { file, version, makeFolders };
       this.#read(file, version);
     }
   }
@@ -188,8 +188,9 @@ export class FileValueCache<T> {
    * without `disk`, or when no value was kept since the file was read or saved: the order the files were asked in is
    * saved with a new value alone. Nothing else saves, nor does the process's exit.
    *
-   * The file is replaced whole, its folders made: of two processes that save, the last one's values stay. Throws the
-   * system's error when it cannot be written, and JSON's for a value it cannot hold; the values stay held.
+   * The file is replaced whole, its folders made (see `disk.makeFolders`): of two processes that save, the last one's
+   * values stay. Throws the system's error when it cannot be written, and JSON's for a value it cannot hold; the values
+   * stay held.
    */
   public saveSync(): void {
     const disk = this.#disk;
@@ -204,7 +205,10 @@ export class FileValueCache<T> {
       }
     }
     // Unflushed: a file that a power cut leaves empty or cut is read as empty.
-    writeFileAtomicSync(disk.file, JSON.stringify([FORMAT, disk.version, rows]), { flush: false });
+    writeFileAtomicSync(disk.file, JSON.stringify([FORMAT, disk.version, rows]), {
+      flush: false,
+      makeFolders: disk.makeFolders,
+    });
     this.#unsaved = false;
   }
 

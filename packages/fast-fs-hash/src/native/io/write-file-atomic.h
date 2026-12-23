@@ -169,7 +169,8 @@ namespace fast_fs_hash {
     size_t len,
     [[maybe_unused]] int mode,
     [[maybe_unused]] int newMode,
-    bool flush
+    bool flush,
+    bool folders
   ) noexcept {
     if (path[0] == '\0') [[unlikely]] {
       return UV_ENOENT;
@@ -193,7 +194,7 @@ namespace fast_fs_hash {
       if (n <= 0 || static_cast<size_t>(n) >= sizeof(tmp)) [[unlikely]] {
         return UV_ENAMETOOLONG;
       }
-      file = FfshFile::create_new(tmp, tempMode);  // creates parent directories
+      file = FfshFile::create_new(tmp, tempMode, folders);
       if (!file && (attempt == 7 || !fsh_create_collided_())) [[unlikely]] {
         return fsh_last_system_error();
       }
@@ -233,6 +234,7 @@ namespace fast_fs_hash {
     int newMode = -1;  // where no file was and `mode` is -1; -1: 0666 less the umask
     bool onlyIfChanged = true;
     bool flush = true;
+    bool folders = true;  // the missing parent ones are made
 
     /** 1 when it wrote, 0 when the file held the bytes already, else libuv's code of the system's error. */
     int run(const char * data, size_t len) const noexcept {
@@ -240,7 +242,7 @@ namespace fast_fs_hash {
       if (this->onlyIfChanged && fsh_file_holds(at, data, len, this->mode)) {
         return 0;
       }
-      const int error = fsh_write_file_atomic(at, data, len, this->mode, this->newMode, this->flush);
+      const int error = fsh_write_file_atomic(at, data, len, this->mode, this->newMode, this->flush, this->folders);
       if (error == 0) [[likely]] {
         return 1;
       }
