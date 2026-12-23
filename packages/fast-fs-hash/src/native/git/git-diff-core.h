@@ -900,7 +900,7 @@ namespace fast_fs_hash {
       const auto regular = [](uint32_t mode) {
         return (mode & 0170000U) == 0100000U;
       };
-      const bool sized = !this->shows_ ? !same : whole || !regular(record.fromMode) || !regular(record.toMode);
+      const bool sized = !this->shows_ ? !same : !regular(record.fromMode) || !regular(record.toMode);
       if (record.binary && sized && (this->unhashable_(record, false) || this->unhashable_(record, true))) {
         return false;
       }

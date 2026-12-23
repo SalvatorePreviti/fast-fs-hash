@@ -9,6 +9,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { BOTH_FORMATS, diffArgs, GitCases, INDEX } from "./_git-cases";
 import type { Tree } from "./_git-trees";
 import { changed, link, program, submodule, treesIn } from "./_git-trees";
+import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-diff-binary");
 
@@ -159,7 +160,8 @@ describe.each(BOTH_FORMATS)("a binary patch between two trees, in %s:", (_, form
     expect(sectionOf(patch, "changed").length).toBeLessThan(400);
   });
 
-  it("files renamed: as they are, edited, and of another mode", async () => {
+  // git's scores before 2.44 are others
+  it.runIf(gitIs(44))("files renamed: as they are, edited, and of another mode", async () => {
     const [a, b, c] = [noise(3000, 1), noise(3000, 2), noise(3000, 3)];
     const patch = await between(
       format,
@@ -288,7 +290,8 @@ describe("what a binary patch takes for binary", () => {
     expect(sectionOf(patch, "mode")).toMatch(/new mode 100755\n$/);
   });
 
-  it.each(["-diff", "!diff"])(
+  // An older git reads the threshold with the rest of the config, and fails at once
+  it.runIf(gitIs(50)).each(["-diff", "!diff"])(
     "answers under a refused core.bigFileThreshold where git does, of a file %s",
     async (attribute) => {
       const dir = committed({ ".gitattributes": "* " + attribute + "\n", a: nul, mode: nul });
