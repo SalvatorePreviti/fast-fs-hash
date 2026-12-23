@@ -88,10 +88,10 @@ namespace fast_fs_hash {
       return {tops.begin(), tops.end()};
     }
 
-    /** The answer held for `root` where a link leads it into a work tree, else null. */
+    /** The answer held for `root` where a link leads it elsewhere, into a work tree or none, else null. */
     const Found * linked(const std::string & root) const {
       const auto it = this->tops_.find(root);
-      return it != this->tops_.end() && !it->second.at.empty() && !it->second.top.empty() ? &it->second : nullptr;
+      return it != this->tops_.end() && !it->second.at.empty() ? &it->second : nullptr;
     }
 
     /** Whether one of `roots` covers `folder`, or its answer's way up to the top meets it: judged by what it says. */
@@ -415,6 +415,9 @@ namespace fast_fs_hash {
       const std::scoped_lock lk(this->mu_);
       ++this->call_.number;
       Folder & state = this->folderAt_(folder);
+      if (!state.at.empty()) [[unlikely]] {
+        this->compareLed_(state, folder);
+      }
       if (state.isTop < 0 && hasGit) [[unlikely]] {
         this->noteFound_(folder);  // a walk notes no folder listed before without `.git` too
       }
@@ -757,7 +760,7 @@ namespace fast_fs_hash {
       std::unique_ptr<WatchTop> top;  // a top's, made when first needed
       GitHeldFiles held;  // what the folder says (a top's files for a top), read by its top's rules
       bool dropped = false;  // held was let go of, and is not read again yet (forget_, filled_)
-      std::string at;  // of a root: where a link led it as what it and the folders below say was read (ledTo_)
+      std::string at;  // of a root: where a link led it as what it and the folders below say was read (compareLed_)
     };
 
     /** `folder`'s, made when first asked. */
@@ -1004,6 +1007,9 @@ namespace fast_fs_hash {
     /** `folder`'s state, whether it holds `.git` asked of the disk when not known yet. */
     Folder & folderLocked_(const std::string & folder) {
       Folder & state = this->folderAt_(folder);
+      if (!state.at.empty()) [[unlikely]] {
+        this->compareLed_(state, folder);
+      }
       if (state.isTop >= 0) [[likely]] {
         return state;
       }
@@ -1047,12 +1053,14 @@ namespace fast_fs_hash {
       }
     }
 
-    /** `root` is led to `at`, "" by no link: forgets what it and the folders below say, read where it led before. */
-    void ledTo_(const std::string & root, const std::string & at) {
-      std::string & last = this->folderAt_(root).at;
-      if (last != at) [[unlikely]] {
-        this->dropTree_(root);
-        last = at;
+    /** Forgets what `folder` and those below say where it was read led elsewhere than the answer held for it, a root,
+     *  leads now; no such root, no link. */
+    void compareLed_(Folder & state, const std::string & folder) {
+      const GitRootTrees::Found * found = this->rootTops_.linked(folder);
+      const std::string_view at = found != nullptr ? std::string_view(found->at) : std::string_view();
+      if (state.at != at) [[unlikely]] {
+        this->dropTree_(folder);
+        state.at = at;
       }
     }
 
@@ -1069,7 +1077,8 @@ namespace fast_fs_hash {
         if (end <= stopLen && topLen == std::string::npos) {
           const GitRootTrees::Found & found = this->rootTops_.of(end == stopLen ? folder : std::string(path, stopLen));
           if (!found.at.empty()) [[unlikely]] {
-            this->ledTo_(std::string(path, stopLen), found.at);
+            const std::string root(path, stopLen);
+            this->compareLed_(this->folderAt_(root), root);
             Tree tree = this->linkedFrames_(GitRootTrees::Found(found), stopLen, out);
             if (tree.top != nullptr && len >= stopLen) {
               ends.emplace_back(stopLen, &this->folderLocked_(folder));
@@ -1083,9 +1092,6 @@ namespace fast_fs_hash {
           return {};  // no work tree holds the root (or the walk's start is its top): only those nested below it
         }
         Folder & state = this->folderLocked_(folder);
-        if (end == stopLen && !state.at.empty()) [[unlikely]] {
-          this->ledTo_(folder, {});
-        }
         ends.emplace_back(end, &state);
         if (topLen != std::string::npos ? end == topLen : state.isTop == 1) {
           if (state.isTop != 1) {

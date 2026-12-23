@@ -1962,6 +1962,57 @@ for (const backend of WATCH_BACKENDS) {
       },
     );
 
+    it.skipIf(WINDOWS).each([true, false])(
+      "applies no rule read through a link once only a root above it is watched, followSymlinks: %s",
+      async (followSymlinks) => {
+        const dir = freshDir(); // in no repository
+        files(dir, { "up/.git/": "", "up/f": "1", "in/.git/": "", "in/gen/.gitignore": "*\n", "in/gen/a.txt": "1" });
+        files(dir, { "in/src/a.txt": "1" });
+        const link = join(dir, "up", "link");
+        symlinkSync(join(dir, "in", "gen"), link);
+        const batches = await startCollect(opts({ paths: [link, join(dir, "up")], gitignore: true, followSymlinks }));
+        const ignored = () => watchers[0].isIgnored(join(link, "a.txt"), false);
+        const states = [ignored()];
+
+        watchers[0].setPaths([join(dir, "up")]);
+        await watchers[0].flush();
+        rmSync(link);
+        symlinkSync(join(dir, "in", "src"), link);
+        await watchers[0].flush();
+        batches.length = 0;
+        files(dir, { "in/src/a.txt": "2, longer" });
+        await watchers[0].flush();
+        const events = relEvents(batches, dir);
+        states.push(ignored());
+
+        expect({ states, events }).toEqual({
+          states: [true, false],
+          events: followSymlinks ? ["update up/link/a.txt"] : [],
+        });
+      },
+    );
+
+    it.skipIf(WINDOWS)("reads a repository below a link into none again once the link leads elsewhere", async () => {
+      const dir = freshDir(); // in no repository
+      files(dir, { "one/nest/.git/": "", "one/nest/.gitignore": "*\n", "one/nest/a.txt": "1", "other/f": "1" });
+      files(dir, { "two/nest/.git/": "", "two/nest/a.txt": "1" });
+      const link = join(dir, "link");
+      symlinkSync(join(dir, "one"), link);
+      await startCollect(opts({ paths: link, gitignore: true }));
+      const ignored = () => watchers[0].isIgnored(join(link, "nest", "a.txt"), false);
+      const states = [ignored()];
+
+      watchers[0].setPaths([join(dir, "other")]);
+      await watchers[0].flush();
+      rmSync(link);
+      symlinkSync(join(dir, "two"), link);
+      watchers[0].setPaths([link]);
+      await watchers[0].flush();
+      states.push(ignored());
+
+      expect(states).toEqual([true, false]);
+    });
+
     it.skipIf(WINDOWS)("follows a link led elsewhere as the .git where it led goes", async () => {
       const dir = freshDir(); // in no repository
       files(dir, {
