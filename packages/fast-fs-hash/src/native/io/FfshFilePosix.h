@@ -119,11 +119,12 @@ namespace fast_fs_hash {
     /** Returns true if the file was opened successfully. */
     FSH_FORCE_INLINE explicit operator bool() const noexcept { return this->fd >= 0; }
 
-    /** Close the fd. A held flock is dropped explicitly first (see locked_).
-     *  Safe to call multiple times. */
-    void close() noexcept {
-      this->close_locked_();
+    /** Close the fd. A held flock is dropped explicitly first (see locked_). Safe to call multiple times.
+     *  False where the system tells only now that a write failed, as a network volume or a quota may. */
+    bool close() noexcept {
+      const bool whole = this->close_locked_();
       this->fd = -1;
+      return whole;
     }
 
     /** Alias of close(): the lock release is now handled by the close
@@ -749,7 +750,7 @@ namespace fast_fs_hash {
    private:
     /** Close `fd` (if open), dropping a held flock synchronously first.
      *  Leaves `fd` unchanged — callers reset it. */
-    FSH_FORCE_INLINE void close_locked_() noexcept {
+    FSH_FORCE_INLINE bool close_locked_() noexcept {
       if (this->fd >= 0) {
         if (this->locked_) {
 #  ifdef __APPLE__
@@ -759,8 +760,9 @@ namespace fast_fs_hash {
 #  endif
           this->locked_ = false;
         }
-        close_fd(this->fd);
+        return ::close(this->fd) == 0 || errno == EINTR;  // EINTR: closed all the same
       }
+      return true;
     }
 
     /** Apply a flock(2) operation, retrying on EINTR.

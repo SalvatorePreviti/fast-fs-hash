@@ -114,8 +114,8 @@ SUCH DAMAGE.
 
 ## libdeflate
 
-This project vendors the zlib decompressor of [libdeflate](https://github.com/ebiggers/libdeflate) by Eric Biggers
-to read git's objects.
+This project vendors the zlib part of [libdeflate](https://github.com/ebiggers/libdeflate) by Eric Biggers
+to read and write git's objects.
 
 libdeflate is licensed under the MIT License:
 

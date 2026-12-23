@@ -16,6 +16,27 @@ if (process.channel) {
   }
 }
 
+// Writes args.calls, each a list of blobs, into the repository at args.root once stdin ends, so that two begin at once.
+if (args.mode === "write-same-objects") {
+  const repository = new GitRepository({ root: args.root });
+  repository.infoSync();
+  process.stdout.write("ready");
+  readFileSync(0);
+  for (const bodies of args.calls) {
+    repository.writeObjectsSync(bodies.map((body) => ({ type: "blob", data: Buffer.from(body) })));
+  }
+}
+
+// Writes packs of new objects into the repository at args.root until killed.
+if (args.mode === "write-objects") {
+  const repository = new GitRepository({ root: args.root });
+  for (let call = 0; ; ++call) {
+    repository.writeObjectsSync(
+      [0, 1, 2, 3].map((i) => ({ type: "blob", data: Buffer.alloc(4 << 20, `${call} ${i} `) })),
+    );
+  }
+}
+
 // Opens a cache (its lock taken) and sends { acquired, disposed }; on "release" closes it and sends { released: true }.
 // With no message it hangs until killed or its parent is gone, the OS releasing the lock.
 if (args.mode === "lock-and-hang") {
