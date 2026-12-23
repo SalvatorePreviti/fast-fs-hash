@@ -435,7 +435,7 @@ namespace fast_fs_hash {
 #ifndef _WIN32
       struct stat st{};
       written = written && ::fstat(file.fd, &st) == 0 &&
-        ::fchmod(file.fd, ((this->form_.sharedAlone ? 0U : st.st_mode) | this->form_.shared) & 0444U) == 0;
+        ::fchmod(file.fd, git_shared_mode_(st.st_mode, this->form_.shared) & 0444U) == 0;
 #endif
       if (written && sync != GitSync::NONE) {
         written = file.sync(sync == GitSync::FULL);
@@ -489,9 +489,10 @@ namespace fast_fs_hash {
       if (this->form_.shared == 0 || ::mkdir(folder.c_str(), 0777) != 0 || ::stat(folder.c_str(), &st) != 0) {
         return;
       }
-      const mode_t shared = this->form_.shared | ((this->form_.shared & 0444U) >> 2U);  // entered where it is read
-      const mode_t mode = (this->form_.sharedAlone ? 0U : st.st_mode & 07777U) | shared;
-      ::chmod(folder.c_str(), mode | ((shared & 060U) != 0 ? static_cast<mode_t>(S_ISGID) : 0U));
+      const mode_t asked = git_shared_mode_(0, this->form_.shared);
+      const mode_t read = (asked & 0444U) >> 2U;  // entered where it is read
+      const mode_t group = (asked & 060U) != 0 ? static_cast<mode_t>(S_ISGID) : 0U;
+      ::chmod(folder.c_str(), git_shared_mode_(st.st_mode & 07777U, this->form_.shared) | read | group);
 #endif
     }
 
@@ -615,7 +616,7 @@ namespace fast_fs_hash {
     if (!settings->systemKnown) {
       return git_why_("config of the system");
     }
-    const std::optional<GitWriteForm> told = git_write_form_(settings->entries.list);
+    const std::optional<GitWriteForm> told = git_write_form_(settings->entries);
     if (told) {
       form = *told;
     }

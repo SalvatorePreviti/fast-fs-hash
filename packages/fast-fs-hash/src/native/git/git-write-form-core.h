@@ -30,8 +30,7 @@ namespace fast_fs_hash {
     size_t packFrom = 100;  // from this many new objects on, a pack; 0: never
     GitSync loose = GitSync::NONE;
     GitSync pack = GitSync::NONE;  // never BATCH
-    uint32_t shared = 0;  // core.sharedRepository's bits of a file; 0: the umask's alone
-    bool sharedAlone = false;  // those in place of the umask's, not beside them
+    int shared = 0;  // git_shared_perm_'s
   };
 
   inline constexpr uint8_t GIT_FSYNC_LOOSE = 1;
@@ -65,19 +64,19 @@ namespace fast_fs_hash {
     return static_cast<uint8_t>((parts & ~dropped) | added);
   }
 
-  /** Reads `value` of core.sharedRepository into `form`; false where git refuses it, or only git can tell. */
-  inline bool git_shared_form_(const std::optional<std::string> & value, GitWriteForm & form) {
-    static constexpr uint32_t GROUP = 0660;
-    static constexpr uint32_t ALL = 0664;
-    form.shared = 0;
-    form.sharedAlone = false;
+  /** What `value` of core.sharedRepository asks of the mode of a file in .git: bits to add, or negated, all it has; 0:
+   *  nothing. None where git refuses it, or only git can tell. */
+  inline std::optional<int> git_shared_perm_(const std::optional<std::string> & value) {
+    static constexpr int GROUP = 0660;
+    static constexpr int ALL = 0664;
     if (!value || *value == "group") {
-      form.shared = GROUP;
-      return true;
+      return GROUP;
+    }
+    if (*value == "umask") {
+      return 0;
     }
     if (*value == "all" || *value == "world" || *value == "everybody") {
-      form.shared = ALL;
-      return true;
+      return ALL;
     }
     // An octal number as strtol reads it: blanks and a sign before it
     std::string_view digits = *value;
@@ -87,21 +86,30 @@ namespace fast_fs_hash {
     uint32_t mode = 0;
     const char * const end = digits.data() + digits.size();
     const auto read = std::from_chars(digits.data(), end, mode, 8);
-    if (read.ec == std::errc() && read.ptr == end) {
-      if (minus && mode != 0) {
-        return false;  // only git can tell
-      }
-      if (mode <= 2) {
-        form.shared = mode == 0 ? 0 : mode == 1 ? GROUP : ALL;
-        return true;
-      }
-      form.shared = mode & 0666U;
-      form.sharedAlone = true;
-      return (mode & 0600U) == 0600U;
+    if (read.ec != std::errc() || read.ptr != end) {
+      const std::optional<bool> truth = git_config_truth_(value);
+      return truth ? std::optional(*truth ? GROUP : 0) : std::nullopt;
     }
-    const std::optional<bool> truth = *value == "umask" ? false : git_config_truth_(value);
-    form.shared = truth.value_or(false) ? GROUP : 0;
-    return truth.has_value();
+    if (mode <= 2) {
+      return mode == 0 ? std::optional(0) : minus ? std::nullopt : std::optional(mode == 1 ? GROUP : ALL);
+    }
+    return !minus && (mode & 0600U) == 0600U ? std::optional(-static_cast<int>(mode & 0666U)) : std::nullopt;
+  }
+
+  /** git_shared_perm_ of the last value in `entries`, a whole config, which alone counts. */
+  inline std::optional<int> git_shared_perm_(const GitConfigEntries & entries) {
+    std::optional<int> perm = 0;
+    for (const auto & [key, value] : entries.list) {
+      if (key == "core.sharedrepository") {
+        perm = git_shared_perm_(value);
+      }
+    }
+    return perm;
+  }
+
+  /** `mode` as `shared`, git_shared_perm_'s, has it. */
+  inline constexpr uint32_t git_shared_mode_(uint32_t mode, int shared) noexcept {
+    return shared < 0 ? static_cast<uint32_t>(-shared) : mode | static_cast<uint32_t>(shared);
   }
 
   /** None, told that git refuses the value of `key`. */
@@ -111,7 +119,7 @@ namespace fast_fs_hash {
   }
 
   /** The form `entries`, a whole config, asks for; none where git refuses a value of it. */
-  inline std::optional<GitWriteForm> git_write_form_(const std::vector<GitConfigEntry> & entries) {
+  inline std::optional<GitWriteForm> git_write_form_(const GitConfigEntries & entries) {
 #ifdef __APPLE__
     GitSync method = GitSync::WRITEOUT;
 #else
@@ -122,7 +130,7 @@ namespace fast_fs_hash {
     bool looseToo = false;
     int fetch = -1;
     int transfer = -1;
-    for (const auto & [key, value] : entries) {
+    for (const auto & [key, value] : entries.list) {
       const bool ofFetch = key == "fetch.unpacklimit";
       if (ofFetch || key == "transfer.unpacklimit") {
         const std::optional<int> limit = value ? git_config_int_(*value) : std::nullopt;
@@ -130,10 +138,6 @@ namespace fast_fs_hash {
           return git_form_refused_(key);
         }
         (ofFetch ? fetch : transfer) = *limit;
-      } else if (key == "core.sharedrepository") {
-        if (!git_shared_form_(value, form)) {
-          return git_form_refused_(key);
-        }
       } else if (key == "core.fsyncobjectfiles") {
         looseToo = git_config_truth_(value).value_or(false);  // no truth: refused as the config was opened
       } else if (key == "core.fsync" || key == "core.fsyncmethod") {
@@ -151,6 +155,11 @@ namespace fast_fs_hash {
         }
       }
     }
+    const std::optional<int> shared = git_shared_perm_(entries);
+    if (!shared) {
+      return git_form_refused_("core.sharedrepository");
+    }
+    form.shared = *shared;
     if (fetch >= 0 || transfer >= 0) {
       form.packFrom = static_cast<size_t>(fetch >= 0 ? fetch : transfer);
     }

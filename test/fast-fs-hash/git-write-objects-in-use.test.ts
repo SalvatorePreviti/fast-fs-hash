@@ -262,6 +262,24 @@ describe("GitRepository.writeObjects in a repository in use", () => {
     expect(byUs).toEqual(byGit);
   });
 
+  it.skipIf(isWindows)("goes by the last core.sharedRepository alone, as git does", () => {
+    const key = "core.sharedRepository";
+    const [object] = blobs(1);
+    expect(
+      opened([
+        [key, "group"],
+        [key, "some"],
+      ]).writeObjectsSync([object!]),
+    ).toBeNull();
+    expect(
+      opened([
+        [key, "some"],
+        [key, "0640"],
+      ]).writeObjectsSync([object!]),
+    ).toEqual([idOf(object!)]);
+    expect(statSync(looseOf(idOf(object!))).mode & 0o777).toBe(0o440);
+  });
+
   it("syncs a loose file and a pack as git does, by core.fsync, core.fsyncMethod and core.fsyncObjectFiles", () => {
     const trace = join(ROOT, `trace-${made}`);
     const source = blobs(3, "s");
