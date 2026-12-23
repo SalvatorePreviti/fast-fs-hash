@@ -845,11 +845,11 @@ and later, which read its `.gitattributes`.
 | `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit; a submodule with any change; or a file whose stat changed, or that is racy, git cannot open to tell                                                                                                                                                                                                  |
 | `"added"`     | added with `git add -N`                                                                                                                                                                                                                                                                                                                                                            |
 | `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                                                                                                                                                                                                                                         |
-| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                                                                                                                                                                                                                                               |
-| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                                                                                                                                                                                                                                          |
+| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart; a folder with nothing tracked in it that holds such a file, or that is or holds another repository                                                                                                                                                                                           |
+| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules; a folder where the rules leave out all it holds                                                                                                                                                                                                                                                                         |
 | `"unmerged"`  | a conflict                                                                                                                                                                                                                                                                                                                                                                         |
 | `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                                                                                                                                                                                                                                                    |
-| `"absent"`    | neither on disk nor in the index, nor below a submodule or a sparse index's folder: missing, through a file or a missing folder, ignored or not, in `.git`; `git status` lists nothing there and `git ls-files` matches nothing                                                                                                                                                    |
+| `"absent"`    | neither on disk nor in the index, nor below a submodule or a sparse index's folder: missing, through a file or a missing folder, ignored or not, in `.git`; `git status` lists nothing there and `git ls-files` matches nothing; a folder with no file in it, which git does not see                                                                                               |
 | `"unknown"`   | only git can tell: in another repository the index has no file of, a submodule git fails on, a touched file whose `required` [`filter`](#git-filters) fails, or whose filter may not be started, in a sparse index's folder it cannot read, in a folder you may not enter (nor list, for a file there not in the index), a file that changes at each of three reads, and all above |
 
 A file is read only when its size and time cannot tell, and compared as git would store it: line ends (`text`, `eol`,
@@ -868,6 +868,22 @@ the work tree; on Windows also for a link and a path through a symlinked folder.
 Paths given to `status`, `blobIds`, `attribute` and `isIgnored` may lead
 to the top of the work tree through a link, as git takes them; through a link beside it to a folder below the top they
 are outside. A linked folder in the work tree `blobIds` follows, as git does.
+
+#### Git why null
+
+`onNull` is told of each call that answers `null` as a whole, just before it does: the method, and the reason.
+
+```ts
+const repository = new GitRepository({
+  root: "/repo",
+  onNull: (method, reason) => console.warn(`${method}: ${reason}`), // resetWorkTree: config core.filemode
+});
+```
+
+The reason starts with what stands in the way (`config` and the key where one is known, `attribute`, `index`, `in the way` and the path…); the
+rest of it is for a person or a log, and may change in any release. It is `"unknown"`, never a guess, where the call cannot
+tell: for now, in every method but `writeIndex()` and `resetWorkTree()`. What `onNull` throws goes to
+`process.emitWarning`, and the answer stays `null`.
 
 #### Git filters
 
@@ -994,6 +1010,8 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
 | `context`   | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                 |
 | `binary`    | `false`       | `--binary`, for `"patch"`: a binary file's data too, which `git apply` takes back, forward and `-R`                                                  |
+| `srcPrefix` | `"a/"`        | `--src-prefix`, for `"patch"` and `diffRecords`: what stands before the old side's name, whatever the config has                                     |
+| `dstPrefix` | `"b/"`        | `--dst-prefix`: before the new side's                                                                                                                |
 | `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                         |
 | `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                                                         |
 | `folders`   | everything    | files and folders, literal names from the top or absolute ones in the work tree, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
@@ -1013,7 +1031,7 @@ file would decide that `status()` calls `"unknown"`, as only git can tell what i
 no work tree, where `diff.default.binary`, `funcname` or `xfuncname` is set, where `diff.algorithm` names none git knows or the `algorithm` of a counted file's driver has no value, where `diff.indentHeuristic` is no boolean, where `core.bigFileThreshold` is a
 value git refuses and git reads it (against the index or the work tree, where git may fail as it hashes a racy file;
 between revisions, at a side judged binary by its size, which no `diff` attribute decides), where a side counted is
-over 1023 MiB (git fails there too), where the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another, or a relative or empty folder of `PATH` before it; never told on Windows; `GIT_CONFIG_SYSTEM` and
+over 1023 MiB (git fails there too), where the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another; never told on Windows; `GIT_CONFIG_SYSTEM` and
 `GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), and for
 a file so converted;
 `"hunks"` also for a submodule where the last value of
@@ -1034,18 +1052,26 @@ external programs, `textconv`):
 
 ```text
 git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U<context>
-  --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --submodule=short --no-color --no-ext-diff
-  --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
+  --inter-hunk-context=0 --src-prefix=<srcPrefix> --dst-prefix=<dstPrefix> --submodule=short --no-color
+  --no-ext-diff --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
 ```
 
-A binary file is one line, `Binary files a/<name> and b/<name> differ`. With `binary: true` the command has `--binary` and
+A binary file is one line, `Binary files <srcPrefix><name> and <dstPrefix><name> differ`. With `binary: true` the command has `--binary` and
 the file's data is there in its place, both sides', so that `git apply` gives back every byte, and `git apply -R` too:
 
 ```ts
 const backup = await repository.diff({ format: "patch", binary: true });
 ```
 
-Only that data differs from git's, as another library deflates it and finds its deltas. A file past
+With `srcPrefix` and `dstPrefix` one patch holds the changes of several repositories, each with the paths it has in the
+outer one, which `git apply` takes there. It is made without `renames`, as git writes the two names of a rename with no
+prefix:
+
+```ts
+const inside = await library.diff({ format: "patch", srcPrefix: "a/lib/", dstPrefix: "b/lib/" });
+```
+
+Only a binary file's data differs from git's, as another library deflates it and finds its deltas. A file past
 `core.bigFileThreshold` is in it like any other, as in git's; `git apply` refuses a patch of about 1 GiB.
 
 From the index an unmerged file is a `U`, then the change of your side of it, where there is one, with the patch of
@@ -1105,7 +1131,7 @@ for the changed lines alone. The answer is `null` where the patch is, but for a 
 #### Git merge
 
 `mergeTree()` merges two commits as `git merge-tree --write-tree` does, touching no ref, index or file, and gives the id
-of the tree the merge makes and the paths in conflict:
+of the tree the merge makes and the paths in conflict, each from the top of the tree whatever `root` is:
 
 ```ts
 const merged = await repository.mergeTree("main", "feature");
@@ -1120,7 +1146,8 @@ const merged = await repository.mergeTree("main", "feature");
   such as the target's own.
 - `null` is for git to do: several merge bases or none, a rename the answer hangs on, a file added in a folder the other
   side deleted, a symlink, submodule or binary file changed on both sides, a file against a folder, a `merge` driver,
-  `merge.default`, `merge.renormalize`, and conflicts under another `merge.conflictStyle`.
+  `merge.default`, `merge.renormalize`, conflicts under another `merge.conflictStyle`, and trees of old git with modes
+  such as `100664` where the merge takes a folder whole.
 
 #### Git objects written
 
@@ -1157,8 +1184,8 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 - An index that is there is never replaced, nor one git is about to write: both throw an `Error` with the `code`
   `"EEXIST"`. To write another, remove the index first. The index's folder must be there: none is made (`"ENOENT"`).
 - Write the objects first: an entry whose blob is not in the repository throws a `TypeError` before anything is written,
-  as does a path git refuses. A submodule's commit need not be there. Where a tree, or one of a folder in it, is gone
-  that a partial clone may fetch, the answer is `null` and nothing is written.
+  as does a path git refuses. A submodule's commit need not be there. Where a tree, one of a folder in it or
+  an entry's blob is gone that a partial clone may fetch, the answer is `null` and nothing is written.
 - For now it is for a repository you have just made, as `writeObjects()` is: `core.sharedRepository` and a sparse
   checkout are not followed, and a file only a filter's program can tell looks changed until `git status` or
   `git update-index --refresh` has asked it.
@@ -1176,10 +1203,11 @@ if (repository.resetWorkTreeSync(commit) === null) {
 
 - A file the index does not list is never changed or deleted, ignored or not. Where one is in the way of a file of the
   tree, the answer is `null`; git would delete it.
-- `null`, with nothing changed, wherever git does more than write each blob as it is: filters, line ends, `ident` and
-  encodings, submodules, a sparse checkout, an index that is split or of version 4, a `post-index-change` hook,
+- Line ends, `ident` and encodings are git's, by the attributes and the config.
+- `null`, with nothing changed, for a file whose filter the config has, submodules, a sparse checkout, an index that is split or of version 4, a `post-index-change` hook,
   `core.ignoreStat`, replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an
   object is gone that a partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
+- [`onNull`](#git-why-null) tells which of these it was.
 - An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`, an object the tree
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an
   `Error` with its `code`: the files done so far stay, the index is the one of before, as git leaves them.

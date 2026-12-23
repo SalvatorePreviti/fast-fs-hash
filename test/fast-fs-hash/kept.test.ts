@@ -17,12 +17,13 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { GitRepository } from "fast-fs-hash";
-import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, it, vi } from "vite-plus/test";
 
-import { KeptFixtures, madeIn } from "./_kept";
+import { KeptFixtures, madeIn, rowsOf, surroundings } from "./_kept";
 import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
 const ROOT = tmpRoot("kept");
@@ -64,6 +65,57 @@ it("builds a fixture once for every run of one text of the test file, and again 
   expect(readFileSync(taken(new KeptFixtures(FILE, STORE), "two"), "utf8")).toBe("two");
   expect(readFileSync(path, "utf8")).toBe("one");
   expect(builds).toBe(2);
+});
+
+it("builds a row's fixture again for another text of that row or of what no row holds, not of another row", async () => {
+  /** A file of two rows, each a function by its title: what `one` and `two` take of a run. */
+  const rowsIn = async (outside: string, one: string, two: string) => {
+    const text = [
+      `export const [rows, outside] = [new Map(), ${outside}];`,
+      "const it = (title, row) => void rows.set(title, row);",
+      'const from = (run, isShared, make) => run.take("of a row", isShared, make);',
+      'it("one", async (run, make) => {',
+      "  await 0;",
+      `  return from(run, false, make) + "${one}".slice(9);`,
+      "});",
+      `it("two", (run, make) => from(run, true, make) + "${two}".slice(9));`,
+      "",
+    ].join("\n");
+    writeFileSync(FILE, text);
+    const url = `${pathToFileURL(FILE).href}?text=${encodeURIComponent(text)}`;
+    const rows = (await import(/* @vite-ignore */ url)).rows;
+    const make = () => {
+      const path = join(madeIn(""), "file");
+      writeFileSync(path, "");
+      return path;
+    };
+    const paths: string[] = [];
+    for (const row of ["one", "two"]) {
+      paths.push(await rows.get(row)(new KeptFixtures(FILE, STORE), make));
+    }
+    return paths;
+  };
+  const [own, shared] = await rowsIn("1", "1", "1");
+  expect(await rowsIn("1", "1", "1")).toEqual([own, shared]);
+  const [besideChanged, sharedChanged] = await rowsIn("1", "1", "2");
+  expect(besideChanged).toBe(own);
+  expect(sharedChanged).not.toBe(shared); // any row may have built it
+  expect((await rowsIn("1", "2", "1"))[0]).not.toBe(own);
+  expect((await rowsIn("2", "1", "1"))[0]).not.toBe(own);
+});
+
+it("knows the row that runs by its lines, and takes one whose end it does not find for no row", () => {
+  const lines = readFileSync(import.meta.filename, "utf8").split("\n");
+  const line = Number(/kept\.test\.ts[^:]*:(\d+)/.exec(new Error().stack!)![1]) - 1; // as Vitest maps it
+  const title = lines.findIndex((each) => each.startsWith('it("knows the row that runs by its lines'));
+  const last = lines.indexOf("});", title);
+  expect(rowsOf(lines).find(([from, to]) => from <= line && line <= to)).toEqual([title, last]);
+  expect(
+    rowsOf(['  it("a", () => {', "    b;", '  it.each([1])("c", () => {', "  });", 'test("d", () => e());', "it("]),
+  ).toEqual([
+    [0, 3],
+    [4, 4],
+  ]);
 });
 
 it.each<[string, (path: string) => void]>([
@@ -341,6 +393,48 @@ it("refuses a fixture whose build writes to the folder of the test file's own ro
   } finally {
     rmSync(own, { recursive: true, force: true });
   }
+});
+
+it("builds a fixture anew after half a day where git dates a linked work tree in it, and no other", () => {
+  const files = { linked: ".git/worktrees/w/gitdir", plain: "gitdir" };
+  const run = (name: string, path: string) =>
+    new KeptFixtures(FILE, STORE).take(name, false, () => {
+      const file = join(madeIn(""), path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "");
+      return file;
+    });
+  const now = Date.now();
+  const first = Object.entries(files).map(([name, path]) => run(name, path));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const after = [11, 13].map((hours) => {
+      vi.setSystemTime(now + hours * 3_600_000);
+      return Object.entries(files).map(([name, path], i) => run(name, path) === first[i]);
+    });
+    expect(after).toEqual([
+      [true, true],
+      [false, true],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shares a fixture among checkouts: none is known by the path of one, and one that names it is refused", () => {
+  const checkout = resolve(import.meta.dirname, "../..");
+  expect(process.env["GIT_CONFIG_GLOBAL"]).toContain(checkout);
+  expect(surroundings()).not.toContain(checkout);
+  const run = new KeptFixtures(FILE, STORE);
+  expect(() => run.take("in", false, () => writeFileSync(join(madeIn(""), "file"), `path = ${checkout}/x`))).toThrow(
+    "names this checkout",
+  );
+  expect(() => run.take("url", false, () => writeFileSync(join(madeIn(""), "file"), `file://${checkout}`))).toThrow(
+    "names this checkout",
+  );
+  // its path in another's, as /work in /worktrees
+  const others = `/elsewhere${checkout}/x ${checkout}trees/x ${checkout}.git`;
+  expect(run.take("others", false, () => (writeFileSync(join(madeIn(""), "file"), others), 1))).toBe(1);
 });
 
 it("refuses a fixture that names a folder only this process has", () => {

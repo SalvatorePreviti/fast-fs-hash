@@ -219,7 +219,15 @@ function copyAll(from: string, to: string): void {
   }
 }
 
-const PRODUCT = resolve(import.meta.dirname, "../../packages") + sep;
+const CHECKOUT = resolve(import.meta.dirname, "../..");
+const PRODUCT = join(CHECKOUT, "packages") + sep;
+/** The checkout's path as a whole one or the start of one, in a text or in a file's bytes as latin1. */
+const NAMES_CHECKOUT = new RegExp(
+  `(?<![\\w.-])${Buffer.from(CHECKOUT)
+    .toString("latin1")
+    .replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}(?![\\w.-])`,
+  "g",
+);
 
 /** The file `path` and all it reaches by its relative imports, but for the product: what a build may be made by. */
 function sourcesOf(path: string): Set<string> {
@@ -241,8 +249,43 @@ function sourcesOf(path: string): Set<string> {
   return sources;
 }
 
+/** How a row starts, as the formatter lays it out. */
+const ROW = /^( *)(?:it|test)\b[.(]/;
+
+/** The first and the last line of each row of a test file: it ends at the next line as far in that ends a statement.
+ *  One whose end is not found is none, and its text then what no row holds. */
+export function rowsOf(lines: readonly string[]): (readonly [first: number, last: number])[] {
+  const rows: (readonly [number, number])[] = [];
+  for (let first = 0; first < lines.length; ++first) {
+    const indent = ROW.exec(lines[first]!)?.[1];
+    if (indent !== undefined) {
+      const isLast = (line: string) => line.startsWith(indent) && line[indent.length] !== " " && line.endsWith(";");
+      const last = lines.findIndex((line, i) => i >= first && isLast(line));
+      if (last >= 0) {
+        rows.push([first, last]);
+        first = last;
+      }
+    }
+  }
+  return rows;
+}
+
+/** The lines of the test file `name` that run now, from the innermost call. */
+function runningLines(name: string): number[] {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 200;
+  const stack = new Error().stack!;
+  Error.stackTraceLimit = limit;
+  // After the name, the share of the rows a file is listed by
+  return stack.split("\n").flatMap((frame) => {
+    const at = frame.lastIndexOf(name);
+    const line = at < 0 ? null : /^(?:(?:\?|%3F)[^:]*)?:(\d+):\d+\)?$/i.exec(frame.slice(at + name.length));
+    return line === null ? [] : [Number(line[1]) - 1];
+  });
+}
+
 /** What a build may see of this process and machine beside the sources, on which what git makes and says may hang. */
-const surroundings = (): string =>
+export const surroundings = (): string =>
   JSON.stringify([
     GIT_VERSION,
     gitProgram(),
@@ -250,7 +293,8 @@ const surroundings = (): string =>
     Intl.DateTimeFormat().resolvedOptions().timeZone,
     Object.entries(process.env)
       .filter(([name]) => name.startsWith("GIT_"))
-      .sort(([a], [b]) => (a < b ? -1 : 1)),
+      .map(([name, value]) => [name, value?.replace(NAMES_CHECKOUT, "")]) // no fixture names it: see #built
+      .sort(([a], [b]) => (a! < b! ? -1 : 1)),
   ]);
 
 const METHODS = Object.entries(Object.getOwnPropertyDescriptors(GitRepository.prototype)).filter(
@@ -272,11 +316,15 @@ function withoutProduct<T>(build: () => T): T {
   }
 }
 
-/** The fixtures of the test file `file`, its `import.meta.filename`. Each is known by the text of that file and of the
- *  helpers it reaches by its imports, by {@link surroundings}, so what made it is always what would make it now, and by
- *  the half day it was made in. */
+/** The fixtures of the test file `file`, its `import.meta.filename`. Each is known by the text of that file, for one a
+ *  single row reads less the text of the other rows, and of the helpers the file reaches by its imports, by
+ *  {@link surroundings}, so what made it is always what would make it now, in whatever checkout. */
 export class KeptFixtures {
   readonly #set: string;
+  readonly #name: string;
+  readonly #text: string;
+  /** Of each row that ran, by its id: the text its own fixtures are known by. */
+  readonly #texts = new Map<string, string>();
   /** The folder of `file`'s own rows. */
   readonly #own: string;
   /** Each whose rows may still read it, by its record: a row's own until the row ends. */
@@ -288,11 +336,12 @@ export class KeptFixtures {
     const source = file.replace(/\?.*$/, "");
     const sources = new Set([...sourcesOf(source), ...sourcesOf(import.meta.filename)]);
     this.#own = tmpRoot(basename(source, ".test.ts"));
-    // None is read for a day, past which git writes to a linked work tree's folder again
-    const halfDay = String(Math.floor(Date.now() / 43_200_000));
+    this.#name = basename(source);
+    this.#text = readFileSync(source, "utf8");
+    sources.delete(source);
     this.#set = join(
       store,
-      sha([halfDay, surroundings(), ...Array.from(sources, (path) => readFileSync(path))]),
+      sha([surroundings(), this.#name, ...Array.from(sources, (path) => readFileSync(path))]),
     ).replaceAll("\\", "/");
     mkdirSync(this.#set, { recursive: true });
     utimesSync(this.#set, new Date(), new Date()); // _reap-tmp.ts removes one unused for two hours
@@ -304,11 +353,13 @@ export class KeptFixtures {
     if (building !== undefined) {
       return build(); // a part of the one being built
     }
-    const record = join(this.#set, `${sha([name])}.json`);
+    // Any row may have built a shared one
+    const record = join(this.#set, `${sha([isShared ? this.#text : this.#textNow(), name])}.json`);
     // Built by the first of the processes that share it. It holds no other's lock then: one a build takes is a part of
     // it, and one it starts from was taken before
     const made = () => whole<T>(record) ?? this.#built(record, build);
     const fixture = whole<T>(record) ?? (isShared ? alone(`${record}.lock`, made) : made());
+    utimesSync(record, new Date(), new Date()); // _reap-tmp.ts removes one unused for two hours
     this.#used.set(record, { fixture, isShared });
     return fixture.value;
   }
@@ -391,6 +442,22 @@ export class KeptFixtures {
     return given;
   }
 
+  /** The file's text less the rows that do not run now; all of it where none is seen to, as in a hook. */
+  #textNow(): string {
+    const id = TestRunner.getCurrentTest()?.id ?? "";
+    let text = this.#texts.get(id);
+    if (text === undefined) {
+      const lines = this.#text.split("\n");
+      const rows = rowsOf(lines);
+      const running = runningLines(this.#name);
+      const own = rows.find(([first, last]) => running.some((line) => first <= line && line <= last));
+      const others = own === undefined ? [] : rows.filter((row) => row !== own);
+      text = lines.filter((_, i) => !others.some(([first, last]) => first <= i && i <= last)).join("\n");
+      this.#texts.set(id, text);
+    }
+    return text;
+  }
+
   /** The folder of the fixture `text` names. */
   #rootIn(text: string): string | undefined {
     const start = text.indexOf(`${this.#set}/`);
@@ -423,6 +490,8 @@ export class KeptFixtures {
     // No "-" in its name, as the search for a folder of this process would take it for one
     const root = join(this.#set, randomUUID().replaceAll("-", "").slice(0, 12)).replaceAll("\\", "/");
     mkdirSync(root);
+    const kept = `${root}.kept`; // by which _reap-tmp.ts finds the folder, of a build that failed too
+    writeFileSync(kept, "");
     const before = existsSync(this.#own) ? entriesOf(this.#own) : [];
     building = root;
     let value: T;
@@ -439,31 +508,42 @@ export class KeptFixtures {
     const text = JSON.stringify(fixture);
     // -<pid>/, in the path of each folder of this process alone
     const own = `${tmpRoot("").slice(TMP_ROOTS.length + 1)}/`;
-    if (text.includes(own) || fixture.entries.some(([name]) => textOf(join(root, name)).includes(own))) {
+    const texts = [text, ...fixture.entries.map(([name]) => textOf(join(root, name)))];
+    if (texts.some((each) => each.includes(own))) {
       throw new Error(`A kept fixture names a folder of this process, *${own}: ${root}`);
     }
     const path = process.env["PATH"];
     if (path && text.includes(JSON.stringify(path))) {
       throw new Error(`The record of a kept fixture holds the environment of this process: ${root}`);
     }
-    writeFileSync(`${root}.json`, text);
+    if (texts.some((each) => each.toString("latin1").search(NAMES_CHECKOUT) >= 0)) {
+      throw new Error(`A kept fixture names this checkout, as no other's would: ${root}`);
+    }
+    writeFileSync(kept, text);
     try {
-      linkSync(`${root}.json`, record);
+      linkSync(kept, record); // one file, so that a use of the record is one of the folder
       return fixture;
     } catch {
       // Another process built it meanwhile: the first one's stays, as what git said is kept beside it
       const first = whole<T>(record);
       if (first === null) {
-        renameSync(`${root}.json`, record);
+        linkSync(kept, `${root}.new`);
+        renameSync(`${root}.new`, record);
       }
       return first ?? fixture;
-    } finally {
-      rmSync(`${root}.json`, { force: true });
     }
   }
 }
 
-/** The fixture of `record`, null where none is there as it was built: the system's cleaner takes old files. */
+/** Past a day git writes to the folder of a linked work tree again, by the time of this file. */
+const LINKED = /(^|[\\/])worktrees[\\/][^\\/]+[\\/]gitdir$/;
+const HALF_DAY = 43_200_000;
+
+const isAged = ([name, state]: Entry): boolean =>
+  LINKED.test(name) && Date.now() - Number(state.slice(state.lastIndexOf(" "))) > HALF_DAY;
+
+/** The fixture of `record`, null where none is there as it was built, as the system's cleaner takes old files, or git
+ *  may soon write to it. */
 function whole<T>(record: string): Fixture<T> | null {
   let text: string;
   try {
@@ -472,7 +552,7 @@ function whole<T>(record: string): Fixture<T> | null {
     return null;
   }
   const fixture: Fixture<T> = JSON.parse(text);
-  return changeOf(fixture) === null ? fixture : null;
+  return changeOf(fixture) === null && !fixture.entries.some(isAged) ? fixture : null;
 }
 
 /** What the file `path` holds, nothing of what is none or cannot be read. */

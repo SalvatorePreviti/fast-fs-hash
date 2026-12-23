@@ -185,6 +185,7 @@ namespace fast_fs_hash {
         this->resolveRootReal_();
         this->rediffUnits_(old.roots, oldReal, out, moved);
       } else {
+        this->retargetGit_();
         this->rearm_();
         this->diffKept_(old, out);
       }

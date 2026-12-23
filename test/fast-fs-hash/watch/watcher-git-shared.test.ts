@@ -658,6 +658,19 @@ describe("the memory a Watcher tells JS of", () => {
   const LINES = 20_000;
   const near = (got: number, wanted: number, what: string) =>
     expect(Math.abs(got - wanted), what).toBeLessThan(LINES * 20);
+  // A root check that finds the records in use tells at the next one, half a second later or more on a busy machine
+  /** The figure once a watcher's records are told, on top of `before`. */
+  const toldAfter = async (before: number): Promise<number> => {
+    let now = before;
+    await expect
+      .poll(async () => (now = await external()) - before, { timeout: 10_000, message: "told" })
+      .toBeGreaterThan(LINES * 40);
+    return now;
+  };
+  const comesNear = (wanted: number, what: string) =>
+    expect
+      .poll(async () => Math.abs((await external()) - wanted), { timeout: 10_000, message: what })
+      .toBeLessThan(LINES * 20);
 
   it.each([
     ["ignore records", "sub/.gitignore", "", true],
@@ -669,8 +682,7 @@ describe("the memory a Watcher tells JS of", () => {
     await sleep(100); // older than its first read by more than a tick, so that its stamp tells it unchanged
     const before = await external();
     const w = await watching({ paths: [dir] });
-    const one = await external();
-    expect(one - before, "told").toBeGreaterThan(LINES * 40);
+    const one = await toldAfter(before);
     const repository = new GitRepository({ root: dir, env: GIT_ENV });
     expect(repository.isIgnoredSync([`${dir}/sub/name7`])).toEqual([ignored]);
     near(await external(), one, "one copy with the repository's");
@@ -801,11 +813,10 @@ describe("the memory a Watcher tells JS of", () => {
     }
     const before = await external();
     const first = await watching({ paths: trees.slice(0, 1) });
-    const one = (await external()) - before;
-    expect(one, "told").toBeGreaterThan(LINES * 40);
+    const one = await toldAfter(before);
     await first.close();
     await watching({ paths: trees });
-    near((await external()) - before, one, "the four's");
+    await comesNear(one, "the four's");
   });
 
   it.skipIf(WINDOWS)(
@@ -815,15 +826,15 @@ describe("the memory a Watcher tells JS of", () => {
       const moved = `${dir}-moved`;
       put(`${dir}/sub/.gitignore`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
       await sleep(100); // as above
+      const before = await external();
       await watching({ paths: [dir], backend: "poll" });
-      const one = await external();
+      const one = await toldAfter(before);
       renameSync(dir, moved);
       symlinkSync(moved, dir);
       expect(keeping(moved).isIgnoredSync([`${moved}/sub/name7`])).toEqual([true]);
       // Before any await, as the watcher lets the old tree's go at a tick
       expect(binding.externalMemoryForTests() - one, "a copy of each tree's").toBeGreaterThan(LINES * 40);
-      // The root check comes each half second, later on a busy machine
-      await expect.poll(async () => Math.abs((await external()) - one), { timeout: 10_000 }).toBeLessThan(LINES * 20);
+      await comesNear(one, "one copy");
     },
   );
 
@@ -834,9 +845,10 @@ describe("the memory a Watcher tells JS of", () => {
     const dir = repo();
     put(`${dir}/sub/.gitignore`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
     await sleep(100); // as above
+    const before = await external();
     const w = await watching({ paths: [dir], backend });
     expect(w.isIgnored(`${dir}/sub/name7`)).toBe(true);
-    const one = await external();
+    const one = await toldAfter(before);
     renameSync(`${dir}/.git`, `${dir}-git`);
     onTestFinished(() => rmSync(`${dir}-git`, { recursive: true, force: true }));
     await w.flush();
@@ -845,7 +857,7 @@ describe("the memory a Watcher tells JS of", () => {
     await w.flush();
     expect(w.isIgnored(`${dir}/sub/name7`), "a work tree again").toBe(true);
     await sleep(600); // a root check tells JS of the new work tree
-    near(await external(), one, "the watcher's");
+    await comesNear(one, "the watcher's");
     expect(keeping(dir).isIgnoredSync([`${dir}/sub/name7`])).toEqual([true]);
     near(await external(), one, "one copy with the repository's");
   });
@@ -862,7 +874,7 @@ describe("the memory a Watcher tells JS of", () => {
     await sleep(100); // as above
     const before = await external();
     const w = await watching({ paths: [dir], backend });
-    const one = await external();
+    const one = await toldAfter(before);
     const root = what === "itself" ? dir : moved;
     const repository = keeping(root);
     const ask = () => expect(repository.isIgnoredSync([`${root}/sub/name7`])).toEqual([true]);
@@ -880,15 +892,10 @@ describe("the memory a Watcher tells JS of", () => {
     await w.flush(); // tells it new, though it is as it was
     expect(w.isIgnored(`${dir}/sub/name7`)).toBe(true);
     await sleep(600); // a root check tells JS of the work tree the root leads to now
-    near(await external(), one, "one copy with the repository's");
+    await comesNear(one, "one copy with the repository's");
     repository.dispose();
     rmSync(`${dir}/sub`, { recursive: true });
     await w.flush();
-    await expect
-      .poll(async () => Math.abs((await external()) - before), {
-        timeout: 10_000,
-        message: "given back with the folder",
-      })
-      .toBeLessThan(LINES * 20);
+    await comesNear(before, "given back with the folder");
   });
 });

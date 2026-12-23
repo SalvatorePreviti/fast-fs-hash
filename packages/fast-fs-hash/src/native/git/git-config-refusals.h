@@ -21,7 +21,7 @@
 
 namespace fast_fs_hash {
 
-  struct GitEnv;
+  struct GitConfigFilesEnv;
 
   // git-config-files.h's
   inline bool git_config_is_word_(std::string_view value, std::string_view word);
@@ -29,7 +29,7 @@ namespace fast_fs_hash {
   inline std::optional<unsigned long> git_config_ulong_(const std::string & value);
   inline std::optional<bool> git_config_bool_word_(std::string_view value);
   inline std::optional<bool> git_config_truth_(const std::optional<std::string> & value);
-  inline bool git_config_refuses_path_(const std::string & value, const GitEnv & env);
+  inline bool git_config_refuses_path_(const std::string & value, const GitConfigFilesEnv & env);
 
   // What of git reads a row's key, as bits: a command is the sum of those it runs. Those git status and the index read
   // alone are left out: no answer hangs on them.
@@ -234,7 +234,8 @@ namespace fast_fs_hash {
     {"mailmap.", "file", GIT_READS_LOG, GitValueKind::PATH},
     {"merge.", "renames", GIT_READS_MERGE, GitValueKind::BOOL_ANY, GIT_RENAME_WORDS},
     {"merge.", "renormalize", GIT_READS_MERGE, GitValueKind::BOOL},
-    {"merge.", "renamelimit verbosity", GIT_READS_MERGE, GitValueKind::INT},
+    {"merge.", "renamelimit", GIT_READS_MERGE, GitValueKind::INT},
+    {"merge.", "verbosity", GIT_READS_MERGE, GitValueKind::WORD, "0 1 2 3 4 5"},  // another ends git merge-tree
     {"merge.", "conflictstyle", GIT_READS_MERGE, GitValueKind::WORD, "merge diff3 zdiff3"},
     {"merge.", "default", GIT_READS_MERGE, GitValueKind::TEXT},
     {GIT_MERGE_DRIVER_PREFIX, "name driver recursive", GIT_READS_MERGE, GitValueKind::TEXT},
@@ -586,7 +587,7 @@ namespace fast_fs_hash {
 
   /** Whether git fails on `value`, none being a bare key's, for a key of `row`. */
   inline bool git_config_refuses_(
-    const GitConfigRefusal & row, const std::optional<std::string> & value, const GitEnv & env
+    const GitConfigRefusal & row, const std::optional<std::string> & value, const GitConfigFilesEnv & env
   ) {
     const bool any = row.kind == GitValueKind::BOOL_ANY || row.kind == GitValueKind::WORD_ANY;
     if (row.kind == GitValueKind::BOOL || row.kind == GitValueKind::BOOL_ANY) {
@@ -625,7 +626,9 @@ namespace fast_fs_hash {
    public:
     /** Takes an entry of `section`'s (git_refused_section_), whose value is `given()`. */
     template <typename Given>
-    void take(std::span<const GitRefusedKey> section, std::string_view key, const Given & given, const GitEnv & env) {
+    void take(
+      std::span<const GitRefusedKey> section, std::string_view key, const Given & given, const GitConfigFilesEnv & env
+    ) {
       if (!section.empty() && section.front().row->kind == GitValueKind::PRETTY && section.front().key == "*") {
         this->takePretty_(key, given());
         return;

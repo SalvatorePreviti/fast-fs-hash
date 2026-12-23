@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { GitDiffOptions } from "fast-fs-hash";
@@ -217,7 +217,9 @@ describe("GitRepository.diff: what it reads to judge content", () => {
     }
     cases.puts(dir, { "b.x": "1\r\n2\r\n3\r\n4\r\n6\r\n" });
     cases.git(dir, "add", "-A");
-    const unknown = { ...cases.env, PATH: "", GIT_CONFIG_NOSYSTEM: undefined }; // no git there to tell its prefix
+    cases.puts(dir, { ".git/tools/git": "#!/bin/sh\nexit 1\n" });
+    chmodSync(`${dir}/.git/tools/git`, 0o755);
+    const unknown = { ...cases.env, PATH: `${dir}/.git/tools`, GIT_CONFIG_NOSYSTEM: undefined }; // a script tells none
     const told = (await every(dir, { renames: true }))[0];
     expect(told).toMatch(/ R\d+\0a\.x\0b\.x\0/);
     expect(cases.repository(dir, unknown).diffSync({ renames: true })).toBeNull();

@@ -1655,6 +1655,10 @@ namespace fast_fs_hash {
      *  read failed the call (git_damaged_); one that missed memory may be there. */
     bool absent(const uint8_t * oid) { return !this->starved_ && this->real(oid) != nullptr && this->complete(); }
 
+    bool isEmptyTree(const uint8_t * oid) const noexcept {
+      return std::memcmp(oid, this->emptyTree_(), this->oidSize_) == 0;
+    }
+
     /** The objects folders, the repository's own first. */
     std::vector<std::string> folders() const {
       std::vector<std::string> paths;
@@ -1843,10 +1847,6 @@ namespace fast_fs_hash {
       return this->oidSize_ == 20 ? EMPTY_TREE : EMPTY_TREE_SHA256;
     }
 
-    bool isEmptyTree_(const uint8_t * oid) const noexcept {
-      return std::memcmp(oid, this->emptyTree_(), this->oidSize_) == 0;
-    }
-
     /** `sizeOnly`: as readSize; `streamed`: as readStreamed. */
     bool find_(
       const uint8_t * oid, GitObject & out, bool sizeOnly, bool streamed = false, GitDeltaStart * start = nullptr
@@ -1855,7 +1855,7 @@ namespace fast_fs_hash {
       if (real == nullptr) [[unlikely]] {
         return false;
       }
-      if (this->isEmptyTree_(oid)) {
+      if (this->isEmptyTree(oid)) {
         out = GitObject{.type = GIT_OBJECT_TREE, .mistaken = real != oid};
         return true;
       }

@@ -52,6 +52,6 @@ if (failures.length > 0) {
   logOk(`Smoke test (${elapsed(s)})`);
 }
 
-await Promise.all([runScript("build-readme.js"), runScript("update-versions.js")]);
+await runScript("update-versions.js");
 
 logTitle(`All builds completed in ${elapsed(t0)}`);

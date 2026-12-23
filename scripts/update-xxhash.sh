@@ -73,7 +73,7 @@ update_file() {
 for file in CMakeLists.txt NOTICES.md packages/fast-fs-hash/README.md; do
   update_file "$file" "(xxHash\)? \(?)v[0-9]+\.[0-9]+\.[0-9]+" "\1v${VERSION}"
 done
-node scripts/build-readme.js
+node scripts/update-versions.js
 
 echo ""
 echo "Done. xxHash updated to $TARGET_TAG."

@@ -19,6 +19,7 @@ import {
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { inspect } from "node:util";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
@@ -50,13 +51,6 @@ const ENV: Env = {
   GIT_ATTR_NOSYSTEM: "1",
 };
 
-const AUTHOR: Env = {
-  GIT_AUTHOR_NAME: "a",
-  GIT_AUTHOR_EMAIL: "a@b.c",
-  GIT_COMMITTER_NAME: "a",
-  GIT_COMMITTER_EMAIL: "a@b.c",
-};
-
 const { kept: keep, shared, copied, keepAnswers, answers } = keeper(import.meta.filename);
 
 /** Where git's answer to the question is kept, asked in a kept fixture or in keepAnswers; undefined elsewhere, and for
@@ -69,10 +63,9 @@ function keptAt(cwd: string, env: Env, args: readonly string[]) {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const env = { ...ENV, ...AUTHOR };
-  const at = keptAt(cwd, env, args);
+  const at = keptAt(cwd, ENV, args);
   const known = at?.said.get(at.key);
-  const out = known?.out ?? runGit(cwd, args, { env });
+  const out = known?.out ?? runGit(cwd, args, { env: ENV });
   if (known === undefined) {
     at?.said.set(at.key, { code: 0, out, said: "" });
   }
@@ -119,7 +112,7 @@ function makeRepo(name: string, init: readonly string[]): string {
   for (const [file, text] of Object.entries(files)) {
     put(`${dir}/${file}`, text);
   }
-  commitFirst(dir, files, { env: { ...ENV, ...AUTHOR }, branch: name, message: name });
+  commitFirst(dir, files, { env: ENV, branch: name, message: name });
   put(`${dir}/staged-${name}`, name);
   git(dir, "add", ".");
   put(`${dir}/f.txt`, `more of ${name}\n`);
@@ -1124,6 +1117,103 @@ it("answers each call under an ordinary global config as under none, in an index
   expect(await repository.resetWorkTree(id)).toBe(isWindows ? null : true);
   rmSync(`${dir}/.git/index`);
   expect(await repository.writeIndex(id)).toBe(true);
+});
+
+describe("GitRepository: onNull", () => {
+  /** Each method that may answer null as a whole, asked where there is no repository. */
+  const ASKED: Record<string, unknown[]> = {
+    info: [],
+    tracked: [],
+    untracked: [],
+    search: ["f"],
+    searchLines: ["f"],
+    changes: [],
+    config: [{ local: true }],
+    refs: [["HEAD"]],
+    refList: [],
+    worktrees: [],
+    diff: [],
+    diffRecords: [],
+    shortId: ["HEAD"],
+    resolve: [["HEAD"]],
+    read: [["HEAD"]],
+    writeObjects: [[{ type: "blob", data: Buffer.from("f") }]],
+    writeIndex: [[]],
+    resetWorkTree: ["1".repeat(40)],
+    tree: ["HEAD"],
+    mergeBases: ["HEAD", "HEAD"],
+    mergeTree: ["HEAD", "HEAD"],
+    isAncestor: ["HEAD", "HEAD"],
+    aheadBehind: ["HEAD", "HEAD"],
+    log: [],
+    logRecords: [],
+    mergedInto: ["HEAD"],
+    refsContaining: ["HEAD"],
+  };
+  const none = () => {
+    const root = `${TMP_DIR}/none`;
+    mkdirSync(root, { recursive: true });
+    return root;
+  };
+
+  it("is told once of each call that answers null, and its twin, by the method's name", async () => {
+    const byPath = ["status", "attribute", "blobIds", "isIgnored"]; // null is of a path there
+    const others = ["constructor", "clear", "dispose", ...byPath];
+    const methods = Object.getOwnPropertyNames(GitRepository.prototype).filter((name) => !name.endsWith("Sync"));
+    expect(Object.keys(ASKED).sort()).toEqual(methods.filter((name) => !others.includes(name)).sort());
+    const told: string[][] = [];
+    const repository = new GitRepository({ root: none(), env: ENV, onNull: (...all) => told.push(all) });
+    const call = (name: string, args: unknown[]): unknown =>
+      Reflect.apply(Reflect.get(repository, name), repository, args);
+    for (const [name, args] of Object.entries(ASKED)) {
+      expect(call(`${name}Sync`, args), name).toBeNull();
+      expect(await call(name, args), name).toBeNull();
+      const none = "repository not found, or a file of it too large";
+      const reset = isWindows ? "platform Windows" : none;
+      const why = name === "resetWorkTree" ? reset : name === "writeIndex" ? none : "unknown";
+      expect(told.splice(0)).toEqual([
+        [name, why],
+        [name, why],
+      ]);
+    }
+  });
+
+  it("is told of no call that answers, nor of one path without an answer", async () => {
+    const onNull = vi.fn();
+    const dir = repo();
+    const repository = new GitRepository({ root: dir, env: ENV, onNull });
+    expect(await every(repository, dir, git(dir, "rev-parse", "HEAD"), 1)).not.toContain(null);
+    expect(await repository.blobIds([`${dir}/gone`])).toEqual([null]);
+    expect(onNull).not.toHaveBeenCalled();
+  });
+
+  it("answers null where it throws or rejects, which the process is warned of", async () => {
+    const warn = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const asked = (onNull: () => void) => new GitRepository({ root: none(), env: ENV, onNull });
+    const thrown = asked(() => {
+      throw new Error("mine");
+    });
+    expect(thrown.infoSync()).toBeNull();
+    expect(await thrown.info()).toBeNull();
+    expect(await asked(() => Promise.reject(new Error("later"))).info()).toBeNull();
+    await pause(0);
+    expect(warn.mock.calls.map(([text]) => String(text).split("\n")[0])).toEqual([
+      "GitRepository: onNull threw: Error: mine",
+      "GitRepository: onNull threw: Error: mine",
+      "GitRepository: onNull threw: Error: later",
+    ]);
+
+    warn.mockClear();
+    const shownByThrowing = {
+      [inspect.custom]() {
+        throw new Error("not shown");
+      },
+    };
+    expect(asked(() => Promise.reject(shownByThrowing)).infoSync()).toBeNull();
+    await pause(0);
+    expect(warn.mock.calls).toEqual([["GitRepository: onNull threw what cannot be shown"]]);
+  });
 });
 
 describe("GitRepository: calls at once", () => {
@@ -2370,20 +2460,31 @@ describe("GitRepository: the memory it tells the GC of", () => {
     const blob = git(dir, "hash-object", "-w", "f.txt");
     const input = Array.from({ length: 2_000 }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join("");
     runGit(dir, ["update-index", "--index-info"], { env: ENV, input });
-    const ask = (repository: GitRepository) => {
+    const ignored = (repository: GitRepository) =>
       expect(repository.isIgnoredSync(folders.map((folder) => `${dir}/${folder}/x.${folder}-3`))).toEqual(
         folders.map(() => true),
       );
+    const ask = (repository: GitRepository) => {
+      ignored(repository);
       expect(repository.statusSync([`${dir}/${folders[0]}/.gitignore`])).toEqual(["clean"]);
     };
     const before = await external();
     const first = new GitRepository({ root: dir, env: ENV });
     // Asked from a folder below the top: a state of its own on the same work tree
     const idle = new GitRepository({ root: `${dir}/${folders[0]}`, env: ENV });
-    for (let i = 0; i < 3; ++i) {
-      ask(first);
-      ask(idle);
-    }
+    // Settings read within a tick of the config's change are read again by the next call, which holds the records it
+    // asked for alone: asked until each object answers from what it keeps
+    await vi.waitFor(
+      () => {
+        ask(first);
+        ask(idle);
+        const reads = binding.gitReadsForTests();
+        ignored(first);
+        ignored(idle);
+        expect(binding.gitReadsForTests(), "read again").toBe(reads);
+      },
+      { timeout: 10_000, interval: 5 },
+    );
     const kept = await external();
     first.clear();
     const cleared = await external();

@@ -252,6 +252,8 @@ export type NativeGitDiffArgs = [
   moved: boolean,
   /** Of gitDiff alone. */
   binary: boolean,
+  srcPrefix: string,
+  dstPrefix: string,
 ];
 
 /** One gitShortId call's. */
@@ -589,6 +591,12 @@ export interface BindingExportNative {
   /** Whether the start task has ended, its end not yet taken in by the loop thread (internal: tests); false for an
    *  unknown handle. */
   watchStartTaskDone(this: void, handle: number): boolean;
+  /** Tests alone, null but on macOS: the events flagged as lost to every watcher of the process so far, its rescans of
+   *  every root (a drop's, a stall's, an unanswered barrier's) and the longest, the events copied while a watcher was
+   *  busy, those of them classified since, and how often they were more than it holds. */
+  watchDropsForTests(
+    this: void,
+  ): Record<"user" | "kernel" | "mustScan" | "rescans" | "longestNs" | "copied" | "taken" | "capped", number> | null;
   watchWriteSnapshot(
     this: void,
     root: string,
@@ -649,13 +657,15 @@ export interface BindingExportNative {
   /** Tests alone: the bytes V8 was told of beside its heap, what a GitRepository keeps among them. */
   externalMemoryForTests(this: void): number;
   /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. `programs`: whether the
-   *  config's filters may be started, once `gitRepositoryPrograms` gave them their environment. */
+   *  config's filters may be started, once `gitRepositoryPrograms` gave them their environment. `tells`: whether a call
+   *  gives, in place of a null, a symbol whose description is the reason. */
   gitRepositoryCreate(
     this: void,
     root: string,
     env: NativeGitRepositoryEnv,
     revalidate: boolean,
     programs: boolean,
+    tells?: boolean,
   ): NativeGitRepository;
   /** Gives the repository the environment of a filter's program, unless given already: what `read` gives, `true` for
    *  this process's, or the `NAME=value` of each variable. */

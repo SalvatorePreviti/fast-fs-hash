@@ -117,12 +117,12 @@ function trackedChanges(entries: readonly string[]): string[] {
 
 const zeroEnded = (names: readonly string[]): string => names.map((name) => `${name}\0`).join("");
 
-/** A path git lists nowhere: "absent" where nothing is there (it or a folder on its way missing, or a file on its way),
- *  else "unknown". A folder's `/` or `/.` at its end is cut, as GitRepository takes it. */
+/** A path git lists nowhere: "absent" where nothing is there (it or a folder on its way missing, or a file on its way)
+ *  or a folder with nothing in it that git lists, else "unknown". A folder's
+ *  `/` or `/.` at its end is cut, as GitRepository takes it. */
 export function onDisk(path: string): GitFileStatus {
   try {
-    lstatSync(path.replace(/(\/\.?)+$/, ""));
-    return "unknown";
+    return lstatSync(path.replace(/(\/\.?)+$/, "")).isDirectory() ? "absent" : "unknown";
   } catch (error) {
     const code = error instanceof Error && "code" in error ? error.code : undefined;
     return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unknown";
@@ -166,10 +166,6 @@ export class GitCases {
       XDG_CONFIG_HOME: `${dir}/home/xdg`,
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_ATTR_NOSYSTEM: "1",
-      GIT_AUTHOR_NAME: "a",
-      GIT_AUTHOR_EMAIL: "a@b.c",
-      GIT_COMMITTER_NAME: "a",
-      GIT_COMMITTER_EMAIL: "a@b.c",
       GIT_AUTHOR_DATE: "1700000000 +0000",
       GIT_COMMITTER_DATE: "1700000000 +0000",
     };
@@ -509,7 +505,16 @@ export class GitCases {
       if (unknown.has(name)) {
         return out.has(name) ? "ignored" : "untracked";
       }
-      return folders.has(name) ? "tracked" : onDisk(`${dir}/${name}`);
+      const folder = name.replace(/(?:^|\/)\.?$/, "");
+      if (folders.has(folder)) {
+        return "tracked";
+      }
+      // A folder is as the files below it are; a repository's is listed itself, its `/` at the end
+      const below = Array.from(unknown).filter((each) => folder === "" || each.startsWith(`${folder}/`));
+      if (below.length > 0) {
+        return below.every((each) => out.has(each)) ? "ignored" : "untracked";
+      }
+      return onDisk(`${dir}/${name}`);
     });
   }
 
@@ -615,7 +620,8 @@ export class GitCases {
   }
 
   /** {@link expectDiff} of `options` with each of `forms`: one git answers for those that differ in their format alone,
-   *  and each has its own where that one fails, a patch always. */
+   *  and each has its own where that one fails. A patch and the hunks always do: after a count git begins them by the
+   *  algorithm of the last file's driver. */
   public async expectForms(
     dir: string,
     options: GitDiffOptions,
@@ -624,7 +630,8 @@ export class GitCases {
   ): Promise<(string | null)[]> {
     const rows = forms.map((form) => {
       const { format = "raw", ...others } = { ...options, ...form };
-      return { format, others, key: `${JSON.stringify(others)}${format === "patch" ? " patch" : ""}` };
+      const isPatch = format === "patch" || format === "hunks";
+      return { format, others, key: `${JSON.stringify(others)}${isPatch ? ` ${format}` : ""}` };
     });
     const joint = new Map<string, Promise<string | null>>();
     for (const { others, key } of rows) {
@@ -1033,8 +1040,8 @@ export class GitCases {
   }
 }
 
-/** The state of `path` by the entries git lists for it and their changes: its own, "tracked" for a folder's, or
- *  {@link onDisk}'s where none. */
+/** The state of `path` by the entries git lists for it and their changes: its own, "tracked" for a folder's, that of
+ *  the files in a folder with none, or {@link onDisk}'s. */
 function stateOf(path: string, entries: readonly string[], changes: readonly string[]): GitFileStatus {
   const lastOf = (name: string) =>
     name
@@ -1049,6 +1056,9 @@ function stateOf(path: string, entries: readonly string[], changes: readonly str
   const change = changes.find((line) => isOwn(line.slice(3)));
   if (change !== undefined) {
     return CHANGE_STATES[change.slice(0, 2)]!;
+  }
+  if (entries.length === 0 && changes.length > 0 && lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) {
+    return changes.every((line) => line.startsWith("!!")) ? "ignored" : "untracked";
   }
   return entries.length > 0 ? "clean" : onDisk(path);
 }
@@ -1090,12 +1100,15 @@ const FLAGS: Readonly<Record<GitDiffFormat, readonly string[]>> = {
 };
 
 /** The command whose text the patch format has, up to its sides: 1e9 lines are git's whole file on every platform. */
-const patchArgs = ({ context = 3, renames }: GitDiffOptions): string[] =>
-  (
+const patchArgs = ({ context = 3, renames, srcPrefix = "a/", dstPrefix = "b/" }: GitDiffOptions): string[] => [
+  ...(
     `-c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U${Math.min(context, 1e9)} ` +
-    "--inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --submodule=short --no-color --no-ext-diff --no-textconv " +
+    "--inter-hunk-context=0 --submodule=short --no-color --no-ext-diff --no-textconv " +
     `--ignore-submodules=untracked ${renames ? "-M -l0" : "--no-renames"}`
-  ).split(" ");
+  ).split(" "),
+  `--src-prefix=${srcPrefix}`,
+  `--dst-prefix=${dstPrefix}`,
+];
 
 export function diffArgs(options: GitDiffOptions, flags = FLAGS[options.format ?? "raw"]): string[] {
   const { from = "HEAD", mergeBase, to, filter, renames, folders, pathspecs, format } = options;

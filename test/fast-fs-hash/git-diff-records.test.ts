@@ -129,6 +129,7 @@ describe.each(BOTH_FORMATS)("the records of a diff are git's, in %s:", (_, forma
     const { dir, sides } = made();
     expect((await expectRecords(dir, sides)).length).toBeGreaterThan(30);
     await expectRecords(dir, { ...sides, renames: true, filter: "RT" });
+    await expectRecords(dir, { ...sides, renames: true, srcPrefix: "a b/", dstPrefix: 'b"/' });
     const withOrder = after((dir) => {
       cases.puts(dir, { ".git/order": "to-*\nm*\n" });
       cases.git(dir, "config", "diff.orderFile", ".git/order");
@@ -327,6 +328,9 @@ it("refuses a wrong option under its own name", async () => {
     [{ to: {} }, "diffRecords: to must be a revision or { index: true }"],
     [{ filter: "Q" }, "diffRecords: no such filter: Q"],
     [{ context: "1" }, "diffRecords: context must be a number"],
+    [{ srcPrefix: 1 }, "diffRecords: srcPrefix must be a string with no NUL and no slash in front"],
+    [{ srcPrefix: "/a/" }, "diffRecords: srcPrefix must be a string with no NUL and no slash in front"],
+    [{ dstPrefix: "b\0" }, "diffRecords: dstPrefix must be a string with no NUL and no slash in front"],
     [{ folders: [], pathspecs: [] }, "expected folders or pathspecs, not both"],
   ] as const) {
     // @ts-expect-error deliberate wrong types

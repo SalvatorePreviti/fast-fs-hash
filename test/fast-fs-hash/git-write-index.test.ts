@@ -77,11 +77,6 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
   const env = {
     ...process.env,
     GIT_OPTIONAL_LOCKS: "0",
-    // A machine may name nobody
-    GIT_AUTHOR_NAME: "a",
-    GIT_AUTHOR_EMAIL: "a@b.c",
-    GIT_COMMITTER_NAME: "a",
-    GIT_COMMITTER_EMAIL: "a@b.c",
   };
 
   const git = (...args: string[]) => readGit(root, args, { env }).toString();
@@ -340,6 +335,23 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
     expect(existsSync(index)).toBe(false);
   });
 
+  it("answers null, nothing written, where a partial clone may fetch the blob of an entry", async () => {
+    const entry = put("a.txt", "one\n");
+    repository.writeIndexSync([entry]);
+    const tree = commit("one");
+    runGit(root, ["config", "uploadpack.allowFilter", "true"]);
+    const clone = `${root}-blobs`;
+    runGit(root, ["clone", "-q", "--no-checkout", "--filter=blob:none", `file://${root}`, clone]);
+    const told: string[] = [];
+    const partial = new GitRepository({ root: clone, onNull: (...all) => told.push(all.join(": ")) });
+    const names = readdirSync(join(clone, ".git"));
+    expect(partial.writeIndexSync(tree)).toBeNull();
+    expect(await partial.writeIndex([entry])).toBeNull();
+    expect(told).toEqual(["writeIndex: object of a.txt", "writeIndex: object of a.txt"]);
+    expect(() => partial.writeIndexSync([{ ...entry, id: tree }])).toThrow("whose blob is not in");
+    expect(readdirSync(join(clone, ".git"))).toEqual(names);
+  });
+
   it("answers null, nothing written, where a partial clone may fetch the tree, or one of a folder in it", async () => {
     repository.writeIndexSync([put("a.txt", "one\n"), put("in/b.txt", "b\n")]);
     const tree = commit("one");
@@ -348,11 +360,14 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
     for (const depth of [0, 1]) {
       const clone = `${root}-tree${depth}`;
       runGit(root, ["clone", "-q", "--no-checkout", `--filter=tree:${depth}`, `file://${root}`, clone]);
-      const partial = new GitRepository({ root: clone });
+      const told: string[] = [];
+      const partial = new GitRepository({ root: clone, onNull: (...all) => told.push(all.join(": ")) });
       const names = readdirSync(join(clone, ".git"));
       for (const id of [git("rev-parse", "HEAD").trim(), git("rev-parse", "tagged").trim(), tree]) {
         expect(partial.writeIndexSync(id), `tree:${depth} ${id}`).toBeNull();
         expect(await partial.writeIndex(id), `tree:${depth} ${id}`).toBeNull();
+        const why = `writeIndex: object of ${depth === 0 ? id : "in/"}`;
+        expect(told.splice(0)).toEqual([why, why]);
       }
       const [file] = partial.writeObjectsSync([{ type: "blob", data: Buffer.from("here\n") }])!;
       for (const id of ["HEAD", file!]) {
@@ -367,9 +382,15 @@ it("writes where GIT_INDEX_FILE says; answers null outside a repository and with
   const folder = join(ROOT, "none");
   mkdirSync(folder, { recursive: true });
   const env = { ...process.env, GIT_CEILING_DIRECTORIES: ROOT };
-  expect(new GitRepository({ root: folder, env }).writeIndexSync([])).toBeNull();
+  const told: string[] = [];
+  const onNull = (...all: string[]) => told.push(all.join(": "));
+  expect(new GitRepository({ root: folder, env, onNull }).writeIndexSync([])).toBeNull();
   runGit(folder, ["init", "-q", "--bare", "bare"]);
-  expect(new GitRepository({ root: join(folder, "bare"), env }).writeIndexSync([])).toBeNull();
+  expect(new GitRepository({ root: join(folder, "bare"), env, onNull }).writeIndexSync([])).toBeNull();
+  expect(told).toEqual([
+    "writeIndex: repository not found, or a file of it too large",
+    "writeIndex: repository without a work tree",
+  ]);
   runGit(folder, ["init", "-q", "tree"]);
   const root = join(folder, "tree");
   const other = new GitRepository({ root, env: { ...env, GIT_INDEX_FILE: join(folder, "other") } });

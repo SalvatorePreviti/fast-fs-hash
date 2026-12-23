@@ -269,7 +269,7 @@ namespace fast_fs_hash {
 
   /** A watcher's work trees: per folder whether it is a top and what it says, kept as read until an event or
    *  checkRuleFiles tells a change; per top its config and the GitWorkTree it shares with the repositories there, told
-   *  of each change. One mutex guards all: walk threads, the FSEvents queue and the loop thread share it. */
+   *  of each change. One mutex guards all: walk threads, FSEvents' two queues and the loop thread share it. */
   class GitWatchTrees : NonCopyable {
    public:
     /** A watcher's: kept while the folders move. */
@@ -526,6 +526,14 @@ namespace fast_fs_hash {
       this->unwatchedGitignores_.insert(folder);
     }
 
+    /** The watched roots are `treeRoots` from here on: told by a backend after its last question by the roots before,
+     *  ahead of its walk, which reads anew what lay below a link watched no more and tells what changed there. Left to
+     *  a later lookup, a change it reads first would be told by none. */
+    void retarget(const std::vector<std::string> & treeRoots) {
+      const std::scoped_lock lk(this->mu_);
+      this->hold_(treeRoots);
+    }
+
     /** What no tree event reaches, checked on disk: each root's parents up to its top (where a link leads it too),
      *  ignored `.gitignore` files, each top's files, config files and real path, the shared excludes files, each root's
      *  work tree. What changed is read again when needed, the folders it judged to `governed`. Whether any did. */
@@ -545,9 +553,7 @@ namespace fast_fs_hash {
       GitRootTrees::Held held;
       {
         const std::scoped_lock lk(this->mu_);
-        GitRootTrees::Held dropped;
-        held = this->rootTops_.hold(treeRoots, &dropped);
-        this->letGo_(dropped, treeRoots);
+        held = this->hold_(treeRoots);
         const auto filesOf = [&](const std::string & folder, const Folder & state, std::string skip = {}) {
           if (state.held.files != nullptr && state.held.files->reads.size() != 0) {
             checks.push_back(
@@ -1045,6 +1051,21 @@ namespace fast_fs_hash {
       }
       this->letGo_(moved, roots);
       return any;
+    }
+
+    /** GitRootTrees::hold, with what was read where a link led a root watched no more forgotten: above it (letGo_) and
+     *  below (compareLed_). */
+    GitRootTrees::Held hold_(const std::vector<std::string> & roots) {
+      GitRootTrees::Held dropped;
+      GitRootTrees::Held held = this->rootTops_.hold(roots, &dropped);
+      this->letGo_(dropped, roots);
+      for (const auto & [root, found] : dropped) {
+        const auto it = this->folders_.find(root);
+        if (it != this->folders_.end()) {
+          this->compareLed_(it->second, root);
+        }
+      }
+      return held;
     }
 
     /** Forgets what only the links of `dropped`, answers held no more, had read above where each led, up to its top,

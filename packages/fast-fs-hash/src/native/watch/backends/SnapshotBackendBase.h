@@ -285,7 +285,7 @@ namespace fast_fs_hash {
       return oldBoth || nowBoth || static_cast<bool>(old.members) != static_cast<bool>(this->members_);
     }
 
-    /** On the thread meeting a barrier: the one writing known_ (the loop, FSEvents' queue, Win32's watcher thread). */
+    /** On the thread meeting a barrier: the one writing known_ (the loop, FSEvents' work_, Win32's watcher thread). */
     void writeBaseline(const std::string & key, std::string & out) override {
       watch_snapshot_serialize(key, this->treeRoots_, this->members_, this->known_, out);
     }
@@ -517,6 +517,7 @@ namespace fast_fs_hash {
       std::unordered_set<std::string> newKeys;
       const IgnoreSet & ign = this->ignoreOrEmpty();
       walk_units_(ign, *oldRoots, oldReal, newUnit, oldKeys);  // only the old keys are read: the next call refills it
+      this->retargetGit_();
       walk_units_(ign, *this->roots_, this->rootReal_, newUnit, newKeys);
       std::vector<std::string> changed;
       for (const auto & k : oldKeys) {
@@ -824,8 +825,16 @@ namespace fast_fs_hash {
       }
     }
 
+    /** GitWatchTrees::retarget, ahead of each walk for new roots. */
+    void retargetGit_() {
+      if (this->treeRoots_ && this->ignore_ && this->ignore_->git) {
+        this->ignore_->git->retarget(*this->treeRoots_);
+      }
+    }
+
     /** Rebuild the baseline `known_` set (emits nothing); `links`: the links the walk followed or found dangling. */
     void baselineKnown_(WalkLinks * links = nullptr) {
+      this->retargetGit_();
       this->known_.clear();
       std::vector<std::string> missing;
       if (this->treeRoots_ && !this->treeRoots_->empty()) {
