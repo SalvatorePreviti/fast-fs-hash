@@ -251,6 +251,7 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
     utimesSync(join(root, "a"), second, second); // as a volume of whole seconds keeps it
     repository.writeIndexSync([entry]);
     expect(statSync(index).mtimeMs).toBeLessThanOrEqual(second * 1000);
+    expect(process.platform === "win32" || (statSync(index).mode & 0o111) === 0).toBe(true);
     expect(git("diff-files")).toBe("");
     writeFileSync(join(root, "a"), "two\n");
     utimesSync(join(root, "a"), second, second);

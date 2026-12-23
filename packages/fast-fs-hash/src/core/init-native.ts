@@ -166,6 +166,23 @@ export type NativeGitTrackedArgs = [
   pathspecs: readonly string[] | undefined,
 ];
 
+/** One gitSearch call's, as gitTracked's. */
+export type NativeGitSearchArgs = [
+  /** Any of them; at least one. */
+  texts: readonly string[],
+  index: boolean,
+  untracked: boolean,
+  words: boolean,
+  ignoreCase: boolean,
+  binary: boolean,
+  /** `undefined` = every folder. */
+  folders: readonly string[] | undefined,
+  /** `undefined` = none: `folders` alone. */
+  pathspecs: readonly string[] | undefined,
+  /** Its byte set to other than 0 stops the call; `undefined`: nothing does. */
+  stop: Uint8Array | undefined,
+];
+
 /** One gitUntracked call's, as gitTracked's. */
 export type NativeGitUntrackedArgs = [
   /** `undefined` = the one git reads. */
@@ -426,6 +443,7 @@ export interface BindingExportNative {
     newMode?: number,
     onlyIfChanged?: boolean,
     flush?: boolean,
+    makeFolders?: boolean,
   ): Promise<boolean>;
   writeFileAtomicSync(
     this: void,
@@ -435,6 +453,7 @@ export interface BindingExportNative {
     newMode?: number,
     onlyIfChanged?: boolean,
     flush?: boolean,
+    makeFolders?: boolean,
   ): boolean;
   /** POSIX only. `out` needs `pathCount + 2` slots: [0] kept, [1] rejected, [2…] rejected input indices. */
   normalizeEncodePaths(this: void, rootPath: Uint8Array, rawPaths: Uint8Array, out: Int32Array): Buffer;
@@ -660,6 +679,9 @@ export interface BindingExportNative {
   /** Names from the top, each ended by NUL. */
   gitTracked(this: void, repository: NativeGitRepository, ...args: NativeGitTrackedArgs): Promise<Buffer | null>;
   gitTrackedSync(this: void, repository: NativeGitRepository, ...args: NativeGitTrackedArgs): Buffer | null;
+  /** As gitTracked. */
+  gitSearch(this: void, repository: NativeGitRepository, ...args: NativeGitSearchArgs): Promise<Buffer | null>;
+  gitSearchSync(this: void, repository: NativeGitRepository, ...args: NativeGitSearchArgs): Buffer | null;
   /** As gitTracked. */
   gitUntracked(this: void, repository: NativeGitRepository, ...args: NativeGitUntrackedArgs): Promise<Buffer | null>;
   gitUntrackedSync(this: void, repository: NativeGitRepository, ...args: NativeGitUntrackedArgs): Buffer | null;
