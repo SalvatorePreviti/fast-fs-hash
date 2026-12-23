@@ -56,26 +56,21 @@ namespace fast_fs_hash {
 
     /** The tree of `ours` and `theirs`, trees both made from `base`, into `out`; false where only git can tell. */
     bool run(const Oid & base, const Oid & ours, const Oid & theirs, Oid & out) {
-      if (this->sameOid_(ours.data(), theirs.data()) || this->sameOid_(theirs.data(), base.data())) {
-        out = ours;
-        return true;
-      }
-      if (this->sameOid_(ours.data(), base.data())) {
-        out = theirs;
-        return true;
-      }
       const auto root = [](const Oid & oid) {
         return Item{.mode = GIT_MODE_FOLDER, .oid = oid.data()};
       };
+      // Walked though two be equal: git writes the root anew, whatever modes it had
       this->folders_.push_back({.sides = {root(base), root(ours), root(theirs)}});
+      const bool alike = this->sameOid_(ours.data(), theirs.data());  // so whatever one renamed, the other did
       for (size_t i = 0; i < this->folders_.size(); ++i) {  // each adds those below it the sides changed apart
         if (!this->walk_(this->folders_[i])) {
           return false;
         }
       }
       if (
-        !this->unrenamed_(base, OURS, ours) || !this->unrenamed_(base, THEIRS, theirs) || !this->mergeTexts_() ||
-        !std::ranges::all_of(this->conflicts, git_is_utf8_)
+        !this->belowAsWritten_(OURS) || !this->belowAsWritten_(THEIRS) ||
+        !(alike || (this->unrenamed_(base, OURS, ours) && this->unrenamed_(base, THEIRS, theirs))) ||
+        !this->mergeTexts_() || !std::ranges::all_of(this->conflicts, git_is_utf8_)
       ) {
         return false;
       }
@@ -128,6 +123,13 @@ namespace fast_fs_hash {
       Oid oid{};  // once merged
     };
 
+    /** A folder taken by its id, and the base's of its name. */
+    struct Taken {
+      Oid oid{};
+      Oid base{};
+      bool based = false;
+    };
+
     using Names = std::unordered_set<std::string>;
 
     bool sameOid_(const uint8_t * left, const uint8_t * right) const noexcept {
@@ -136,6 +138,93 @@ namespace fast_fs_hash {
 
     bool same_(const Item & left, const Item & right) const noexcept {
       return left.mode == right.mode && (left.mode == 0 || this->sameOid_(left.oid, right.oid));
+    }
+
+    /** Adds the entries of `tree` to `out`; false where git may fail on it: no tree (then `oid`, where given, is told
+     *  as damaged), out of git's order, or an entry of the null id. `asWritten`: whether git would write these bytes
+     * for these entries: false for the modes old git wrote, or an empty folder. */
+    bool entries_(const GitObject & tree, const uint8_t * oid, std::vector<Entry> & out, bool & asWritten) {
+      static constexpr uint8_t NO_OID[GIT_OID_MAX] = {};
+      const uint8_t * at = tree.bytes.get();
+      const uint8_t * const end = at + tree.size;
+      asWritten = true;
+      while (at != end) {
+        const auto * const start = reinterpret_cast<const char *>(at);
+        GitTreeEntry entry;
+        if (!git_next_tree_entry_(at, end, this->store_.oidSize(), entry)) [[unlikely]] {
+          if (oid != nullptr) {
+            this->store_.unparsed(oid);
+          }
+          return false;
+        }
+        const Entry next{.name = entry.name, .item = {.mode = entry.mode, .oid = entry.oid}};
+        if (this->sameOid_(entry.oid, NO_OID) || (!out.empty() && !before_(out.back(), next))) {
+          return false;
+        }
+        char mode[8];
+        const size_t digits = mode_(entry.mode, mode);
+        const std::string_view written(start, static_cast<size_t>(entry.name.data() - 1 - start));
+        asWritten = asWritten && written == std::string_view(mode, digits) &&
+          !(next.item.isFolder() && this->store_.isEmptyTree(entry.oid));
+        out.push_back(next);
+      }
+      return true;
+    }
+
+    /** A mode's digits into `out`, as git writes them; how many. */
+    static size_t mode_(uint32_t mode, char (&out)[8]) noexcept {
+      return static_cast<size_t>(std::to_chars(out, out + sizeof(out), mode, 8).ptr - out);
+    }
+
+    /** Sorts entries by their names alone; false where two have one: a file and a folder need not be neighbours. */
+    static bool byName_(std::vector<Entry> & entries) {
+      if (!std::ranges::is_sorted(entries, {}, &Entry::name)) {
+        std::ranges::sort(entries, {}, &Entry::name);
+      }
+      return std::ranges::adjacent_find(entries, {}, &Entry::name) == entries.end();
+    }
+
+    /** The entries of the folder `oid`, whose names and ids lie in `tree`, into `out`; false where git may write it
+     *  otherwise than it is. */
+    bool asWritten_(const uint8_t * oid, GitObject & tree, std::vector<Entry> & out) {
+      bool asWritten = false;
+      return this->store_.read(oid, tree) && tree.type == GIT_OBJECT_TREE && tree.size != 0 &&
+        this->entries_(tree, nullptr, out, asWritten) && asWritten && byName_(out);
+    }
+
+    /** Whether git writes the folders a side changed below those taken from it as they are. It goes into them where the
+     *  side lacks a file or folder of the base, which may be under another name there. */
+    bool belowAsWritten_(Which which) {
+      if (!this->lacks_[which]) {
+        return true;
+      }
+      std::vector<Taken> & left = this->taken_[which];
+      while (!left.empty()) {
+        const Taken folder = left.back();
+        left.pop_back();
+        GitObject trees[2];
+        std::vector<Entry> was;
+        std::vector<Entry> is;
+        bool any = false;
+        if (
+          !this->asWritten_(folder.oid.data(), trees[0], is) ||
+          (folder.based &&
+           (!this->store_.read(folder.base.data(), trees[1]) || trees[1].type != GIT_OBJECT_TREE ||
+            !this->entries_(trees[1], nullptr, was, any) || !byName_(was)))
+        ) {
+          return false;
+        }
+        for (const Entry & entry : is) {
+          if (entry.item.isFolder()) {
+            const auto at = std::ranges::lower_bound(was, entry.name, {}, &Entry::name);
+            const Item base = at != was.end() && at->name == entry.name ? at->item : Item();
+            if (!this->same_(entry.item, base)) {
+              left.push_back(this->takenOf_(entry.item, base));
+            }
+          }
+        }
+      }
+      return true;
     }
 
     /** The entries of a side's folder, by their names alone; false where it does not read. */
@@ -149,21 +238,8 @@ namespace fast_fs_hash {
       if (!this->store_.readTree(side.oid, tree, oid.data(), false, !folder.path.empty())) {
         return false;
       }
-      const uint8_t * at = tree.bytes.get();
-      const uint8_t * const end = at + tree.size;
-      while (at != end) {
-        GitTreeEntry entry;
-        if (!git_next_tree_entry_(at, end, this->store_.oidSize(), entry)) [[unlikely]] {
-          this->store_.unparsed(oid.data());
-          return false;
-        }
-        out.push_back({.name = entry.name, .item = {.mode = entry.mode, .oid = entry.oid}});
-      }
-      // git's order has a folder's name as if it ended in a slash: a file of that name may stand far from it
-      if (!std::ranges::is_sorted(out, {}, &Entry::name)) {
-        std::ranges::sort(out, {}, &Entry::name);
-      }
-      return std::ranges::adjacent_find(out, {}, &Entry::name) == out.end();
+      bool asWritten = false;  // no matter: build_ writes it anew
+      return this->entries_(tree, oid.data(), out, asWritten) && byName_(out);
     }
 
     bool walk_(Folder & folder) {
@@ -208,8 +284,34 @@ namespace fast_fs_hash {
       return true;
     }
 
+    Taken takenOf_(const Item & folder, const Item & base) const {
+      Taken taken{.based = base.isFolder()};
+      std::memcpy(taken.oid.data(), folder.oid, this->store_.oidSize());
+      if (taken.based) {
+        std::memcpy(taken.base.data(), base.oid, this->store_.oidSize());
+      }
+      return taken;
+    }
+
+    /** take_() of what the side `which` changed, or both alike; false for a folder git may write anew. */
+    bool takeChanged_(Folder & folder, std::string_view name, const Item & item, const Item & base, Which which) {
+      if (item.isFolder()) {
+        GitObject tree;
+        std::vector<Entry> entries;
+        if (!this->asWritten_(item.oid, tree, entries)) {
+          return false;
+        }
+        this->taken_[which].push_back(this->takenOf_(item, base));
+      }
+      return take_(folder, name, item);
+    }
+
     /** What the merge has under a name; false where only git can tell. */
     bool settle_(Folder & folder, std::string_view name, const Item & base, const Item & ours, const Item & theirs) {
+      this->lacks_[OURS] =
+        this->lacks_[OURS] || (base.mode != 0 && (ours.mode == 0 || ours.isFolder() != base.isFolder()));
+      this->lacks_[THEIRS] =
+        this->lacks_[THEIRS] || (base.mode != 0 && (theirs.mode == 0 || theirs.isFolder() != base.isFolder()));
       if (this->same_(ours, theirs)) {
         // A file neither has any longer may be under another name on one side
         if (base.isFolder() && !this->same_(ours, base)) {
@@ -217,13 +319,14 @@ namespace fast_fs_hash {
         } else if (base.isFile() && !ours.isFile()) {
           this->bothLack_.insert(folder.path + std::string(name));
         }
-        return take_(folder, name, ours);
+        return this->same_(ours, base) ? take_(folder, name, ours) : this->takeChanged_(folder, name, ours, base, OURS);
       }
       if (const bool byTheirs = this->same_(ours, base); byTheirs || this->same_(theirs, base)) {
         // Added in a folder the other side has no longer: git takes it for moved, or tells a conflict
         const Which other = byTheirs ? OURS : THEIRS;
         const bool gone = folder.sides[BASE].mode != 0 && folder.sides[other].mode == 0;
-        return (base.mode != 0 || !gone) && take_(folder, name, byTheirs ? theirs : ours);
+        return (base.mode != 0 || !gone) &&
+          this->takeChanged_(folder, name, byTheirs ? theirs : ours, base, byTheirs ? THEIRS : OURS);
       }
       if (!base.isFile() && !ours.isFile() && !theirs.isFile()) {
         Folder & below = this->folders_.emplace_back();
@@ -326,7 +429,7 @@ namespace fast_fs_hash {
         const auto settings = git_diff_settings_(this->repository_, options.side, options.status);
         for (const GitDiffDriver & driver :
              git_diff_drivers_(this->repository_, settings, this->objects_, options, names)) {
-          out.push_back(driver.binary);
+          out.push_back(driver.byConfig ? GitRenames::Content::UNKNOWN : driver.binary);  // git asks no config here
         }
         return out;
       };
@@ -341,10 +444,12 @@ namespace fast_fs_hash {
     bool readRules_() {
       const GitSettings & settings = this->settings_;
       bool converts = false;
+      bool ownText = false;  // a driver named as git's own is asked first
       for (const auto & [key, value] : settings.entries.list) {
         if (key == "merge.default") {
           return false;  // a driver for every file
         }
+        ownText = ownText || key.starts_with("merge.text.");
         if (key == "merge.renormalize") {
           converts = git_config_truth_(value).value_or(false);
         } else if (key == "merge.conflictstyle") {
@@ -368,8 +473,8 @@ namespace fast_fs_hash {
         const std::string_view merge = values.state(0);
         const std::string_view size = values.state(1);
         const auto * const is = merge.data();  // the address: `merge=set` names a driver
-        const bool plain =
-          is == nullptr || is == GIT_ATTRIBUTE_UNSPECIFIED.data() || is == GIT_ATTRIBUTE_SET.data() || merge == "text";
+        const bool plain = is == nullptr || is == GIT_ATTRIBUTE_UNSPECIFIED.data() || is == GIT_ATTRIBUTE_SET.data() ||
+          (merge == "text" && !ownText);
         const bool told = (is != nullptr && size.data() != nullptr) || !values.attributesUnknown();
         return plain && told && readSize_(size, text.marker);
       });
@@ -458,8 +563,8 @@ namespace fast_fs_hash {
       std::string body;
       for (const Entry & entry : folder.entries) {
         char mode[8];
-        const char * const end = std::to_chars(mode, mode + sizeof(mode), entry.item.mode, 8).ptr;
-        body.append(mode, static_cast<size_t>(end - mode)).append(1, ' ').append(entry.name).append(1, '\0');
+        const size_t digits = mode_(entry.item.mode, mode);
+        body.append(mode, digits).append(1, ' ').append(entry.name).append(1, '\0');
         body.append(reinterpret_cast<const char *>(entry.item.oid), this->store_.oidSize());
       }
       this->make_(GIT_OBJECT_TREE, body, folder.oid);
@@ -483,6 +588,8 @@ namespace fast_fs_hash {
     bool marksBase_ = false;  // merge.conflictStyle has a conflict show the base's text too
     std::deque<Folder> folders_;  // each after the one it is in; entries point into them
     std::deque<Text> texts_;
+    std::vector<Taken> taken_[3];  // by OURS and THEIRS, one both have by OURS
+    bool lacks_[3] = {};  // by OURS and THEIRS: whether something of the base is gone there
     Names deleted_[3];  // by OURS and THEIRS: the files deleted there and changed on the other side
     Names bothLack_;  // the files both sides deleted
     std::vector<std::string> alikeBelow_;  // the folders both changed or deleted alike, a `/` at their end

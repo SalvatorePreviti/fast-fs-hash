@@ -234,7 +234,8 @@ namespace fast_fs_hash {
     {"mailmap.", "file", GIT_READS_LOG, GitValueKind::PATH},
     {"merge.", "renames", GIT_READS_MERGE, GitValueKind::BOOL_ANY, GIT_RENAME_WORDS},
     {"merge.", "renormalize", GIT_READS_MERGE, GitValueKind::BOOL},
-    {"merge.", "renamelimit verbosity", GIT_READS_MERGE, GitValueKind::INT},
+    {"merge.", "renamelimit", GIT_READS_MERGE, GitValueKind::INT},
+    {"merge.", "verbosity", GIT_READS_MERGE, GitValueKind::WORD, "0 1 2 3 4 5"},  // another ends git merge-tree
     {"merge.", "conflictstyle", GIT_READS_MERGE, GitValueKind::WORD, "merge diff3 zdiff3"},
     {"merge.", "default", GIT_READS_MERGE, GitValueKind::TEXT},
     {GIT_MERGE_DRIVER_PREFIX, "name driver recursive", GIT_READS_MERGE, GitValueKind::TEXT},

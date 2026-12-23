@@ -1,7 +1,9 @@
 /** GitRepository.mergeTree against git merge-tree --write-tree, which merges the commits of all rows in one process. */
 
-import { readdirSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 
 import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -383,6 +385,33 @@ describe.skipIf(!gitIs(45))("GitRepository.mergeTree", () => {
       expect(open(env).mergeTreeSync("o", "c")).toBeNull();
     });
 
+    it.each(["-1", "6"])("is null under merge.verbosity=%s, on which git ends by an assertion", (value) => {
+      expect(open(setting("merge.verbosity", value)).mergeTreeSync("o", "c")).toBeNull();
+    });
+
+    it.each([
+      ['merge "foo"', "driver"],
+      ['merge "foo"', "name"],
+      ['merge "foo"', "recursive"],
+      ["merge", "default"],
+    ])("is null where git fails on [%s] %s with no value", (section, key) => {
+      const path = join(dir, ".git", "bare-key");
+      writeFileSync(path, `[${section}]\n\t${key}\n`);
+      const env = { ...CASES.env, GIT_CONFIG_GLOBAL: path };
+      expect(git(dir, ["o", "c"], env)).toBeNull();
+      expect(open(env).mergeTreeSync("o", "c")).toBeNull();
+    });
+
+    it("is null for merge=text under a driver of that name", () => {
+      CASES.puts(dir, { ".gitattributes": "f merge=text\n" });
+      const told = ["driver", "name"].map((key) => open(setting(`merge.text.${key}`, "true")).mergeTreeSync("o", "c"));
+      const other = open(setting("merge.other.driver", "true")).mergeTreeSync("o", "c");
+      expect(git(dir, ["o", "c"], setting("merge.text.driver", "true"))).not.toEqual(other);
+      expect(told).toEqual([null, null]);
+      expect(other).toEqual(git(dir, ["o", "c"]));
+      rmSync(join(dir, ".gitattributes"));
+    });
+
     it("is null under a config that has git write another text", () => {
       const told = (key: string, value: string, side: string) => open(setting(key, value)).mergeTreeSync("o", side);
       expect(["diff3", "zdiff3"].map((style) => told("merge.conflictStyle", style, "t"))).toEqual([null, null]);
@@ -439,6 +468,140 @@ describe.skipIf(!gitIs(45))("GitRepository.mergeTree", () => {
         expect(() => Reflect.apply(mergeSync, undefined, args)).toThrow(TypeError);
       }
     });
+  });
+
+  describe("for trees git would write otherwise", () => {
+    const NO_ID = "0".repeat(40);
+    type Raw = readonly (readonly [mode: string, name: string, id: string])[];
+    let dir = "";
+    let repository: GitRepository;
+    let x = "";
+    let y = "";
+    let empty = "";
+
+    /** The id of a tree of just these entries, in this order. */
+    const raw = (entries: Raw): string => {
+      const body = Buffer.concat(
+        entries.flatMap(([mode, name, id]) => [Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]),
+      );
+      const bytes = Buffer.concat([Buffer.from(`tree ${body.length}\0`), body]);
+      const id = createHash("sha1").update(bytes).digest("hex");
+      const folder = join(dir, ".git", "objects", id.slice(0, 2));
+      mkdirSync(folder, { recursive: true });
+      const path = join(folder, id.slice(2));
+      if (!existsSync(path)) {
+        writeFileSync(path, deflateSync(bytes)); // git's own is read-only
+      }
+      return id;
+    };
+    const merged = (base: Raw, ours: Raw, theirs: Raw) => {
+      const [from, left, right] = [raw(base), raw(ours), raw(theirs)];
+      return {
+        got: repository.mergeTreeSync(left, right, { base: from }),
+        wanted: () => git(dir, [`--merge-base=${from}`, left, right]),
+      };
+    };
+
+    beforeAll(() => {
+      dir = CASES.repo({});
+      repository = new GitRepository({ root: dir, env: CASES.env });
+      const blob = (data: string): string => CASES.gitIn(dir, data, "hash-object", "-w", "--stdin").trim();
+      x = blob("x\n");
+      y = blob("y\n");
+      empty = raw([]);
+    });
+
+    it("gives the id of today's modes for old ones at the root, whichever side is the base", () => {
+      const old: Raw = [["100664", "a", x]];
+      const other: Raw = [["100644", "b", x]];
+      for (const [base, ours, theirs] of [
+        [old, old, old],
+        [other, other, old],
+        [other, old, other],
+        [other, old, old],
+      ] as const) {
+        const { got, wanted } = merged(base, ours, theirs);
+        expect(got).toEqual(wanted());
+        expect(got).toEqual({ tree: raw([["100644", "a", x]]), conflicts: [] });
+      }
+    });
+
+    it("is null where it would take a folder with old modes, or an empty one, by its id", () => {
+      const old = raw([["100600", "a", x]]);
+      const more = raw([["100600", "a", x], ["100600", "e", y]]); // prettier-ignore
+      const holds = raw([["40000", "n", empty]]);
+      const file: Raw = [["100644", "c", x]];
+      expect(
+        merged(
+          [
+            ["100644", "a", x],
+            ["40000", "b", old],
+          ],
+          [["40000", "b", old]],
+          [
+            ["100644", "a", x],
+            ["40000", "b", more],
+          ],
+        ).got,
+      ).toBeNull();
+      expect(merged(file, file, [...file, ["40000", "n", empty]]).got).toBeNull();
+      expect(merged(file, file, [...file, ["40000", "n", holds]]).got).toBeNull();
+      expect(merged(file, [...file, ["40000", "n", more]], [...file, ["40000", "n", more]]).got).toBeNull();
+    });
+
+    it("is null where git goes below a folder taken for what its side lacks, and writes old modes there anew", () => {
+      const deep = raw([["40000", "in", raw([["100664", "a", y]])]]);
+      const file: Raw = [["100644", "c", x]];
+      const added: Raw = [["40000", "n", deep]];
+      expect(merged(file, [["100644", "c", y]], added).got).toBeNull();
+      const beside = merged(file, [["100644", "c", y]], [...file, ...added]);
+      expect(beside.got).toEqual(beside.wanted());
+      expect(beside.got).not.toBeNull();
+    });
+
+    it("is null for a root out of order, with a name twice or an entry of no id", () => {
+      const good: Raw = [
+        ["100644", "a", x],
+        ["100644", "b", x],
+      ];
+      for (const bad of [
+        [
+          ["100644", "b", x],
+          ["100644", "a", x],
+        ],
+        [
+          ["100644", "a", x],
+          ["100644", "a", y],
+        ],
+        [
+          ["100644", "a", x],
+          ["100644", "a.b", x],
+          ["40000", "a", raw(good)],
+        ],
+        [
+          ["40000", "a", raw(good)],
+          ["100644", "a.b", x],
+        ],
+        [
+          ["100644", "a", x],
+          ["100644", "b", NO_ID],
+        ],
+      ] as const) {
+        expect(merged(good, good, bad).got).toBeNull();
+        expect(merged(good, bad, good).got).toBeNull();
+        expect(merged(good, bad, bad).got).toBeNull();
+        expect(merged(bad, good, good).got).toBeNull();
+      }
+    });
+  });
+
+  it("is null where a rename hangs on what a diff driver says of a file, which git does not ask", () => {
+    const dir = CASES.repo({ ".gitattributes": "* diff=foo\n" });
+    const [three] = commits(dir, [[{ f: TEXT }, { n: TEXT.replaceAll("\n", "\r\n") }, { f: THEIRS }]]);
+    const [, ours, theirs] = three!;
+    CASES.git(dir, "config", "diff.foo.binary", "true");
+    expect(git(dir, [ours, theirs])?.conflicts).toEqual(["n"]);
+    expect(new GitRepository({ root: dir, env: CASES.env }).mergeTreeSync(ours, theirs)).toBeNull();
   });
 
   it("is null for commits with no merge base or several, and for names that lead to none", () => {

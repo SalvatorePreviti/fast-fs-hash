@@ -1105,7 +1105,7 @@ for the changed lines alone. The answer is `null` where the patch is, but for a 
 #### Git merge
 
 `mergeTree()` merges two commits as `git merge-tree --write-tree` does, touching no ref, index or file, and gives the id
-of the tree the merge makes and the paths in conflict:
+of the tree the merge makes and the paths in conflict, each from the top of the tree whatever `root` is:
 
 ```ts
 const merged = await repository.mergeTree("main", "feature");
@@ -1120,7 +1120,8 @@ const merged = await repository.mergeTree("main", "feature");
   such as the target's own.
 - `null` is for git to do: several merge bases or none, a rename the answer hangs on, a file added in a folder the other
   side deleted, a symlink, submodule or binary file changed on both sides, a file against a folder, a `merge` driver,
-  `merge.default`, `merge.renormalize`, and conflicts under another `merge.conflictStyle`.
+  `merge.default`, `merge.renormalize`, conflicts under another `merge.conflictStyle`, and trees of old git with modes
+  such as `100664` where the merge takes a folder whole.
 
 #### Git objects written
 

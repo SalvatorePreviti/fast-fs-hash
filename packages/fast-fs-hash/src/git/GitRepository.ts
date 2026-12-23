@@ -1502,7 +1502,12 @@ export class GitRepository {
    *   another mode;
    * - for a text both sides changed: a `merge` attribute that names a driver, `union` or `binary` too,
    *   `merge.default`, `merge.renormalize`, and `merge.conflictStyle` other than `merge` where it conflicts;
-   * - a path in conflict that is no UTF-8.
+   * - a path in conflict that is no UTF-8;
+   * - a tree git would refuse or write otherwise: out of order, a name twice, an entry of the null id, and a folder one
+   *   side alone changed whose own entries have modes of old git (`100664`) or an empty folder.
+   *
+   * Below such a folder only what its side changed is read, and only where that side lacks a file or folder of the
+   * base, as git goes there for one renamed: runs beside git found no other case.
    * @throws TypeError when `ours`, `theirs` or `base` is no string, or `favor` is not `"theirs"`.
    * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
