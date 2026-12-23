@@ -15,6 +15,7 @@
 #include "git/git-objects-core.h"
 #include "git/git-repository-core.h"
 #include "git/git-status-core.h"
+#include "git/git-write-form-core.h"
 #include "git/git-write-objects-core.h"
 #include "io/FfshFile.h"
 #include "io/file-stamp.h"
@@ -50,38 +51,6 @@ namespace fast_fs_hash {
     bool assumed = false;  // marked assume-unchanged
     uint16_t extended = 0;  // the marks of version 3: GitIndexTable::Entry's
   };
-
-  /** What core.sharedRepository, the last of `entries`, asks of the mode of a file in .git (git_config_perm): bits to
-   *  add, or negated, all it has; 0: nothing. None where git refuses it. */
-  inline std::optional<int> git_shared_perm_(const GitConfigEntries & entries) {
-    static constexpr int GROUP = 0660;
-    static constexpr int ALL = 0664;
-    std::optional<int> perm = 0;
-    for (const auto & [key, value] : entries.list) {
-      if (key != "core.sharedrepository") {
-        continue;
-      }
-      int octal = 0;
-      const char * const end = value ? value->data() + value->size() : nullptr;
-      if (!value || *value == "group") {
-        perm = GROUP;
-      } else if (value->empty() || *value == "umask") {
-        perm = 0;
-      } else if (*value == "all" || *value == "world" || *value == "everybody") {
-        perm = ALL;
-      } else if (
-        const auto read = std::from_chars(value->data(), end, octal, 8); read.ec != std::errc() || read.ptr != end
-      ) {
-        const std::optional<bool> truth = git_config_truth_(value);
-        perm = truth ? std::optional(*truth ? GROUP : 0) : std::nullopt;
-      } else if (octal <= 2) {
-        perm = octal == 0 ? 0 : octal == 1 ? GROUP : ALL;
-      } else {
-        perm = (octal & 0600) == 0600 ? std::optional(-(octal & 0666)) : std::nullopt;
-      }
-    }
-    return perm;
-  }
 
   /** The version git gives an index it makes where there is none (get_index_format_default). */
   inline uint32_t git_new_index_version_(const GitConfigEntries & entries) {
@@ -143,10 +112,7 @@ namespace fast_fs_hash {
       struct stat st{};
       if (this->shared_ != 0) {
         return ::fstat(this->file_.fd, &st) == 0 &&
-          ::fchmod(
-            this->file_.fd,
-            static_cast<mode_t>(this->shared_ < 0 ? -this->shared_ : (st.st_mode & 07777) | this->shared_)
-          ) == 0;
+          ::fchmod(this->file_.fd, git_shared_mode_(st.st_mode & 07777, this->shared_)) == 0;
       }
 #endif
       return true;
