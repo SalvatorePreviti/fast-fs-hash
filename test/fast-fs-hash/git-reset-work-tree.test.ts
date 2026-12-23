@@ -1,0 +1,848 @@
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+
+import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { BOTH_FORMATS } from "./_git-cases";
+import { addIndexExtension } from "./_git-index";
+import { askGitSync, readGit, runGit } from "./_run-git";
+import { tmpRoot } from "./_tmp-root";
+
+const ROOT = tmpRoot("git-reset-work-tree");
+const isWindows = process.platform === "win32";
+const env = {
+  ...process.env,
+  GIT_CEILING_DIRECTORIES: ROOT,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_OPTIONAL_LOCKS: "0",
+  GIT_AUTHOR_NAME: "a",
+  GIT_AUTHOR_EMAIL: "a@b.c",
+  GIT_AUTHOR_DATE: "1700000000 +0000",
+  GIT_COMMITTER_NAME: "a",
+  GIT_COMMITTER_EMAIL: "a@b.c",
+  GIT_COMMITTER_DATE: "1700000000 +0000",
+};
+const RESET = ["read-tree", "--reset", "-u", "--no-recurse-submodules", "--no-sparse-checkout"];
+
+afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
+
+/** A text; a program's, `run`; or a link's target, `link`. */
+type File = string | { readonly run: string } | { readonly link: string };
+type Files = Readonly<Record<string, File>>;
+
+const put = (root: string, files: Files): void => {
+  for (const [path, file] of Object.entries(files)) {
+    const at = join(root, path);
+    mkdirSync(dirname(at), { recursive: true });
+    if (typeof file === "string") {
+      writeFileSync(at, file);
+    } else if ("run" in file) {
+      writeFileSync(at, file.run);
+      chmodSync(at, 0o755);
+    } else {
+      symlinkSync(file.link, at);
+    }
+  }
+};
+
+const drop = (root: string, ...paths: string[]): void => {
+  for (const path of paths) {
+    rmSync(join(root, path), { recursive: true });
+  }
+};
+
+const empty = (root: string): void => drop(root, ...readdirSync(root).filter((name) => name !== ".git"));
+
+const git = (root: string, ...args: string[]): string => runGit(root, args, { env }).toString();
+
+/** All there is below `root`, but in its .git: each folder, file with its mode and bytes, and link. */
+const onDisk = (root: string, below = ""): string[] =>
+  readdirSync(join(root, below))
+    .sort()
+    .filter((name) => below !== "" || name !== ".git")
+    .flatMap((name) => {
+      const path = join(below, name);
+      const at = join(root, path);
+      const stat = lstatSync(at);
+      return stat.isSymbolicLink()
+        ? [`${path} -> ${readlinkSync(at)}`]
+        : stat.isDirectory()
+          ? [`${path}/`, ...onDisk(root, path)]
+          : [`${path} ${(stat.mode & 0o7777).toString(8)} ${readFileSync(at, "latin1")}`];
+    });
+
+/** The files, and what git says of them by the index: diff-files trusts the stats there, and refreshes none. */
+const said = (root: string) => ({
+  disk: onDisk(root),
+  entries: git(root, "ls-files", "-s", "-v"),
+  stale: git(root, "diff-files", "--raw"),
+  status: git(root, "status", "--porcelain", "--ignored", "-uall"),
+  lock: existsSync(join(root, ".git", "index.lock")),
+});
+
+/** What a call that changes nothing leaves: every inode and time of change, and the index's bytes. */
+const untouched = (root: string, below = ""): string[] =>
+  readdirSync(join(root, below))
+    .sort()
+    .flatMap((name) => {
+      const path = join(below, name);
+      const stat = lstatSync(join(root, path), { bigint: true });
+      if (below === "" && name === ".git") {
+        const index = join(root, path, "index");
+        return [existsSync(index) ? readFileSync(index, "latin1") : "", readdirSync(join(root, path)).join()];
+      }
+      return [`${path} ${stat.ino} ${stat.ctimeNs}`, ...(stat.isDirectory() ? untouched(root, path) : [])];
+    });
+
+interface Made {
+  readonly root: string;
+  /** A folder beside it, with a file `f`. */
+  readonly outside: string;
+  /** The tree wanted. */
+  readonly tree: string;
+}
+
+let made = 0;
+
+/** A repository at a commit of `first` that holds the tree of `wanted` too, then changed by `change`. */
+function make(
+  init: readonly string[],
+  first: Files,
+  wanted: Files,
+  change?: (root: string, outside: string) => void,
+): Made {
+  const folder = join(ROOT, String(made++));
+  const root = join(folder, "tree");
+  const outside = join(folder, "outside");
+  mkdirSync(root, { recursive: true });
+  put(outside, { f: "outside" });
+  git(root, "init", "-q", ...init);
+  const staged = (files: Files): string => {
+    empty(root);
+    rmSync(join(root, ".git", "index"), { force: true });
+    put(root, files);
+    runGit(root, ["add", "-A", "-f"], { env, loose: true });
+    return git(root, "write-tree").trim();
+  };
+  const tree = staged(wanted);
+  git(root, "update-ref", "HEAD", git(root, "commit-tree", staged(first), "-m", "first").trim());
+  change?.(root, outside);
+  return { root, outside, tree };
+}
+
+const open = (root: string): GitRepository => new GitRepository({ root, env });
+
+const ALL: Files = {
+  a: "a\n",
+  "run.sh": { run: "#!\n" },
+  "d/x": "x\n",
+  "d/y": "",
+  link: { link: "a" },
+  out: { link: "/" },
+};
+
+/** [the case, the commit there, the tree wanted, what was done to the files since] */
+type Case = [name: string, first: Files, wanted: Files, change?: (root: string, outside: string) => void];
+
+const AS_GIT: Case[] = [
+  [
+    "an empty tree with no index",
+    ALL,
+    ALL,
+    (root) => {
+      empty(root);
+      rmSync(join(root, ".git", "index"));
+    },
+  ],
+  [
+    "another tree, nothing done",
+    ALL,
+    { ...ALL, a: "b\n", "run.sh": "#!\n", "d/x": { run: "x\n" }, new: "n", link: "a" },
+  ],
+  ["the empty tree", ALL, {}],
+  [
+    "files changed, gone and of another kind, untracked ones beside",
+    { ...ALL, ".gitignore": "ignored\n" },
+    { ...ALL, ".gitignore": "ignored\n" },
+    (root) => {
+      drop(root, "d/x", "link", "run.sh", "out");
+      put(root, {
+        a: "changed",
+        "d/u": "u",
+        ignored: "i",
+        "d/ignored": "i",
+        link: "no link",
+        "run.sh": { link: "a" },
+      });
+    },
+  ],
+  ["a file touched", ALL, ALL, (root) => utimesSync(join(root, "a"), 1e9, 1e9)],
+  [
+    "a file of another mode, which the index's times do not tell",
+    ALL,
+    ALL,
+    (root) => {
+      chmodSync(join(root, "a"), 0o600);
+      git(root, "read-tree", "HEAD"); // records no stat: by whole seconds git may miss a change just after the add
+    },
+  ],
+  ["a file made a program", ALL, ALL, (root) => chmodSync(join(root, "a"), 0o755)],
+  [
+    "folders emptied, one but for an untracked file, one gone before",
+    { a: "a", "d/e/f": "f", "k/f": "f", "gone/s/f": "f", "file/s/f": "f" },
+    { a: "a" },
+    (root) => {
+      put(root, { "k/u": "u" });
+      drop(root, "gone/s", "file/s/f");
+    },
+  ],
+  ["a file to a folder, a link too", { n: "n", l: { link: "n" } }, { "n/f": "f", "l/f": "f" }],
+  ["a folder to a file", { "n/f": "f", "n/g/h": "h", "n-": "-" }, { n: "n", "n-": "-" }],
+  [
+    "a folder to a link, half of it gone",
+    { "n/f": "f", "n/g/h": "h" },
+    { n: { link: "." } },
+    (root) => drop(root, "n/g/h"),
+  ],
+  [
+    "a file not wanted where a folder is now",
+    { a: "a", n: "n" },
+    { a: "a" },
+    (root) => {
+      drop(root, "n");
+      put(root, { "n/u": "u" });
+    },
+  ],
+  [
+    "a file not wanted behind a link out of the tree",
+    { a: "a", "n/f": "f" },
+    { a: "a" },
+    (root) => {
+      drop(root, "n");
+      put(root, { n: { link: "../outside" } });
+    },
+  ],
+  [
+    "a tracked link out of the tree that becomes a folder",
+    { a: "a", n: { link: "../outside" } },
+    { a: "a", "n/f": "inside" },
+  ],
+  [
+    "a tracked file made a link out of the tree",
+    { f: "a" },
+    { f: "b" },
+    (root, outside) => {
+      drop(root, "f");
+      symlinkSync(join(outside, "f"), join(root, "f"));
+    },
+  ],
+  [
+    "folders whose names start alike",
+    { "n/f": "f", "n0/f": "f", "n0/g/h": "h" },
+    { "n/f": "g", "n0/f": "g", "n0/g/h": "i", "n00/f": "f" },
+  ],
+  [
+    "settings that change nothing",
+    { a: "a" },
+    { a: "b", n: "n" },
+    (root) => {
+      for (const [key, value] of [
+        ["core.eol", "lf"],
+        ["core.eol", "native"],
+        ["core.sharedRepository", "umask"],
+        ["core.splitIndex", "false"],
+        ["core.fsmonitor", "false"],
+        ["core.ignoreStat", "false"],
+      ] as const) {
+        git(root, "config", "--add", key, value);
+      }
+    },
+  ],
+  [
+    "attributes given and taken back, and eol=lf",
+    { a: "a\n" },
+    { a: "$Id$\n", ".gitattributes": "a ident eol=lf\na !ident\n" },
+  ],
+  ["a tracked .gitattributes the tree does not have", { a: "a\n", ".gitattributes": "a ident\n" }, { a: "$Id$\n" }],
+  [
+    "text=auto, which changes nothing here",
+    { a: "a\n" },
+    { a: "a\nb\n", ".gitattributes": "* text=auto\n*.x eol=lf\n" },
+  ],
+  [
+    "a .gitattributes of the disk that the tree replaces",
+    { a: "a\n", ".gitattributes": "a ident\n" },
+    { a: "$Id$\n", ".gitattributes": "a -ident\n" },
+    (root) => put(root, { ".gitattributes": "a eol=crlf\n" }),
+  ],
+];
+
+describe.skipIf(isWindows).each(BOTH_FORMATS)("GitRepository.resetWorkTree in %s", (_, init) => {
+  it.each(AS_GIT)("leaves what git does: %s", async (_name, first, wanted, change) => {
+    const ours = make(init, first, wanted, change);
+    const gits = make(init, first, wanted, change);
+    const repository = open(ours.root);
+    expect(await repository.resetWorkTree(ours.tree)).toBe(true);
+    git(gits.root, ...RESET, gits.tree);
+    const left = said(ours.root);
+    expect(left).toEqual(said(gits.root));
+    expect(left).toMatchObject({ stale: "", lock: false });
+    expect(onDisk(ours.outside)).toEqual(onDisk(gits.outside));
+    // Again, by the index it wrote: nothing is left to do
+    const before = untouched(ours.root);
+    expect(repository.resetWorkTreeSync(ours.tree)).toBe(true);
+    expect(untouched(ours.root)).toEqual(before);
+  });
+});
+
+describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
+  const [, init] = BOTH_FORMATS[0]!;
+
+  it("keeps a file that is as the index has it, and takes a commit's id", () => {
+    const root = make(init, ALL, ALL).root;
+    const others = Object.keys(ALL).filter((path) => path !== "a");
+    const inodes = () => others.map((path) => lstatSync(join(root, path)).ino);
+    const before = inodes();
+    writeFileSync(join(root, "a"), "changed");
+    expect(open(root).resetWorkTreeSync(git(root, "rev-parse", "HEAD").trim())).toBe(true);
+    expect(inodes()).toEqual(before);
+    expect(said(root)).toMatchObject({ status: "", stale: "" });
+  });
+
+  it("fills a linked work tree just added, and a folder named by GIT_WORK_TREE with its own index", () => {
+    const { root, tree, outside } = make(init, { a: "a" }, ALL);
+    const linked = join(dirname(root), "linked");
+    git(root, "worktree", "add", "-q", "--no-checkout", "--detach", linked);
+    expect(open(linked).resetWorkTreeSync(tree)).toBe(true);
+    expect(git(linked, "diff-files", "--raw")).toBe("");
+    const filled = ["ours", "gits"].map((name) => {
+      const to = join(outside, name);
+      mkdirSync(to);
+      const own = { ...env, GIT_WORK_TREE: to, GIT_INDEX_FILE: join(outside, `${name}.index`) };
+      if (name === "ours") {
+        expect(new GitRepository({ root, env: own }).resetWorkTreeSync(tree)).toBe(true);
+      } else {
+        runGit(root, [...RESET, tree], { env: own });
+      }
+      return [onDisk(to), readGit(root, ["ls-files", "-s"], { env: own }).toString()];
+    });
+    expect(filled[0]).toEqual(filled[1]);
+    expect(onDisk(linked)).toEqual(filled[0]![0]);
+    expect(onDisk(root)).toEqual(["a 644 a"]);
+  });
+
+  const A: Files = { a: "a" };
+  const AN: Files = { a: "b", n: "new" };
+  const ANF: Files = { a: "b", "n/f": "new" };
+  const config =
+    (key: string, value: string) =>
+    (root: string): void => {
+      git(root, "config", key, value);
+    };
+  /** The index with each `from` in it now `to`, of the same length. */
+  const renamed = (root: string, from: string, to: string): void => {
+    const index = join(root, ".git", "index");
+    writeFileSync(
+      index,
+      readFileSync(index, "latin1").replaceAll(from, () => to),
+      "latin1",
+    );
+  };
+  const refused: Case[] = [
+    ["an untracked file in the way", A, AN, (root) => put(root, { n: "mine" })],
+    ["an ignored file in the way", { ...A, ".gitignore": "n" }, AN, (root) => put(root, { n: "mine" })],
+    ["an untracked link in the way", A, AN, (root) => put(root, { n: { link: "a" } })],
+    ["an untracked folder in the way", A, AN, (root) => put(root, { "n/mine": "mine" })],
+    ["an empty folder in the way", { a: "a", z: "z" }, AN, (root) => mkdirSync(join(root, "n"))],
+    ["an untracked file where a folder goes", A, ANF, (root) => put(root, { n: "mine" })],
+    ["an untracked link out where a folder goes", A, ANF, (root, outside) => symlinkSync(outside, join(root, "n"))],
+    [
+      "a tracked folder now a link out",
+      { "n/f": "f" },
+      ANF,
+      (root, outside) => {
+        drop(root, "n");
+        symlinkSync(outside, join(root, "n"));
+      },
+    ],
+    [
+      "a tracked folder moved out, with a link to it",
+      { "n/f": "f" },
+      { "n/f": "f" },
+      (root, outside) => {
+        renameSync(join(root, "n"), join(outside, "n"));
+        put(root, { n: { link: "../outside/n" } });
+      },
+    ],
+    ["a .GITATTRIBUTES", A, { ...AN, ".GITATTRIBUTES": "n eol=crlf" }],
+    ["an untracked file in a folder that becomes a file", { "n/f": "f" }, AN, (root) => put(root, { "n/u": "mine" })],
+    ["one in a folder of its own there", { "n/f": "f", z: "z" }, AN, (root) => put(root, { "n/g/u": "mine" })],
+    [
+      "a pipe in the place of a file in a folder that becomes a file",
+      { "n/f": "f", "n/p": "p" },
+      AN,
+      (root) => {
+        drop(root, "n/p");
+        execFileSync("mkfifo", [join(root, "n/p")]);
+      },
+    ],
+    ["an empty folder in one that becomes a file", { "n/f": "f", z: "z" }, AN, (root) => mkdirSync(join(root, "n/g"))],
+    [
+      "a tracked file now a folder of others",
+      { n: "n" },
+      AN,
+      (root) => {
+        drop(root, "n");
+        put(root, { "n/mine": "mine" });
+      },
+    ],
+    ["a repository in a folder to write in", { "n/f": "f" }, ANF, (root) => put(root, { "n/.git": "gitdir: x" })],
+    ["a file git filters", A, { ...AN, ".gitattributes": "n filter=x" }],
+    ["a file git gives an id", A, { ...AN, ".gitattributes": "n ident" }],
+    ["a file git encodes", A, { a: "b", n: "ab", ".gitattributes": "n working-tree-encoding=utf-16le" }],
+    ["a file git gives CRLF", A, { ...AN, "d/f": "f", "d/.gitattributes": "f eol=crlf" }],
+    ["the same by a macro", A, { ...AN, ".gitattributes": "[attr]crlfs text eol=crlf\nn crlfs" }],
+    ["the same by an untracked .gitattributes", A, AN, (root) => put(root, { ".gitattributes": "n eol=crlf" })],
+    ["the same by info/attributes", A, AN, (root) => put(root, { ".git/info/attributes": "n eol=crlf" })],
+    ["core.autocrlf", A, AN, config("core.autocrlf", "true")],
+    ["core.eol", A, AN, config("core.eol", "crlf")],
+    ["core.fileMode false", A, AN, config("core.fileMode", "false")],
+    ["core.symlinks false", A, AN, config("core.symlinks", "false")],
+    ["core.sharedRepository", A, AN, config("core.sharedRepository", "group")],
+    ["core.splitIndex", A, AN, config("core.splitIndex", "true")],
+    ["core.fsmonitor", A, AN, config("core.fsmonitor", "true")],
+    ["core.ignoreStat", A, AN, config("core.ignoreStat", "true")],
+    ["index.maxPathLen", A, AN, config("index.maxPathLen", "0")],
+    ["core.sparseCheckout", A, AN, config("core.sparseCheckout", "true")],
+    ["attr.tree", A, AN, config("attr.tree", "HEAD")],
+    ["a filter's setting git refuses", A, AN, config("filter.x.required", "maybe")],
+    ["another setting git refuses", A, AN, config("core.abbrev", "nonsense")],
+    ["a core.worktree elsewhere", A, AN, config("core.worktree", "../../outside")],
+    [
+      "an index that is a link",
+      A,
+      AN,
+      (root) => {
+        renameSync(join(root, ".git/index"), join(root, ".git/real"));
+        symlinkSync("real", join(root, ".git/index"));
+      },
+    ],
+    ["a hook of the config", A, AN, config("hook.x.event", "post-index-change")],
+    ["a hook", A, AN, (root) => put(root, { ".git/hooks/post-index-change": { run: "#!/bin/sh\n" } })],
+    [
+      "a hook in core.hooksPath",
+      { ...A, "h/post-index-change": { run: "#!/bin/sh\n" } },
+      { ...AN, "h/post-index-change": { run: "#!/bin/sh\n" } },
+      config("core.hooksPath", "h"),
+    ],
+    ["a split index", A, AN, (root) => git(root, "update-index", "--split-index")],
+    ["an index of version 4", A, AN, (root) => git(root, "update-index", "--index-version", "4")],
+    ["an index with an extension not known", A, AN, (root) => addIndexExtension(join(root, ".git", "index"), "XYZW")],
+    ["a file marked assume-unchanged", A, AN, (root) => git(root, "update-index", "--assume-unchanged", "a")],
+    ["a file marked skip-worktree", A, AN, (root) => git(root, "update-index", "--skip-worktree", "a")],
+    [
+      "a file intended to be added",
+      A,
+      { a: "b" },
+      (root) => {
+        put(root, { n: "mine" });
+        git(root, "add", "-N", "n");
+      },
+    ],
+    [
+      "a conflict",
+      { ...A, c: "c" },
+      AN,
+      (root) => {
+        const id = git(root, "rev-parse", "HEAD:c").trim();
+        runGit(root, ["update-index", "--force-remove", "c"], { env });
+        runGit(root, ["update-index", "--index-info"], {
+          env,
+          input: `100644 ${id} 1\tc\n100644 ${id} 2\tc\n`,
+        });
+      },
+    ],
+    [
+      "a submodule not wanted",
+      A,
+      AN,
+      (root) =>
+        git(root, "update-index", "--add", "--cacheinfo", `160000,${git(root, "rev-parse", "HEAD").trim()},sub`),
+    ],
+    [
+      "a replaced object",
+      A,
+      AN,
+      (root) => {
+        const other = runGit(root, ["hash-object", "-w", "--stdin"], { env, input: "other" }).toString().trim();
+        git(root, "replace", git(root, "rev-parse", "HEAD:a").trim(), other);
+      },
+    ],
+    [
+      "an index naming a path out of the tree",
+      { "zz/outside/f": "f" },
+      AN,
+      (root) => renamed(root, "zz/outside/f", "../outside/f"),
+    ],
+    ["an index naming a path with an empty folder", { "zzz/f": "f" }, AN, (root) => renamed(root, "zzz/f", "zz//f")],
+    ["an index naming a path from the root", { "zzz/f": "f" }, AN, (root) => renamed(root, "zzz/f", "/zz/f")],
+    [
+      "an index naming a path in .git",
+      { "zgit/config": "f" },
+      AN,
+      (root) => renamed(root, "zgit/config", ".git/config"),
+    ],
+    [
+      "a .gitattributes that is a link",
+      A,
+      { ...AN, attributes: "n eol=crlf", ".gitattributes": { link: "attributes" } },
+    ],
+  ];
+
+  /** Expects the call to answer null and change nothing. */
+  const expectRefused = ({ root, outside }: Made, tree: string, own: NodeJS.ProcessEnv = env): void => {
+    const before = untouched(root);
+    const beside = onDisk(outside);
+    expect(new GitRepository({ root, env: own }).resetWorkTreeSync(tree)).toBeNull();
+    expect(untouched(root)).toEqual(before);
+    expect(onDisk(outside)).toEqual(beside);
+  };
+
+  it.each(refused)("answers null, nothing changed: %s", (_name, first, wanted, change) => {
+    const repository = make(init, first, wanted, change);
+    expectRefused(repository, repository.tree);
+  });
+
+  it.each([
+    ["GIT_ATTR_SOURCE", { GIT_ATTR_SOURCE: "HEAD" }],
+    ["no git to tell the system's config", { PATH: "", GIT_CONFIG_NOSYSTEM: undefined, GIT_ATTR_NOSYSTEM: "1" }],
+  ])("answers null, nothing changed: %s", (_name, own) => {
+    const repository = make(init, A, AN);
+    expectRefused(repository, repository.tree, { ...env, ...own });
+  });
+
+  it("answers null for an empty GIT_INDEX_FILE, with no lock asked for in the process's own folder", () => {
+    const repository = make(init, A, AN);
+    const cwd = process.cwd();
+    put(repository.outside, { ".lock": "another's" });
+    process.chdir(repository.outside);
+    try {
+      expectRefused(repository, repository.tree, { ...env, GIT_INDEX_FILE: "" });
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  it("answers null, no index made: a GIT_WORK_TREE that is not there, for the empty tree too", () => {
+    const { root, outside, tree } = make(init, A, {});
+    const own = { ...env, GIT_WORK_TREE: join(outside, "gone"), GIT_INDEX_FILE: join(outside, "index") };
+    expect(new GitRepository({ root, env: own }).resetWorkTreeSync(tree)).toBeNull();
+    expect(onDisk(outside)).toEqual(["f 644 outside"]);
+  });
+
+  /** A tree of the names, each one's file `a`'s, as no git command would add them. */
+  const treeOf = (root: string, ...names: string[]): string => {
+    const id = git(root, "rev-parse", "HEAD:a").trim();
+    const listed = names.map((name) => `100644 blob ${id}\t${name}\0`).join("");
+    return runGit(root, ["mktree", "-z"], { env, input: listed }).toString().trim();
+  };
+
+  it("answers null, nothing changed: names git refuses or no folder holds", () => {
+    const repository = make(init, A, A);
+    const root = repository.root;
+    for (const name of [".git", ".GIT", "..", "n".repeat(256)]) {
+      const tree = treeOf(root, "b", name);
+      expectRefused(repository, tree);
+      const above = runGit(root, ["mktree", "-z"], { env, input: `040000 tree ${tree}\tn\0` });
+      expectRefused(repository, above.toString().trim());
+    }
+  });
+
+  it("answers null, nothing changed: a path of too many folders, or too long", () => {
+    const repository = make(init, A, A);
+    const root = repository.root;
+    const id = git(root, "rev-parse", "HEAD:a").trim();
+    const other = join(root, ".git", "other");
+    for (const path of [`${"d/".repeat(101)}f`, `${`${"p".repeat(200)}/`.repeat(25)}f`]) {
+      const own = { ...env, GIT_INDEX_FILE: other };
+      runGit(root, ["update-index", "--add", "--index-info"], { env: own, input: `100644 ${id}\t${path}\n` });
+      const tree = readGit(root, ["write-tree"], { env: own }).toString().trim();
+      rmSync(other);
+      expectRefused(repository, tree);
+    }
+  });
+
+  it("never deletes a file by the name another entry has in other letters", () => {
+    const repository = make(init, { MMM1: "1", nnn1: "1" }, { nnn1: "1" }, (root) => renamed(root, "MMM1", "NNN1"));
+    if (process.platform === "darwin") {
+      expectRefused(repository, repository.tree);
+    } else {
+      expect(open(repository.root).resetWorkTreeSync(repository.tree)).toBe(true);
+      expect(onDisk(repository.root)).toEqual(["MMM1 644 1", "nnn1 644 1"]);
+    }
+  });
+
+  it("takes names that differ by case or are not ASCII only where each is a file of its own", () => {
+    const repository = make(init, A, A);
+    const root = repository.root;
+    for (const names of [
+      ["A", "a"],
+      ["a", "é"],
+    ]) {
+      const tree = treeOf(root, ...names);
+      if (process.platform === "darwin") {
+        expectRefused(repository, tree);
+      } else {
+        expect(open(root).resetWorkTreeSync(tree)).toBe(true);
+        expect(said(root)).toMatchObject({ disk: names.map((name) => `${name} 644 a`), stale: "" });
+      }
+    }
+  });
+
+  it("answers null, nothing changed: a submodule wanted", () => {
+    const repository = make(init, A, A);
+    const input = `160000 commit ${git(repository.root, "rev-parse", "HEAD").trim()}\tsub\0`;
+    expectRefused(repository, runGit(repository.root, ["mktree", "-z"], { env, input }).toString().trim());
+  });
+
+  it.each([
+    ["the blob of a file", "100644 blob", "n"],
+    ["the blob of a link", "120000 blob", "n"],
+    ["the blob of a .gitattributes", "100644 blob", ".gitattributes"],
+    ["a folder's tree", "040000 tree", "n"],
+  ])(
+    "throws where %s is gone, and answers null where another repository may have it, nothing changed",
+    (_name, kind, path) => {
+      const repository = make(init, A, A);
+      const root = repository.root;
+      const input = `${kind} ${"1".repeat(repository.tree.length)}\t${path}\0`;
+      const tree = runGit(root, ["mktree", "-z", "--missing"], { env, input }).toString().trim();
+      const before = untouched(root);
+      expect(() => open(root).resetWorkTreeSync(tree)).toThrow(GitRepositoryDamagedError);
+      expect(untouched(root)).toEqual(before);
+      git(root, "config", "remote.origin.promisor", "true");
+      expectRefused(repository, tree);
+    },
+  );
+
+  it("throws, nothing changed, where the tree's file is a commit", () => {
+    const root = make(init, A, A).root;
+    const commit = Buffer.from(git(root, "rev-parse", "HEAD").trim(), "hex");
+    const input = Buffer.concat([Buffer.from("100644 n\0"), commit]);
+    const write = ["hash-object", "-t", "tree", "-w", "--literally", "--stdin"];
+    const tree = runGit(root, write, { env, input }).toString().trim();
+    const before = untouched(root);
+    expect(() => open(root).resetWorkTreeSync(tree)).toThrow(GitRepositoryDamagedError);
+    expect(untouched(root)).toEqual(before);
+  });
+
+  it("answers null from a folder below the top, named or not, in a bare repository and where there is none", () => {
+    const { root, outside, tree } = make(init, { "d/f": "f" }, ANF);
+    expect(open(join(root, "d")).resetWorkTreeSync(tree)).toBeNull();
+    const named = { ...env, GIT_DIR: join(root, ".git"), GIT_WORK_TREE: root };
+    expect(new GitRepository({ root: join(root, "d"), env: named }).resetWorkTreeSync(tree)).toBeNull();
+    git(outside, "clone", "-q", "--bare", root, "bare");
+    expect(open(join(outside, "bare")).resetWorkTreeSync(git(root, "rev-parse", "HEAD").trim())).toBeNull();
+    expect(open(outside).resetWorkTreeSync(tree)).toBeNull();
+    expect(onDisk(root)).toEqual(["d/", "d/f 644 f"]);
+    expect(new GitRepository({ root, env: named }).resetWorkTreeSync(tree)).toBe(true);
+    expect(onDisk(root)).toEqual(["a 644 b", "n/", "n/f 644 new"]);
+  });
+
+  it("makes no folder for an index in a missing one, as git, and an index in one that is there", () => {
+    const { root, outside, tree } = make(init, A, A);
+    const at = (index: string) => ({ ...env, GIT_INDEX_FILE: join(outside, index) });
+    const gone = new GitRepository({ root, env: at("gone/index") });
+    empty(root);
+    for (const write of [() => gone.resetWorkTreeSync(tree), () => gone.writeIndexSync(tree)]) {
+      expect(write).toThrow(expect.objectContaining({ code: "ENOENT" }));
+    }
+    expect(askGitSync(root, [...RESET, tree], { env: at("gone/index") }).code).toBe(128);
+    expect(onDisk(outside)).toEqual(["f 644 outside"]);
+    expect(onDisk(root)).toEqual([]);
+    expect(new GitRepository({ root, env: at("index") }).resetWorkTreeSync(tree)).toBe(true);
+    expect(readdirSync(outside).sort()).toEqual(["f", "index"]);
+  });
+
+  // Each one git would take: nothing else is in the way
+  it.each<[string, (root: string) => { at?: string; own: NodeJS.ProcessEnv }]>([
+    [
+      "its folder",
+      (root) => ({
+        at: dirname(root),
+        own: { GIT_DIR: join(root, ".git"), GIT_WORK_TREE: dirname(root), GIT_INDEX_FILE: join(root, ".git", "new") },
+      }),
+    ],
+    [
+      "its index",
+      (root) => {
+        cpSync(join(root, ".git", "index"), join(root, "own.index"));
+        return { own: { GIT_INDEX_FILE: join(root, "own.index") } };
+      },
+    ],
+    [
+      "its objects",
+      (root) => {
+        renameSync(join(root, ".git", "objects"), join(root, "own"));
+        mkdirSync(join(root, ".git", "objects")); // git takes no folder without one for a repository
+        return { own: { GIT_OBJECT_DIRECTORY: join(root, "own") } };
+      },
+    ],
+  ])("answers null, nothing changed, where git's own files are in the work tree: %s", (_name, change) => {
+    const { root, tree } = make(init, A, ANF);
+    const { at = root, own } = change(root);
+    const before = [untouched(dirname(root)), untouched(root)];
+    expect(new GitRepository({ root: at, env: { ...env, ...own } }).resetWorkTreeSync(tree)).toBeNull();
+    expect([untouched(dirname(root)), untouched(root)]).toEqual(before);
+    expect(askGitSync(at, [...RESET, tree], { env: { ...env, ...own } }).code).toBe(0);
+  });
+
+  it("throws before anything is changed where there is no such tree or the index is locked", async () => {
+    const { root, tree } = make(init, A, AN);
+    const repository = open(root);
+    const before = untouched(root);
+    for (const id of ["", "HEAD", "1".repeat(tree.length), git(root, "rev-parse", "HEAD:a").trim()]) {
+      await expect(repository.resetWorkTree(id), id).rejects.toThrow(TypeError);
+      expect(() => repository.resetWorkTreeSync(id), id).toThrow(/^resetWorkTree: /);
+    }
+    await expect(Reflect.apply(Reflect.get(repository, "resetWorkTree"), repository, [1])).rejects.toThrow(TypeError);
+    expect(untouched(root)).toEqual(before);
+    writeFileSync(join(root, ".git", "index.lock"), "held");
+    const held = untouched(root);
+    expect(() => repository.resetWorkTreeSync(tree)).toThrow(expect.objectContaining({ code: "EEXIST" }));
+    expect(untouched(root)).toEqual(held);
+    expect(readFileSync(join(root, ".git", "index.lock"), "utf8")).toBe("held");
+  });
+
+  /** A repository whose blob of `m` wanted is damaged past its head. */
+  const damaged = (packed: boolean): Made => {
+    const bytes = Array.from({ length: 400 }, (_, i) => Math.sin(i)).join();
+    const repository = make(init, { a: "a", gone: "gone", m: "m", z: "z" }, { a: "b", m: bytes, z: "y" });
+    const root = repository.root;
+    const objects = join(root, ".git", "objects");
+    const id = git(root, "rev-parse", `${repository.tree}:m`).trim();
+    let path = join(objects, id.slice(0, 2), id.slice(2));
+    if (packed) {
+      const prefix = join(objects, "pack", "pack");
+      const name = runGit(root, ["pack-objects", "-q", prefix], { env, input: `${id}\n` })
+        .toString()
+        .trim();
+      rmSync(path);
+      path = `${prefix}-${name}.pack`;
+    }
+    const held = readFileSync(path);
+    held.fill(0xff, held.length - 128, held.length - 64);
+    chmodSync(path, 0o644);
+    writeFileSync(path, held);
+    return repository;
+  };
+
+  it("throws before anything is changed where a blob's own file is damaged", () => {
+    const { root, tree } = damaged(false);
+    const before = untouched(root);
+    expect(() => open(root).resetWorkTreeSync(tree)).toThrow(GitRepositoryDamagedError);
+    expect(untouched(root)).toEqual(before);
+  });
+
+  it("leaves what git does where a packed blob is damaged: the files before it, and the old index", () => {
+    const [ours, gits] = [damaged(true), damaged(true)];
+    const index = readFileSync(join(ours.root, ".git", "index"));
+    expect(() => open(ours.root).resetWorkTreeSync(ours.tree)).toThrow(GitRepositoryDamagedError);
+    expect(readFileSync(join(ours.root, ".git", "index")).equals(index)).toBe(true);
+    expect(existsSync(join(ours.root, ".git", "index.lock"))).toBe(false);
+    expect(askGitSync(gits.root, [...RESET, gits.tree], { env }).code).toBe(128);
+    expect(onDisk(ours.root)).toEqual(["a 644 b", "m 644 m", "z 644 z"]);
+    expect(onDisk(gits.root)).toEqual(["a 644 b", "m 644 ", "z 644 z"]); // it opens the new file first
+  });
+
+  // A root writes in any folder
+  it.skipIf(process.getuid?.() === 0)(
+    "throws where a file it may not delete is in the way of a folder, the index as it was, as git fails",
+    () => {
+      for (const name of ["ours", "gits"]) {
+        const { root, tree } = make(init, { "p/n": "n" }, { "p/n/f": "f" });
+        const index = readFileSync(join(root, ".git", "index"));
+        chmodSync(join(root, "p"), 0o555);
+        try {
+          if (name === "ours") {
+            expect(() => open(root).resetWorkTreeSync(tree)).toThrow(expect.objectContaining({ code: "ENOTDIR" }));
+          } else {
+            expect(askGitSync(root, [...RESET, tree], { env }).code).toBe(128);
+          }
+        } finally {
+          chmodSync(join(root, "p"), 0o755);
+        }
+        expect(onDisk(root)).toEqual(["p/", "p/n 644 n"]);
+        expect(readFileSync(join(root, ".git", "index")).equals(index)).toBe(true);
+      }
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    "goes on past a file it may not delete, as git: it stays, untracked, and so do its folders",
+    () => {
+      const left = ["ours", "gits"].map((name) => {
+        const { root, tree } = make(init, { a: "a", "d/e/f": "f", "g/h": "h" }, { a: "b", n: "n" });
+        chmodSync(join(root, "d/e"), 0o555);
+        try {
+          if (name === "ours") {
+            expect(open(root).resetWorkTreeSync(tree)).toBe(true);
+          } else {
+            git(root, ...RESET, tree);
+          }
+          return said(root);
+        } finally {
+          chmodSync(join(root, "d/e"), 0o755);
+        }
+      });
+      expect(left[0]).toEqual(left[1]);
+      expect(left[0]).toMatchObject({
+        disk: ["a 644 b", "d/", "d/e/", "d/e/f 644 f", "n 644 n"],
+        status: "M  a\nD  d/e/f\nD  g/h\nA  n\n?? d/e/f\n",
+        lock: false,
+      });
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    "throws the system's code where a folder takes no file, and git ends the work",
+    () => {
+      const { root, tree } = make(init, { a: "a", "d/f": "f" }, { a: "b", "d/f": "g", "d/n": "n" });
+      chmodSync(join(root, "d"), 0o555);
+      const index = readFileSync(join(root, ".git", "index"));
+      try {
+        expect(() => open(root).resetWorkTreeSync(tree)).toThrow(expect.objectContaining({ code: "EACCES" }));
+      } finally {
+        chmodSync(join(root, "d"), 0o755);
+      }
+      expect(onDisk(root)).toEqual(["a 644 b", "d/", "d/f 644 f"]);
+      expect(readFileSync(join(root, ".git", "index")).equals(index)).toBe(true);
+      expect(existsSync(join(root, ".git", "index.lock"))).toBe(false);
+      git(root, ...RESET, tree);
+      expect(onDisk(root)).toEqual(["a 644 b", "d/", "d/f 644 g", "d/n 644 n"]);
+    },
+  );
+});
+
+it.runIf(isWindows)("GitRepository.resetWorkTree answers null on Windows", () => {
+  const { root, tree } = make(BOTH_FORMATS[0]![1], { a: "a" }, { a: "b" });
+  expect(open(root).resetWorkTreeSync(tree)).toBeNull();
+  expect(readFileSync(join(root, "a"), "utf8")).toBe("a");
+});

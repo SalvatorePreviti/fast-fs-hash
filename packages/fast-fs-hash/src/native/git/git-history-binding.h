@@ -16,6 +16,7 @@
 #include "git/git-refs-core.h"
 #include "git/git-repository-binding.h"
 #include "git/git-repository-core.h"
+#include "git/git-reset-core.h"
 #include "git/git-revision-core.h"
 #include "git/git-tree-core.h"
 #include "git/git-write-index-core.h"
@@ -528,12 +529,24 @@ namespace fast_fs_hash {
     std::string from;
   };
 
+  /** (handle, tree) */
+  struct GitResetCall : GitWriteCall {
+    explicit GitResetCall(const Napi::CallbackInfo & info) : id(info[1].As<Napi::String>().Utf8Value()) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      this->told = git_reset_run(repository, this->id, this->answer);
+    }
+
+    std::string id;
+  };
+
   static void git_history_exports(Napi::Object & exports) {
     using For = GitRevisions::For;
     git_export_<GitHistoryCall<git_resolve_call_, GIT_REV_PARSE>>(exports, "gitResolve");
     git_export_<GitReadCall>(exports, "gitRead");
     git_export_<GitWriteObjectsCall>(exports, "gitWriteObjects");
     git_export_<GitWriteIndexCall>(exports, "gitWriteIndex");
+    git_export_<GitResetCall>(exports, "gitReset");
     git_export_<GitHistoryCall<git_tree_call_, GIT_REV_LIST, git_revisions_refusal_<0, 1>>>(exports, "gitTree");
     constexpr auto pair = git_revisions_refusal_<0, 2>;
     git_export_<GitHistoryCall<git_pair_call_<git_merge_bases_ask_>, GIT_REV_LIST, pair>>(exports, "gitMergeBases");

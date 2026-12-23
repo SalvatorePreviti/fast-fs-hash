@@ -254,6 +254,10 @@ namespace fast_fs_hash {
     /** Whether it holds a folder as one entry. */
     bool sparse() const noexcept { return this->sparse_; }
 
+    /** Whether it is one file of version 2, with no extension but those git makes anew: nothing is lost to one that
+     *  writes its entries alone. */
+    bool plain() const noexcept { return this->plain_; }
+
     /** Puts in place of each folder held as one entry that `wants(name)`, `/` at its end, what `keep` takes of its
      *  tree, skip-worktree as git marks it; `storeOf()`: the objects or null. False where a tree does not read (damage
      *  failed the call, or only git can tell): its folder stays one entry, but `asLsFiles` ends it past git's depth or
@@ -435,6 +439,7 @@ namespace fast_fs_hash {
       const uint8_t * const end = at + map.size() - this->oidSize_;
       const uint32_t version = git_load32_(at + 4);
       const uint32_t count = git_load32_(at + 8);
+      this->plain_ = this->plain_ && version == 2;
       at += 12;
       const size_t fixed = 40 + this->oidSize_ + 2;  // stat data, the object id, the flags
       if (version < 2 || version > 4) {
@@ -517,6 +522,7 @@ namespace fast_fs_hash {
         if (size > static_cast<size_t>(end - at)) [[unlikely]] {
           return false;
         }
+        this->plain_ = this->plain_ && (id == "TREE" || id == "REUC" || id == "EOIE" || id == "IEOT");
         if (id == "link" && link != nullptr) {
           GitIndexReader reader(at, size);
           uint64_t left = size;
@@ -560,6 +566,7 @@ namespace fast_fs_hash {
     template <bool Whole, typename Keep>
     void copy_(const GitIndexTable & kept, const Keep & keep) {
       this->sparse_ = kept.sparse_;
+      this->plain_ = kept.plain_;
       this->held_ = kept.held_;
       this->keptBytes_ = kept.blockBytes_;
       if constexpr (Whole) {
@@ -751,6 +758,7 @@ namespace fast_fs_hash {
     std::shared_ptr<const GitIndexFile> file_;
     GitIndexBytes sharedMap_;
     bool sparse_ = false;
+    bool plain_ = true;
     bool refused_ = false;  // of a version or an extension git must know: not damage
     size_t held_ = 0;
     bool nameless_ = false;  // an entry of a split index replaces a shared one, whose name it has
