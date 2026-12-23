@@ -39,6 +39,9 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 /** What fileLockBlock answers for a lock its own thread has. */
 const OWN = -constants.errno.EDEADLK;
 
+/** The slot a wait of this process holds. */
+const MARK = fileLockSlot(waitKey(process.pid));
+
 const nothing = (): void => {};
 
 /**
@@ -49,14 +52,6 @@ const nothing = (): void => {};
  * - `"expired"`: it was held, and freed at the end of its `maxHeldMs`.
  */
 export type FileLockState = "held" | "busy" | "unavailable" | "released" | "expired";
-
-export interface LockFileOptions {
-  /**
-   * Whether {@link LockFile.waits} of any process tells of the waits of this `LockFile`. Default: `false`, as each
-   * wait then takes and frees one lock more, a few microseconds; a lock had at once costs the same either way.
-   */
-  tellWaits?: boolean | undefined;
-}
 
 export interface FileLockOptions {
   /** Hold it together with others that ask for it shared, and with none that does not. Default: `false`. */
@@ -197,17 +192,14 @@ export class LockFile {
   /** The lock file's absolute path. */
   public readonly path: string;
   readonly #path: number;
-  /** The slot of {@link waitKey} when waits are to be told, else -1. */
-  readonly #mark: number;
 
   /** Touches no file: a path no lock file can be made at shows as an `"unavailable"` lock. */
-  public constructor(path: string, options?: LockFileOptions) {
+  public constructor(path: string) {
     this.path = resolve(path);
     if (this.path.includes("\0")) {
       throw new TypeError("LockFile: path must not contain a null character");
     }
     this.#path = fileLockPath(this.path);
-    this.#mark = options?.tellWaits === true ? fileLockSlot(waitKey(process.pid)) : -1;
   }
 
   /**
@@ -234,8 +226,7 @@ export class LockFile {
   }
 
   /**
-   * Whether process `pid` waits now for any lock of this file, by a `LockFile` made with `tellWaits`: a wait of one
-   * made without is not seen. It takes nothing, as {@link holder}.
+   * Whether process `pid` waits now for any lock of this file, by any call. It takes nothing, as {@link holder}.
    */
   public waits(pid: number): boolean {
     return this.#holder(waitKey(pid), true) !== null;
@@ -278,7 +269,7 @@ export class LockFile {
     if (!own && timeoutMs !== 0) {
       options?.onWait?.(this.#holder(name));
       const ms = timeoutMs !== undefined && isLimit(timeoutMs) ? timeoutMs : -1;
-      result = fileLockBlock(this.#path, name, options?.shared === true, ms, nothing, this.#mark);
+      result = fileLockBlock(this.#path, name, options?.shared === true, ms, nothing, MARK);
       own = result === OWN; // taken by onWait, or had in the file the wait went to
     }
     return this.#answer(key, own ? 0 : result, options, own);
@@ -397,7 +388,7 @@ export class LockFile {
     const cancel = (): void => fileLockCancel(name, id);
     const timer = timeoutMs !== undefined && isLimit(timeoutMs) ? setTimeout(cancel, timeoutMs) : undefined;
     signal?.addEventListener("abort", cancel);
-    const result = await fileLockWait(this.#path, name, options?.shared === true, id, this.#mark);
+    const result = await fileLockWait(this.#path, name, options?.shared === true, id, MARK);
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
     if (signal?.aborted) {

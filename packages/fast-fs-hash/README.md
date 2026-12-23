@@ -2967,14 +2967,14 @@ try {
 
 | API                                   | Description                                                                                       |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `new LockFile(path, options?)`        | Touches no file yet. The first lock makes the file, and the folders it lacks with mode `0700`.    |
+| `new LockFile(path)`                  | Touches no file yet. The first lock makes the file, and the folders it lacks with mode `0700`.    |
 | `await locks.lock(key, options?)`     | Waits its turn and gives the lock, held, or throws. No thread of the pool is kept while it waits. |
 | `locks.lockSync(key, options?)`       | The same, blocking this thread. Refused at once for a lock this thread has itself.                |
 | `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` of one file never deadlock.             |
 | `await locks.run(key, options?, fn)`  | Calls `fn(lock)` with the lock, frees it however `fn` ends, and gives what `fn` gives.            |
 | `locks.tryLock(key, options?)`        | One look, synchronous. Never throws for a lock it cannot have: look at `lock.state`.              |
 | `locks.holder(key)`                   | The pid of a process that has the lock, or `null`. Takes nothing.                                 |
-| `locks.waits(pid)`                    | Whether that process waits for any lock of the file, by a `LockFile` made with `tellWaits: true`. |
+| `locks.waits(pid)`                    | Whether that process waits for any lock of the file. Takes nothing.                               |
 | `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block.      |
 
 A **key** is any string, or `{ path }` for a lock on a path: one lock under every spelling of the path's folder,
@@ -3029,7 +3029,6 @@ await locks.run("index", { timeoutMs: 1_000, orState: true }, async (lock) => {
 | `onWait`    | `lock`, `lockSync`, `lockAll`, `run` |         | Called once before a wait, with the pid of the holder, or `null` when it is not known. |
 | `orState`   | `lock`, `lockSync`, `lockAll`, `run` | `false` | Gives the lock's state in place of throwing.                                           |
 | `signal`    | `lock`, `lockAll`, `run`             |         | Ends the wait.                                                                         |
-| `tellWaits` | `new LockFile`                       | `false` | Lets `waits` of any process see this one's waits. Each wait then costs a few µs more.  |
 
 ### File Locks notes
 

@@ -41,7 +41,7 @@ namespace fast_fs_hash {
   }
 
   /** fileLockWait(path, key, shared, id, mark) → Promise<number>, as fileLockTake once the lock is had or cannot be.
-   *  `mark`: the slot held, shared, in the file the wait is in, for as long as it waits; under 0: none */
+   *  `mark`: the slot held, shared, in the file the wait is in, for as long as it waits */
   static Napi::Value bindFileLockWait(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (!file_lock_key_(info)) [[unlikely]] {
