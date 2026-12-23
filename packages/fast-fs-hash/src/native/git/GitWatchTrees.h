@@ -269,7 +269,7 @@ namespace fast_fs_hash {
 
   /** A watcher's work trees: per folder whether it is a top and what it says, kept as read until an event or
    *  checkRuleFiles tells a change; per top its config and the GitWorkTree it shares with the repositories there, told
-   *  of each change. One mutex guards all: walk threads, the FSEvents queue and the loop thread share it. */
+   *  of each change. One mutex guards all: walk threads, FSEvents' two queues and the loop thread share it. */
   class GitWatchTrees : NonCopyable {
    public:
     /** A watcher's: kept while the folders move. */
