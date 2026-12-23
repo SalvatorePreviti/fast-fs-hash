@@ -677,6 +677,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `diff(options?)`               | `git diff --raw --no-abbrev -z --no-renames <from>`  | a `Buffer` of [changes](#git-differences-of-a-tree)     |
 | `diffRecords(options?)`        | `git diff -p`                                        | [files and their hunks](#git-differences-as-records)    |
 | `shortId(rev, options?)`       | `git rev-parse --short`                              | the first digits of the id `rev` names                  |
+| `shortIds(revs, options?)`     | `git rev-parse --short`, each                        | as `shortId`, or as `resolve`, each                     |
 | `resolve(revisions)`           | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
 | `read(revisions)`              | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
 | `writeObjects(objects)`        | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
@@ -685,6 +686,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `tree(revision, options?)`     | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
 | `tree(rev, { recursive })`     | `git ls-tree --full-tree -r [-t] -z`                 | every file below; with `trees: true` (`-t`) folders too |
 | `mergeBases(left, right)`      | `git merge-base --all`                               | the ids of the best common ancestors                    |
+| `mergeTree(ours, theirs)`      | `git merge-tree --write-tree`                        | `{ tree, conflicts }`: [a merge](#git-merge)            |
 | `isAncestor(a, b)`             | `git merge-base --is-ancestor`                       | whether `b` descends from `a`, or is it                 |
 | `aheadBehind(left, right)`     | `git rev-list --left-right --count <left>...<right>` | `{ ahead, behind }`                                     |
 | `log(options?)`                | `git log --format=%H`                                | the commits' ids                                        |
@@ -802,9 +804,9 @@ system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on w
 repository (all but `config`) die, or a line there that does not parse, on which they all die, gets an answer from
 them, and a `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
 `config({ local: true })` reads what those files include too, but not the user's or the system's, so it answers
-where git config fails on a line there that does not parse. `shortId`, `logRecords` with `files`, `log` with `message`,
-`@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of read it all, as every other
-method, and so do the methods on revisions where an object is replaced.
+where git config fails on a line there that does not parse. `shortId`, `shortIds`, `logRecords` with `files`, `log` with
+`message`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of read it all, as every
+other method, and so do the methods on revisions where an object is replaced.
 
 Two answers differ from git's, each only with a `packed-refs` made or damaged by hand, as judging them would read
 `packed-refs` on every call: `refs` and the methods on revisions answer a name whose own file is found first (`HEAD`,
@@ -876,7 +878,7 @@ are outside. A linked folder in the work tree `blobIds` follows, as git does.
 ```ts
 const repository = new GitRepository({
   root: "/repo",
-  onNull: (method, reason) => console.warn(`${method}: ${reason}`), // resetWorkTree: config core.autocrlf
+  onNull: (method, reason) => console.warn(`${method}: ${reason}`), // resetWorkTree: config core.filemode
 });
 ```
 
@@ -1128,6 +1130,27 @@ times differ from those `--numstat` and any other `context` tell; `runs` leave t
 for the changed lines alone. The answer is `null` where the patch is, but for a heading only git finds: that hunk's
 `heading` is `null` then, and so is `text`, and all else is told.
 
+#### Git merge
+
+`mergeTree()` merges two commits as `git merge-tree --write-tree` does, touching no ref, index or file, and gives the id
+of the tree the merge makes and the paths in conflict, each from the top of the tree whatever `root` is:
+
+```ts
+const merged = await repository.mergeTree("main", "feature");
+// { tree: "8d0e…", conflicts: ["src/a.ts"] }, no conflicts for a clean merge
+```
+
+- The sides are any names of commits, or ids. `base` is a commit or tree to merge from in place of their merge base
+  (`--merge-base`), and then the sides may be trees too.
+- A text in conflict is in the tree with git's markers, labelled with the names you gave. `favor: "theirs"`
+  (`-X theirs`) takes the lines of `theirs` there; a file deleted on one side and changed on the other stays a conflict.
+- Nothing is written: **the id may name no object of the repository**. It tells whether the merge gives a tree you know,
+  such as the target's own.
+- `null` is for git to do: several merge bases or none, a rename the answer hangs on, a file added in a folder the other
+  side deleted, a symlink, submodule or binary file changed on both sides, a file against a folder, a `merge` driver,
+  `merge.default`, `merge.renormalize`, conflicts under another `merge.conflictStyle`, and trees of old git with modes
+  such as `100664` where the merge takes a folder whole.
+
 #### Git objects written
 
 `writeObjects()` writes blobs, trees, commits and tags into the repository without a git process, and gives their ids in
@@ -1182,10 +1205,14 @@ if (repository.resetWorkTreeSync(commit) === null) {
 
 - A file the index does not list is never changed or deleted, ignored or not. Where one is in the way of a file of the
   tree, the answer is `null`; git would delete it.
-- `null`, with nothing changed, wherever git does more than write each blob as it is: filters, line ends, `ident` and
-  encodings, submodules, a sparse checkout, an index that is split or of version 4, a `post-index-change` hook,
-  `core.ignoreStat`, replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an
-  object is gone that a partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
+- Line ends, `ident` and encodings are git's, by the attributes and the config.
+- Of a submodule, only its folder is made, and removed where empty: what it holds is never changed. A file or a link
+  put in its place gives `null`.
+- `null`, with nothing changed, for a file whose filter the config has, submodules under `submodule.recurse` or
+  that become a file, as a folder holding one, a sparse checkout, an index that is split or of version 4, a
+  `post-index-change` hook, `core.ignoreStat`, replaced objects, names that may be one file on disk (on macOS any that
+  is not ASCII); where an object is gone that a partial clone may fetch; where `root` is below the work tree's top; and
+  always on Windows.
 - [`onNull`](#git-why-null) tells which of these it was.
 - An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`, an object the tree
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an

@@ -202,15 +202,17 @@ namespace fast_fs_hash {
   }
 #endif
 
-  /** How many reads and stats of git's files that go through the helpers here failed on this thread for a reason of the
-   *  moment, not of the file. What was read while it moved is the call's alone: no publisher keeps it. */
+  /** How many reads and stats of git's files that go through the helpers here, and lookups of a user, failed on this
+   *  thread for a reason of the moment, not of the file. What was read while it moved is the call's alone: no publisher
+   *  keeps it. */
   inline thread_local uint64_t git_broken_reads_ = 0;
 
   /** Counts a call that failed with `error`, errno's, in git_broken_reads_ where it is the moment's; on Windows none is
    *  told apart. */
   inline void git_note_broken_([[maybe_unused]] int error) noexcept {
 #ifndef _WIN32
-    if (error == EMFILE || error == ENFILE || error == ENOMEM || error == EINTR || error == EIO) [[unlikely]] {
+    if (error == EMFILE || error == ENFILE || error == ENOMEM || error == EINTR || error == EIO || error == EAGAIN)
+      [[unlikely]] {
       ++git_broken_reads_;
     }
 #endif

@@ -416,6 +416,8 @@ namespace fast_fs_hash {
     bool useNanosec = false;  // core.useNanosec (git 2.98): the nanoseconds of the times count too
     bool symlinks = true;  // core.symlinks
     int8_t autocrlf = -1;  // core.autocrlf: -1 unset, 0 false, 1 true or input
+    bool autocrlfInput = false;  // it is input: a checkout leaves LF
+    bool eolCrlf = false;  // core.eol crlf, which core.autocrlf true or input overrides
     bool precomposeUnicode = false;  // core.precomposeUnicode
     std::optional<uint64_t> bigFileThreshold = uint64_t{512}
       << 20;  // core.bigFileThreshold; none: git fails once it asks
@@ -446,9 +448,11 @@ namespace fast_fs_hash {
     std::vector<char> buffer(1024);
     struct passwd entry{};
     struct passwd * found = nullptr;
-    while (::getpwnam_r(name.c_str(), &entry, buffer.data(), buffer.size(), &found) == ERANGE) {
+    int error = 0;
+    while ((error = ::getpwnam_r(name.c_str(), &entry, buffer.data(), buffer.size(), &found)) == ERANGE) {
       buffer.resize(buffer.size() * 2);
     }
+    git_note_broken_(error);
     if (found != nullptr && found->pw_dir != nullptr) {
       return found->pw_dir;
     }
@@ -1224,7 +1228,10 @@ namespace fast_fs_hash {
       } else if (this->section_ == Section::CORE && key == "symlinks") {
         this->config_.symlinks = truth();
       } else if (this->section_ == Section::CORE && key == "autocrlf") {
-        this->config_.autocrlf = static_cast<int8_t>(git_config_is_word_(value, "input") || truth() ? 1 : 0);
+        this->config_.autocrlfInput = git_config_is_word_(value, "input");
+        this->config_.autocrlf = static_cast<int8_t>(this->config_.autocrlfInput || truth() ? 1 : 0);
+      } else if (this->section_ == Section::CORE && key == "eol") {
+        this->config_.eolCrlf = git_config_is_word_(value, "crlf");
       } else if (this->section_ == Section::CORE && key == "precomposeunicode") {
         this->config_.precomposeUnicode = truth();
       } else if (this->section_ == Section::CORE && key == "bigfilethreshold") {

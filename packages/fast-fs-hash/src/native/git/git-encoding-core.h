@@ -65,11 +65,17 @@ namespace fast_fs_hash {
       if (this->simple_) {
         return;
       }
-      // git's own names; the mark it then starts a text with is left out
+      // git's own names, and those whose mark the system's iconv leaves out (musl's), for which git built there has its
+      // own (ICONV_OMITS_BOM)
       if (git_is_utf_(to, "16le-bom")) {
         to = "UTF-16LE";
-      } else if (git_is_utf_(to, "16be-bom")) {
+        this->mark_ = {"\xFF\xFE", 2};
+      } else if (git_is_utf_(to, "16be-bom") || (git_is_utf_(to, "16") && unmarked_())) {
         to = "UTF-16BE";
+        this->mark_ = {"\xFE\xFF", 2};
+      } else if (git_is_utf_(to, "32") && unmarked_()) {
+        to = "UTF-32BE";
+        this->mark_ = {"\0\0\xFE\xFF", 4};
       }
       if (git_is_utf_(from, "16le-bom")) {
         from = "UTF-16";
@@ -88,6 +94,10 @@ namespace fast_fs_hash {
       }
 #endif
     }
+
+    /** The mark git starts a text of the encoding with, which convert() leaves out; empty where there is none, or the
+     *  system's iconv writes it. */
+    std::string_view mark() const noexcept { return this->mark_; }
 
     /** The `size` bytes of `text`: `bytes` in the other encoding. */
     GitDecoded convert(std::string_view bytes, std::unique_ptr<char[]> & text, size_t & size) {
@@ -163,6 +173,20 @@ namespace fast_fs_hash {
       return (iconv_t)-1;
     }
 
+    /** Whether the system's iconv writes no mark in UTF-16; nor in UTF-32 then. */
+    static bool unmarked_() {
+      static const bool unmarked = [] {
+        std::unique_ptr<char[]> text;
+        size_t size = 0;
+        GitConverter plain;
+        plain.converter_ = ::iconv_open("UTF-16", "UTF-8");
+        return plain.convert("a", text, size) == GitDecoded::TEXT && size == 2;
+      }();
+      return unmarked;
+    }
+
+    GitConverter() : simple_(false) {}
+
     /** The spelling git asks for where a system has not the one given. */
     static std::string official_(std::string_view encoding) {
       return std::string(
@@ -174,6 +198,7 @@ namespace fast_fs_hash {
 
     iconv_t converter_ = failed_();
 #endif
+    std::string_view mark_;
     const bool simple_;
   };
 

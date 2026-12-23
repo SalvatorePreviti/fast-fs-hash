@@ -67,6 +67,8 @@ namespace fast_fs_hash {
       }
     }
 
+    bool knows(const std::string & path) override { return this->known_.contains(path); }
+
     void onTargetsChanged() override { this->retarget_(nullptr); }
 
     void onMembersChanged() override { this->retarget_(nullptr); }
@@ -185,6 +187,7 @@ namespace fast_fs_hash {
         this->resolveRootReal_();
         this->rediffUnits_(old.roots, oldReal, out, moved);
       } else {
+        this->retargetGit_();
         this->rearm_();
         this->diffKept_(old, out);
       }

@@ -37,11 +37,7 @@ const env = {
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_OPTIONAL_LOCKS: "0",
-  GIT_AUTHOR_NAME: "a",
-  GIT_AUTHOR_EMAIL: "a@b.c",
   GIT_AUTHOR_DATE: "1700000000 +0000",
-  GIT_COMMITTER_NAME: "a",
-  GIT_COMMITTER_EMAIL: "a@b.c",
   GIT_COMMITTER_DATE: "1700000000 +0000",
 };
 const RESET = ["read-tree", "--reset", "-u", "--no-recurse-submodules", "--no-sparse-checkout"];
@@ -51,8 +47,8 @@ const { shared, nextOf, copied } = keeper(import.meta.filename);
 mkdirSync(ROOT, { recursive: true });
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 
-/** A text; a program's, `run`; or a link's target, `link`. */
-type File = string | { readonly run: string } | { readonly link: string };
+/** A text; a program's, `run`; a link's target, `link`; or a submodule, at one commit or another. */
+type File = string | { readonly run: string } | { readonly link: string } | { readonly module: 2 | 3 };
 type Files = Readonly<Record<string, File>>;
 
 const put = (root: string, files: Files): void => {
@@ -64,8 +60,10 @@ const put = (root: string, files: Files): void => {
     } else if ("run" in file) {
       writeFileSync(at, file.run);
       chmodSync(at, 0o755);
-    } else {
+    } else if ("link" in file) {
       symlinkSync(file.link, at);
+    } else {
+      mkdirSync(at);
     }
   }
 };
@@ -96,8 +94,9 @@ const onDisk = (root: string, below = ""): string[] =>
           : [`${path} ${(stat.mode & 0o7777).toString(8)} ${readFileSync(at, "latin1")}`];
     });
 
-/** Each entry of the index of `root`, its mode, id, flags and name; and in `stale` each whose file git would read
- *  again, by a stat that is not the one recorded. */
+/** Each entry of the index of `root`, its mode, id, flags and name, and of a submodule whether a stat is recorded; in
+ *  `stale` each whose file git would read again, by a stat that is not the one recorded: none of a submodule, whose
+ *  stat git does not ask. */
 function indexed(root: string): { entries: string[]; stale: string[] } {
   const index = readFileSync(indexOf(root));
   const oidBytes = /objectformat = sha256/i.test(readFileSync(join(root, ".git", "config"), "utf8")) ? 32 : 20;
@@ -122,11 +121,12 @@ function indexed(root: string): { entries: string[]; stale: string[] } {
       of.size,
     ];
     const recorded = [0, 4, 8, 12, 16, 20, 28, 32, 36].map((field) => index.readUInt32BE(at + field));
-    if (!own?.every((value, i) => Number(BigInt.asUintN(32, value)) === recorded[i])) {
+    const mode = index.readUInt32BE(at + 24).toString(8);
+    if (mode !== "160000" && !own?.every((value, i) => Number(BigInt.asUintN(32, value)) === recorded[i])) {
       stale.push(name);
     }
-    const mode = index.readUInt32BE(at + 24).toString(8);
-    entries.push([mode, index.toString("hex", at + 40, flags), index.readUInt16BE(flags) >> 12, name].join(" "));
+    const marks = [index.readUInt16BE(flags) >> 12, ...(mode === "160000" ? [recorded.some(Boolean)] : [])];
+    entries.push([mode, index.toString("hex", at + 40, flags), ...marks, name].join(" "));
     at += (end - at + 8) & ~7;
   }
   return { entries, stale };
@@ -164,9 +164,19 @@ interface Made {
   readonly commit: string;
 }
 
+/** The commits submodules are at. */
+const MODULES = [2, 3].map(
+  (mark) =>
+    `reset refs/heads/module\n\ncommit refs/heads/module\nmark :${mark}\ncommitter a <a@b.c> 170000000${mark} +0000\ndata 0\n\n`,
+);
+
 const committed = (files: Files): (string | Buffer)[] => [
+  ...(Object.values(files).some((file) => typeof file !== "string" && "module" in file) ? MODULES : []),
   "reset refs/heads/main\n\ncommit refs/heads/main\nmark :1\ncommitter a <a@b.c> 1700000000 +0000\ndata 0\n",
   ...Object.entries(files).flatMap(([path, file]) => {
+    if (typeof file !== "string" && "module" in file) {
+      return [`M 160000 :${file.module} ${path}\n`];
+    }
     const [mode, text] =
       typeof file === "string" ? ["100644", file] : "run" in file ? ["100755", file.run] : ["120000", file.link];
     return [`M ${mode} inline ${path}\n`, ...dataOf(text)];
@@ -370,6 +380,129 @@ const AS_GIT: Case[] = [
       configure(root, "core.autocrlf", "input");
     },
   ],
+  [
+    "files git converts: ident, line ends, encodings, a macro",
+    { a: "a\n", "d/f": "f\n", ".gitattributes": "a eol=crlf\n" },
+    {
+      a: "$Id$ a\n",
+      auto: "a\nb\n",
+      mixed: "a\r\nb\n",
+      utf16: "\xe9\n",
+      marked: "$Id$\n",
+      none: "",
+      "d/f": "f\ng\n",
+      "d/.gitattributes": "f crlfs",
+      ".gitattributes": [
+        "[attr]crlfs text eol=crlf",
+        "a ident",
+        "auto text=auto eol=crlf",
+        "mixed text=auto eol=crlf",
+        "utf16 working-tree-encoding=utf-16le",
+        "marked working-tree-encoding=UTF-16LE-BOM text eol=crlf ident",
+        "none working-tree-encoding=utf-16",
+        "",
+      ].join("\n"),
+    },
+  ],
+  [
+    "a file that git converts as it stands, and one it makes a program",
+    { a: "a\n", "run.sh": "#!\n", ".gitattributes": "* eol=crlf\n" },
+    { a: "a\n", "run.sh": { run: "#!\n" }, ".gitattributes": "* eol=crlf\n" },
+  ],
+  [
+    "CRLF by info/attributes",
+    { a: "a\n" },
+    { a: "b\n", n: "n\n" },
+    (root) => put(root, { ".git/info/attributes": "n eol=crlf\n" }),
+  ],
+  [
+    "core.autocrlf true after an input",
+    { a: "a\n" },
+    { a: "b\n", crlf: "a\r\nb\n", binary: "\0\n" },
+    (root) => {
+      configure(root, "core.autocrlf", "input");
+      configure(root, "core.autocrlf", "true");
+    },
+  ],
+  [
+    "core.eol crlf, for text alone",
+    { a: "a\n" },
+    { a: "b\n", n: "n\n", ".gitattributes": "n text\n" },
+    (root) => configure(root, "core.eol", "crlf"),
+  ],
+  [
+    "submodules wanted: nothing there, a folder, what holds files, a tracked file or folder",
+    { a: "a", file: "f", "folder/f": "f", "mine/f": "f" },
+    {
+      a: "b",
+      "d/new": { module: 2 },
+      empty: { module: 2 },
+      held: { module: 2 },
+      file: { module: 2 },
+      folder: { module: 2 },
+      mine: { module: 2 },
+    },
+    (root) => {
+      mkdirSync(join(root, "empty"));
+      put(root, { "held/u": "u", "mine/u": "u" });
+    },
+  ],
+  [
+    "submodules not wanted: empty, gone, one that holds a file or a repository",
+    {
+      a: "a",
+      "d/empty": { module: 2 },
+      "e/gone": { module: 2 },
+      held: { module: 2 },
+      own: { module: 2 },
+    },
+    { a: "b" },
+    (root) => {
+      drop(root, "e/gone");
+      cpSync(join(root, ".git"), join(root, "own/.git"), { recursive: true });
+      drop(root, "own/.git/index"); // of stats that are another copy's
+      put(root, { "held/u": "u" });
+    },
+  ],
+  [
+    "submodules at another commit, as they are or gone, and one whose folder gets files",
+    {
+      own: { module: 2 },
+      same: { module: 2 },
+      gone: { module: 2 },
+      other: { module: 2 },
+      s: { module: 2 },
+    },
+    {
+      own: { module: 3 },
+      same: { module: 2 },
+      gone: { module: 2 },
+      other: { module: 3 },
+      "s/f": "f",
+    },
+    (root) => {
+      drop(root, "gone");
+      cpSync(join(root, ".git"), join(root, "own/.git"), { recursive: true });
+      drop(root, "own/.git/index"); // of stats that are another copy's
+      put(root, { "same/u": "u" });
+    },
+  ],
+  [
+    "submodule.recurse, with no submodule",
+    { a: "a" },
+    { a: "b" },
+    (root) => configure(root, "submodule.recurse", "true"),
+  ],
+  [
+    "core.autocrlf input, over a core.eol of crlf",
+    { a: "a\n" },
+    { a: "b\n", n: "n\n", ".gitattributes": "n text\n" },
+    (root) => {
+      configure(root, "core.eol", "crlf");
+      configure(root, "core.autocrlf", "input");
+    },
+  ],
+  ["a filter no config has", { a: "a\n" }, { a: "b\n", n: "n\n", ".gitattributes": "* filter=x\n" }],
   ["core.splitIndex", ALL, { a: "b\n" }, (root) => configure(root, "core.splitIndex", "true")],
   [
     "core.fsmonitor, a program that names no file changed",
@@ -626,42 +759,80 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       ANF,
       (root) => put(root, { "n/.git": "gitdir: x" }),
     ],
-    ["a file git filters", "attribute filter n", A, { ...AN, ".gitattributes": "n filter=x" }],
-    ["a file git gives an id", "attribute ident n", A, { ...AN, ".gitattributes": "n ident" }],
     [
-      "a file git encodes",
-      "attribute working-tree-encoding n",
+      "a file git filters",
+      "attribute filter n",
       A,
-      { a: "b", n: "ab", ".gitattributes": "n working-tree-encoding=utf-16le" },
+      { ...AN, ".gitattributes": "n filter=x" },
+      config("filter.x.smudge", "none-to-start"),
     ],
-    ["a file git gives CRLF", "attribute eol d/f", A, { ...AN, "d/f": "f", "d/.gitattributes": "f eol=crlf" }],
-    ["the same by a macro", "attribute eol n", A, { ...AN, ".gitattributes": "[attr]crlfs text eol=crlf\nn crlfs" }],
     [
-      "the same by an untracked .gitattributes",
+      "an untracked file in the way of one git converts",
+      "in the way n",
+      A,
+      { ...AN, ".gitattributes": "n eol=crlf ident" },
+      (root) => put(root, { n: "mine\r\n" }),
+    ],
+    [
+      "a file git gives CRLF by an untracked .gitattributes",
       "attribute file .gitattributes",
       A,
       AN,
       (root) => put(root, { ".gitattributes": "n eol=crlf" }),
     ],
+    ["a submodule that becomes a file", "submodule s", { ...A, s: { module: 2 } }, { ...A, s: "s" }],
+    ["a folder holding one that becomes a file", "in the way d/s", { ...A, "d/s": { module: 2 } }, { ...AN, d: "d" }],
+    ...(
+      [
+        ["not wanted", "s", {}],
+        ["wanted as it is", "s", { s: { module: 2 } }],
+        ["wanted at another commit", "s", { s: { module: 3 } }],
+        ["with a file in it wanted", "s", { "s/f": "f" }],
+        ["with one in it wanted", "s", { "s/t": { module: 2 } }],
+        ["with its folder wanted as a file", "d/s", { d: "d" }],
+        ["with its folder wanted as one", "d/s", { d: { module: 2 } }],
+      ] as const
+    ).flatMap(([what, at, wanted]) =>
+      (["file", "link"] as const).map((kind): Refused => [
+        `a user's ${kind} where a submodule is listed, ${what}`,
+        `in the way ${at}`,
+        { ...A, [at]: { module: 2 } },
+        { ...AN, ...wanted },
+        (root, outside) => {
+          drop(root, at);
+          put(root, { [at]: kind === "file" ? "mine" : { link: outside } });
+        },
+      ]),
+    ),
     [
-      "the same by info/attributes",
-      "attribute eol n",
+      "a submodule wanted where an untracked file is",
+      "in the way s",
       A,
-      AN,
-      (root) => put(root, { ".git/info/attributes": "n eol=crlf" }),
+      { ...A, s: { module: 2 } },
+      (root) => put(root, { s: "mine" }),
     ],
-    ["core.autocrlf", "config core.autocrlf", A, AN, config("core.autocrlf", "true")],
     [
-      "core.autocrlf after an input",
-      "config core.autocrlf",
-      A,
-      AN,
-      (root) => {
-        configure(root, "core.autocrlf", "input");
-        configure(root, "core.autocrlf", "true");
-      },
+      "a file to write in a submodule's own repository",
+      "in the way s/.git",
+      { ...A, s: { module: 2 } },
+      { ...A, "s/f": "f" },
+      (root) => put(root, { "s/.git/HEAD": "x" }),
     ],
-    ["core.eol", "config core.eol", A, AN, config("core.eol", "crlf")],
+    [
+      "submodule.recurse, a submodule wanted",
+      "config submodule.recurse",
+      A,
+      { ...A, s: { module: 2 } },
+      config("submodule.recurse", "true"),
+    ],
+    [
+      "submodule.recurse, one not wanted",
+      "config submodule.recurse",
+      { ...A, s: { module: 2 } },
+      A,
+      config("submodule.recurse", "true"),
+    ],
+    ["a core.autocrlf git refuses", "config of a value git refuses", A, AN, config("core.autocrlf", "maybe")],
     ["a boolean git refuses", "config of a value git refuses", A, AN, config("core.fileMode", "maybe")],
     [
       "a config git cannot read",
@@ -814,20 +985,6 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
           input: `100644 ${id} 1\tc\n100644 ${id} 2\tc\n`,
         });
       },
-    ],
-    [
-      "a submodule not wanted",
-      "submodule sub",
-      A,
-      AN,
-      (root) =>
-        git(
-          root,
-          "update-index",
-          "--add",
-          "--cacheinfo",
-          `160000,${readFileSync(join(root, ".git/refs/heads/main"), "utf8").trim()},sub`,
-        ),
     ],
     [
       "a replaced object",
@@ -1001,11 +1158,6 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     }
   });
 
-  it("answers null, nothing changed: a submodule wanted", () => {
-    const repository = staged(A, A, ({ root, commit }) => mktree(root, `160000 commit ${commit}\tsub\0`));
-    expectRefused(repository, repository.given, "submodule sub");
-  });
-
   it.each([
     ["the blob of a file", "100644 blob", "n"],
     ["the blob of a link", "120000 blob", "n"],
@@ -1176,9 +1328,65 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expect(untouched(root)).toEqual(before);
   });
 
-  it("leaves what git does where a packed blob is damaged: the files before it, and the old index", () => {
-    const ours = staged(...TO_DAMAGE, (made) => damage(made, true));
-    const gits = nextOf(built(init, ...TO_DAMAGE), (made) => {
+  it("writes what git does of texts its own add would change", () => {
+    const foreign = "$Id: x y$\n$Id: x$\n$Id: a\n$\n";
+    const held = "$$Id$ $Ida$Id:b$ $Id$Id$\n";
+    const wanted = {
+      foreign,
+      held,
+      "foreign.auto": foreign,
+      "held.auto": held,
+      "held.lf": held,
+      nul: "$Id: a\0 b c$ $Id\0$Id$ $Id: a \0b$\n",
+      mixed: "a\r\nb\n",
+      lf: "a\n",
+      input: "a\n",
+      old: "a\n",
+      latin: "\u{20ac}\n", // no ISO-8859-1 holds it: git writes it as it is
+      utf16: "\xe9\n",
+      utf32: "\xe9\n",
+      be: "\xe9\n",
+      ".gitattributes": [
+        "* ident text eol=crlf",
+        "*.auto text=auto",
+        "*.lf text=auto eol=lf",
+        "lf eol=lf",
+        "input text=input !eol",
+        "old !text crlf=input !eol",
+        "latin working-tree-encoding=ISO-8859-1",
+        "utf16 working-tree-encoding=UTF-16",
+        "utf32 working-tree-encoding=UTF-32",
+        "be working-tree-encoding=UTF-16BE-BOM",
+        "",
+      ].join("\n"),
+    };
+    const change = config("core.autocrlf", "true");
+    const ours = make(init, { a: "a" }, wanted, change);
+    expect(open(ours.root).resetWorkTreeSync(ours.tree)).toBe(true);
+    const gits = nextOf(built(init, { a: "a" }, wanted), ({ root, tree }) => {
+      change(root);
+      git(root, ...RESET, tree);
+      return onDisk(root);
+    });
+    expect(onDisk(ours.root)).toEqual(gits);
+    expect(gits.join()).toContain("$Id: x y$\r\n");
+  });
+
+  // git reads past the end of a file it holds whole for this one, and may die of it (convert.c, a memchr of -1 bytes)
+  it("gives the id in place of an empty one, in a file git holds whole", () => {
+    const { root, tree } = make(init, { a: "a" }, { a: "$Id:$ a\n", ".gitattributes": "a ident text=auto\n" });
+    expect(open(root).resetWorkTreeSync(tree)).toBe(true);
+    expect(readFileSync(join(root, "a"), "utf8")).toBe(`$Id: ${idIn(root, "a")} $ a\n`);
+  });
+
+  it("leaves what git does where a packed blob to convert is damaged: the files before it, and the old index", () => {
+    const converted = { ".gitattributes": "m eol=crlf\n" };
+    const trees = [
+      { ...TO_DAMAGE[0], ...converted },
+      { ...TO_DAMAGE[1], ...converted },
+    ] as const;
+    const ours = staged(...trees, (made) => damage(made, true));
+    const gits = nextOf(built(init, ...trees), (made) => {
       damage(made, true);
       return { code: askGitSync(made.root, [...RESET, made.tree], { env }).code, disk: onDisk(made.root) };
     });
@@ -1187,8 +1395,9 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expect(readFileSync(join(ours.root, ".git", "index")).equals(index)).toBe(true);
     expect(existsSync(join(ours.root, ".git", "index.lock"))).toBe(false);
     expect(gits.code).toBe(128);
-    expect(onDisk(ours.root)).toEqual(["a 644 b", "m 644 m", "z 644 z"]);
-    expect(gits.disk).toEqual(["a 644 b", "m 644 ", "z 644 z"]); // it opens the new file first
+    const attributes = ".gitattributes 644 m eol=crlf\n";
+    expect(onDisk(ours.root)).toEqual([attributes, "a 644 b", "m 644 m", "z 644 z"]);
+    expect(gits.disk).toEqual([attributes, "a 644 b", "m 644 ", "z 644 z"]); // it opens the new file first
   });
 
   // A root writes in any folder

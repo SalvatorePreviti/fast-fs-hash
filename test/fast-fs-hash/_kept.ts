@@ -118,7 +118,7 @@ const STORE = `${KEPT.replaceAll("\\", "/")}/`;
 type Asked = Map<string, { readonly was: Fixture; readonly answers: Answers }>;
 
 /** The fixture each copy is of, by what the copy's names start with. */
-const copies = new Map<string, string>();
+const copies = new Map<string, { readonly root: string; readonly place: string }>();
 
 /** What {@link KeptFixtures.keepAnswers} asks now: of each copy asked, what it held before and what git says in it. */
 let state: Asked | undefined;
@@ -219,7 +219,15 @@ function copyAll(from: string, to: string): void {
   }
 }
 
-const PRODUCT = resolve(import.meta.dirname, "../../packages") + sep;
+const CHECKOUT = resolve(import.meta.dirname, "../..");
+const PRODUCT = join(CHECKOUT, "packages") + sep;
+/** The checkout's path as a whole one or the start of one, in a text or in a file's bytes as latin1. */
+const NAMES_CHECKOUT = new RegExp(
+  `(?<![\\w.-])${Buffer.from(CHECKOUT)
+    .toString("latin1")
+    .replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}(?![\\w.-])`,
+  "g",
+);
 
 /** The file `path` and all it reaches by its relative imports, but for the product: what a build may be made by. */
 function sourcesOf(path: string): Set<string> {
@@ -277,7 +285,7 @@ function runningLines(name: string): number[] {
 }
 
 /** What a build may see of this process and machine beside the sources, on which what git makes and says may hang. */
-const surroundings = (): string =>
+export const surroundings = (): string =>
   JSON.stringify([
     GIT_VERSION,
     gitProgram(),
@@ -285,31 +293,49 @@ const surroundings = (): string =>
     Intl.DateTimeFormat().resolvedOptions().timeZone,
     Object.entries(process.env)
       .filter(([name]) => name.startsWith("GIT_"))
-      .sort(([a], [b]) => (a < b ? -1 : 1)),
+      .map(([name, value]) => [name, value?.replace(NAMES_CHECKOUT, "")]) // no fixture names it: see #built
+      .sort(([a], [b]) => (a! < b! ? -1 : 1)),
   ]);
 
-const METHODS = Object.entries(Object.getOwnPropertyDescriptors(GitRepository.prototype)).filter(
-  ([name, { value }]) => name !== "constructor" && typeof value === "function",
-);
+const methodsOf = (prototype: object) =>
+  Object.entries(Object.getOwnPropertyDescriptors(prototype))
+    .filter(([name, { value }]) => name !== "constructor" && typeof value === "function")
+    .map(([name, method]) => ({ prototype, name, method }));
 
-/** Runs `build` with no method of GitRepository to call: a fixture that code had a part in would outlive that code. */
-function withoutProduct<T>(build: () => T): T {
-  for (const [name, method] of METHODS) {
-    const value = (): never => {
-      throw new Error(`A kept fixture's build calls GitRepository.${name}`);
-    };
-    Object.defineProperty(GitRepository.prototype, name, { ...method, value });
+/** What no build may call, as no fixture is known by its text. */
+const REFUSED = methodsOf(GitRepository.prototype);
+const ASKING = new Set<string>();
+
+/** Leaves the helper `file` out of what a fixture is known by, as it only asks: no build may call the methods of its
+ *  `prototype`, and a function it exports calls {@link refuseInBuild}. */
+export function asksAlone(file: string, prototype: object): void {
+  ASKING.add(file);
+  REFUSED.push(...methodsOf(prototype));
+}
+
+export function refuseInBuild(name: string): void {
+  if (building !== undefined) {
+    throw new Error(`A kept fixture's build calls ${name}`);
+  }
+}
+
+/** Runs `build` with none of {@link REFUSED} to call: a fixture that code had a part in would outlive that code. */
+function withoutAsking<T>(build: () => T): T {
+  for (const { prototype, name, method } of REFUSED) {
+    const value = () => refuseInBuild(`${prototype.constructor.name}.${name}`);
+    Object.defineProperty(prototype, name, { ...method, value });
   }
   try {
     return build();
   } finally {
-    METHODS.forEach(([name, method]) => Object.defineProperty(GitRepository.prototype, name, method));
+    REFUSED.forEach(({ prototype, name, method }) => Object.defineProperty(prototype, name, method));
   }
 }
 
 /** The fixtures of the test file `file`, its `import.meta.filename`. Each is known by the text of that file, for one a
- *  single row reads less the text of the other rows, and of the helpers the file reaches by its imports, by
- *  {@link surroundings}, so what made it is always what would make it now, and by the half day it was made in. */
+ *  single row reads less the text of the other rows, and of the helpers the file reaches by its imports but for those
+ *  that {@link asksAlone}, by {@link surroundings}, so what made it is always what would make it now, in whatever
+ *  checkout. */
 export class KeptFixtures {
   readonly #set: string;
   readonly #name: string;
@@ -329,12 +355,10 @@ export class KeptFixtures {
     this.#own = tmpRoot(basename(source, ".test.ts"));
     this.#name = basename(source);
     this.#text = readFileSync(source, "utf8");
-    sources.delete(source);
-    // None is read for a day, past which git writes to a linked work tree's folder again
-    const halfDay = String(Math.floor(Date.now() / 43_200_000));
+    [source, ...ASKING].forEach((path) => sources.delete(path));
     this.#set = join(
       store,
-      sha([halfDay, surroundings(), this.#name, ...Array.from(sources, (path) => readFileSync(path))]),
+      sha([surroundings(), this.#name, ...Array.from(sources, (path) => readFileSync(path))]),
     ).replaceAll("\\", "/");
     mkdirSync(this.#set, { recursive: true });
     utimesSync(this.#set, new Date(), new Date()); // _reap-tmp.ts removes one unused for two hours
@@ -352,6 +376,7 @@ export class KeptFixtures {
     // it, and one it starts from was taken before
     const made = () => whole<T>(record) ?? this.#built(record, build);
     const fixture = whole<T>(record) ?? (isShared ? alone(`${record}.lock`, made) : made());
+    utimesSync(record, new Date(), new Date()); // _reap-tmp.ts removes one unused for two hours
     this.#used.set(record, { fixture, isShared });
     return fixture.value;
   }
@@ -364,8 +389,9 @@ export class KeptFixtures {
     return this.take(name, false, () => change(this.copy(was, `${madeIn("")}/`)));
   }
 
-  /** `was`, what {@link take} gave, naming a copy of its fixture, whose names start with `to`. */
-  public copy<T>(was: T, to: string): T {
+  /** `was`, what {@link take} gave, naming a copy of its fixture, whose names start with `to`; `place` tells it from
+   *  the other copies of a row. */
+  public copy<T>(was: T, to: string, place = ""): T {
     const text = JSON.stringify(was);
     const root = this.#rootIn(text);
     if (root === undefined) {
@@ -373,7 +399,7 @@ export class KeptFixtures {
     }
     copyAll(root, to);
     if (building === undefined) {
-      copies.set(to, root);
+      copies.set(to, { root, place });
     }
     return JSON.parse(text.replaceAll(`${root}/`, to));
   }
@@ -389,11 +415,12 @@ export class KeptFixtures {
     if (state !== undefined && copy !== undefined) {
       let asked = state.get(copy);
       if (asked === undefined) {
-        // Two copies of one fixture are told apart by which is asked first
-        const name = `.${sha([stateName, String(state.size)])}`;
+        // Two copies of one fixture are told apart by which is made, and which asked, first
+        const { root, place } = copies.get(copy)!;
+        const name = `.${sha([stateName, String(state.size), place])}`;
         asked = {
           was: { root: copy, entries: entriesOfCopy(copy), value: undefined },
-          answers: new Answers(copies.get(copy)!, name, copy),
+          answers: new Answers(root, name, copy),
         };
         state.set(copy, asked);
       }
@@ -482,11 +509,13 @@ export class KeptFixtures {
     // No "-" in its name, as the search for a folder of this process would take it for one
     const root = join(this.#set, randomUUID().replaceAll("-", "").slice(0, 12)).replaceAll("\\", "/");
     mkdirSync(root);
+    const kept = `${root}.kept`; // by which _reap-tmp.ts finds the folder, of a build that failed too
+    writeFileSync(kept, "");
     const before = existsSync(this.#own) ? entriesOf(this.#own) : [];
     building = root;
     let value: T;
     try {
-      value = withoutProduct(build);
+      value = withoutAsking(build);
     } finally {
       building = undefined;
     }
@@ -498,31 +527,42 @@ export class KeptFixtures {
     const text = JSON.stringify(fixture);
     // -<pid>/, in the path of each folder of this process alone
     const own = `${tmpRoot("").slice(TMP_ROOTS.length + 1)}/`;
-    if (text.includes(own) || fixture.entries.some(([name]) => textOf(join(root, name)).includes(own))) {
+    const texts = [text, ...fixture.entries.map(([name]) => textOf(join(root, name)))];
+    if (texts.some((each) => each.includes(own))) {
       throw new Error(`A kept fixture names a folder of this process, *${own}: ${root}`);
     }
     const path = process.env["PATH"];
     if (path && text.includes(JSON.stringify(path))) {
       throw new Error(`The record of a kept fixture holds the environment of this process: ${root}`);
     }
-    writeFileSync(`${root}.json`, text);
+    if (texts.some((each) => each.toString("latin1").search(NAMES_CHECKOUT) >= 0)) {
+      throw new Error(`A kept fixture names this checkout, as no other's would: ${root}`);
+    }
+    writeFileSync(kept, text);
     try {
-      linkSync(`${root}.json`, record);
+      linkSync(kept, record); // one file, so that a use of the record is one of the folder
       return fixture;
     } catch {
       // Another process built it meanwhile: the first one's stays, as what git said is kept beside it
       const first = whole<T>(record);
       if (first === null) {
-        renameSync(`${root}.json`, record);
+        linkSync(kept, `${root}.new`);
+        renameSync(`${root}.new`, record);
       }
       return first ?? fixture;
-    } finally {
-      rmSync(`${root}.json`, { force: true });
     }
   }
 }
 
-/** The fixture of `record`, null where none is there as it was built: the system's cleaner takes old files. */
+/** Past a day git writes to the folder of a linked work tree again, by the time of this file. */
+const LINKED = /(^|[\\/])worktrees[\\/][^\\/]+[\\/]gitdir$/;
+const HALF_DAY = 43_200_000;
+
+const isAged = ([name, state]: Entry): boolean =>
+  LINKED.test(name) && Date.now() - Number(state.slice(state.lastIndexOf(" "))) > HALF_DAY;
+
+/** The fixture of `record`, null where none is there as it was built, as the system's cleaner takes old files, or git
+ *  may soon write to it. */
 function whole<T>(record: string): Fixture<T> | null {
   let text: string;
   try {
@@ -531,7 +571,7 @@ function whole<T>(record: string): Fixture<T> | null {
     return null;
   }
   const fixture: Fixture<T> = JSON.parse(text);
-  return changeOf(fixture) === null ? fixture : null;
+  return changeOf(fixture) === null && !fixture.entries.some(isAged) ? fixture : null;
 }
 
 /** What the file `path` holds, nothing of what is none or cannot be read. */
@@ -569,7 +609,7 @@ export function keeper(file: string) {
       }),
     nextOf: <T, U>(was: T, change: (now: T) => U): U => fixtures.next(place(), was, change),
     shared: <T>(name: string, build: () => T): T => fixtures.take(name, true, build),
-    copied: <T>(was: T): T => fixtures.copy(was, `${own}/c${made++}-`),
+    copied: <T>(was: T): T => fixtures.copy(was, `${own}/c${made++}-`, place()),
     keepAnswers: <T>(ask: () => Promise<T>): Promise<T> => fixtures.keepAnswers(place(), ask),
     answers: (cwd: string) => fixtures.answers(cwd, rowNow()),
   };

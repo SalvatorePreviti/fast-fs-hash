@@ -17,13 +17,13 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { GitRepository } from "fast-fs-hash";
-import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, it, vi } from "vite-plus/test";
 
-import { KeptFixtures, madeIn, rowsOf } from "./_kept";
+import { asksAlone, KeptFixtures, madeIn, refuseInBuild, rowsOf, surroundings } from "./_kept";
 import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
 const ROOT = tmpRoot("kept");
@@ -341,6 +341,57 @@ it.each([
   expect(paths[2]).toBe(paths[0]);
 });
 
+it("tells two copies of one fixture apart whichever is asked first", async () => {
+  /** What is known of the copies "a" and "b", asked in the order of `names`: each first tells its own name. */
+  const known = async (turn: string, names: readonly string[]) => {
+    const run = new KeptFixtures(FILE, STORE);
+    const kept = run.take("two copies", false, () => {
+      const dir = `${madeIn("")}/repo`;
+      mkdirSync(dir);
+      return dir;
+    });
+    const copy = (name: string) => run.copy(kept, `${ROOT.replaceAll("\\", "/")}/${turn}-${name}-`, name);
+    const dirs = new Map(["a", "b"].map((name) => [name, copy(name)]));
+    return run.keepAnswers("two", async () =>
+      names.map((name) => {
+        const answers = run.answers(dirs.get(name)!)!;
+        const told = answers.get("q")?.out.toString();
+        answers.set("q", { code: 0, out: Buffer.from(name), said: "" });
+        return told;
+      }),
+    );
+  };
+  expect(await known("first", ["a", "b"])).toEqual([undefined, undefined]);
+  expect(await known("again", ["a", "b"])).toEqual(["a", "b"]);
+  expect(await known("turned", ["b", "a"])).toEqual([undefined, undefined]);
+});
+
+it("builds no fixture anew for a helper that only asks, whose methods and functions no build may call", () => {
+  class Asks {
+    public ask(): string {
+      return "said";
+    }
+  }
+  const [asking, building] = [join(ROOT, "_asks.ts"), join(ROOT, "_builds.ts")];
+  const take = (asks: string, builds: string) => {
+    writeFileSync(asking, `import "./_builds"; // ${asks}`);
+    writeFileSync(building, builds);
+    return taken(new KeptFixtures(FILE, STORE));
+  };
+  writeFileSync(FILE, 'import "./_asks";\n');
+  expect(take("1", "1")).not.toBe(take("2", "1")); // not told that it asks alone
+  asksAlone(asking, Asks.prototype);
+  const path = take("1", "1");
+  expect(take("2", "1")).toBe(path);
+  expect(take("1", "2")).not.toBe(path);
+
+  const run = new KeptFixtures(FILE, STORE);
+  expect(() => run.take("asks", false, () => new Asks().ask())).toThrow("A kept fixture's build calls Asks.ask");
+  expect(() => run.take("told", false, () => refuseInBuild("told"))).toThrow("A kept fixture's build calls told");
+  expect(new Asks().ask()).toBe("said");
+  writeFileSync(FILE, "5");
+});
+
 it("refuses a test file whose import it cannot follow", () => {
   writeFileSync(FILE, 'import { a } from "./none";\n');
   expect(() => new KeptFixtures(FILE, STORE)).toThrow("No file a kept fixture may be made by: ./none");
@@ -393,6 +444,48 @@ it("refuses a fixture whose build writes to the folder of the test file's own ro
   } finally {
     rmSync(own, { recursive: true, force: true });
   }
+});
+
+it("builds a fixture anew after half a day where git dates a linked work tree in it, and no other", () => {
+  const files = { linked: ".git/worktrees/w/gitdir", plain: "gitdir" };
+  const run = (name: string, path: string) =>
+    new KeptFixtures(FILE, STORE).take(name, false, () => {
+      const file = join(madeIn(""), path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "");
+      return file;
+    });
+  const now = Date.now();
+  const first = Object.entries(files).map(([name, path]) => run(name, path));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const after = [11, 13].map((hours) => {
+      vi.setSystemTime(now + hours * 3_600_000);
+      return Object.entries(files).map(([name, path], i) => run(name, path) === first[i]);
+    });
+    expect(after).toEqual([
+      [true, true],
+      [false, true],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shares a fixture among checkouts: none is known by the path of one, and one that names it is refused", () => {
+  const checkout = resolve(import.meta.dirname, "../..");
+  expect(process.env["GIT_CONFIG_GLOBAL"]).toContain(checkout);
+  expect(surroundings()).not.toContain(checkout);
+  const run = new KeptFixtures(FILE, STORE);
+  expect(() => run.take("in", false, () => writeFileSync(join(madeIn(""), "file"), `path = ${checkout}/x`))).toThrow(
+    "names this checkout",
+  );
+  expect(() => run.take("url", false, () => writeFileSync(join(madeIn(""), "file"), `file://${checkout}`))).toThrow(
+    "names this checkout",
+  );
+  // its path in another's, as /work in /worktrees
+  const others = `/elsewhere${checkout}/x ${checkout}trees/x ${checkout}.git`;
+  expect(run.take("others", false, () => (writeFileSync(join(madeIn(""), "file"), others), 1))).toBe(1);
 });
 
 it("refuses a fixture that names a folder only this process has", () => {
