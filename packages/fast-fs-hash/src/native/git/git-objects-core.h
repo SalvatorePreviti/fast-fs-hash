@@ -1427,22 +1427,24 @@ namespace fast_fs_hash {
     bool readStreamed(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false, true); }
 
     /** The size of the object `oid`, whatever it is, into `out`; its bytes too where finding it read them all. Its type
-     *  is 0 for a delta: typeOf tells it. */
+     *  may be 0 for a packed delta: typeOf tells it. */
     bool readSize(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, true); }
 
-    /** The type of the object `oid`; 0 where it does not read. */
+    /** The type of the object `oid`, from the heads of its pack once those are listed; 0 where it does not read. */
     uint8_t typeOf(const uint8_t * oid) {
-      GitObject object;
-      if (!this->readSize(oid, object)) [[unlikely]] {
-        return 0;
-      }
-      if (object.type == 0) {
-        this->packs_->find(this->plain() ? oid : this->real(oid), [&](GitPack & pack, uint64_t offset) {
-          object.type = this->reader_.typeAt(pack, offset);
-          return object.type != 0;
+      const uint8_t * const real = this->plain() ? oid : this->real(oid);
+      uint8_t type = 0;
+      if (real != nullptr && this->packs_ != nullptr) {
+        this->packs_->find(real, [&](GitPack & pack, uint64_t offset) {
+          type = this->reader_.typeAt(pack, offset);
+          return type != 0;
         });
       }
-      return object.type;
+      if (type != 0) [[likely]] {
+        return type;
+      }
+      GitObject object;  // loose, or damaged: read tries each copy, and tells
+      return this->read(oid, object) ? object.type : 0;
     }
 
     /** As readSize, a delta it inflates kept in `out`. */

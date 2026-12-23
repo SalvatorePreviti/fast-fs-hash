@@ -198,6 +198,19 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
         expect(() => packed.writeIndexSync([{ path: "a", mode: FILE, id }])).toThrow("whose blob is not in");
       }
     }
+    // Of a replaced blob, what git reads in its place tells
+    const other = blob("replaced\n");
+    for (const [by, taken] of [...ids.map((id) => [id, true] as const), [inner[0]!, false] as const]) {
+      runGit(root, ["replace", "-f", other, by]);
+      const write = () =>
+        new GitRepository({ root }).writeIndexSync([...files(ids[1]!), { path: "a", mode: FILE, id: other }]);
+      if (taken) {
+        expect(write()).toBe(true);
+        rmSync(index);
+      } else {
+        expect(write).toThrow("whose blob is not in the repository: 'a'");
+      }
+    }
   });
 
   it("never replaces an index, nor one git is writing", () => {
