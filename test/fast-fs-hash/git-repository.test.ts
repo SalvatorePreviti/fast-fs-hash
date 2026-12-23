@@ -1128,6 +1128,7 @@ describe("GitRepository: onNull", () => {
     untracked: [],
     search: ["f"],
     searchLines: ["f"],
+    searchLineRecords: ["f"],
     changes: [],
     config: [{ local: true }],
     refs: [["HEAD"]],

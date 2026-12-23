@@ -31,7 +31,16 @@ import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitVariables } from "./git-env";
 import { gitRepositoryEnv, programEnv } from "./git-env";
-import { diffRecordsOf, linesOf, logRecordsOf, refListOf, refsOf, worktreesOf } from "./git-records";
+import {
+  diffRecordsOf,
+  linesOf,
+  LOG_FIELDS,
+  logRecordsOf,
+  refListOf,
+  refsOf,
+  searchLinesOf,
+  worktreesOf,
+} from "./git-records";
 import type {
   GitAheadBehind,
   GitChangesOptions,
@@ -45,7 +54,8 @@ import type {
   GitDiffRecordsOptions,
   GitFileStatus,
   GitLogOptions,
-  GitLogRecord,
+  GitLogField,
+  GitLogRecordOf,
   GitLogRecordsOptions,
   GitMergedTree,
   GitMergeTreeOptions,
@@ -58,6 +68,7 @@ import type {
   GitRepositoryOptions,
   GitShortIdOptions,
   GitStatusOptions,
+  GitSearchLine,
   GitSearchLinesOptions,
   GitSearchOptions,
   GitTrackedOptions,
@@ -309,7 +320,24 @@ function revisionsOf(value: string | readonly string[]): readonly string[] {
   return revisions;
 }
 
+/** The methods of one search: the first names files, the others give lines. */
+type SearchMethod = "search" | "searchLines" | "searchLineRecords";
+
 const GIT_REVISION_REFUSAL = "git: a revision must be a string";
+
+/** The sum of LOG_FIELDS `options` ask for: a wrong one would silently be left out. */
+function logFieldsOf(options: GitLogRecordsOptions<GitLogField> | undefined): number {
+  const given: unknown = options?.fields ?? ["files"];
+  let sum = 0;
+  for (let i = 0, count = Array.isArray(given) ? given.length : 1; i < count; ++i) {
+    const field: unknown = Array.isArray(given) ? given[i] : undefined;
+    if (typeof field !== "string" || !Object.hasOwn(LOG_FIELDS, field)) {
+      throw new TypeError(`logRecords: fields must be an array of ${Object.keys(LOG_FIELDS).join(", ")}`);
+    }
+    sum |= LOG_FIELDS[field as GitLogField];
+  }
+  return sum;
+}
 
 /** The least digits of a short id, 0 for `core.abbrev`'s. */
 function digitsOf(options: GitShortIdOptions | undefined): number {
@@ -565,13 +593,13 @@ function diffSide(method: DiffMethod, { from, to, mergeBase, untracked }: GitDif
  *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `log`, a last
  *   `log.date` that is no date format or `format.pretty` that names no format (`pretty.*` followed) for `log`,
  *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
- *   `logRecords`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says
- *   the type of, judge the repository's own files and the environment's entries alone, not the user's, the system's
- *   nor an included file's: there a value
- *   git refuses (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the repository (all
- *   but `config`) die, or a line that does not parse, on which they all die, is unseen and they answer, and a
- *   `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call; {@link
- *   config} with `local` judges included ones, and not the user's, though git config fails where it does not parse.
+ *   `shortIds`, `logRecords` with `files`, it or `log` with `message`, `@{upstream}`, `@{push}` and a short id of
+ *   several objects that nothing says the type of, judge the repository's own files and the environment's entries
+ *   alone, not the user's, the system's nor an included file's: there a value git refuses (`push.default=foo`,
+ *   `core.disambiguate=foo`), on which git's commands that open the repository (all but `config`) die, or a line that
+ *   does not parse, on which they all die, is unseen and they answer, and a `core.maxTreeDepth` set there does not
+ *   limit `tree`, as judging it would read those files on every call; {@link config} with `local` judges included
+ *   ones, and not the user's, though git config fails where it does not parse.
  *   {@link isIgnored}, {@link attribute}, {@link tracked}, {@link untracked}, {@link status}, {@link blobIds}, {@link
  *   changes} and {@link diff} answer whatever value is refused, but where an object is replaced, unless it is the last
  *   of a key the answer rests on, or any of `diff.orderFile`: as each method needs them, the keys of ignored files, of
@@ -931,19 +959,24 @@ export class GitRepository {
 
   /**
    * The files whose text holds one of `texts`, or with `allTexts` each of them, as `git grep -l -z -F` names them from
-   * the top: names in byte order, each ended by a NUL. A text is taken as it is, never as a pattern; one of several
-   * lines stands for each of its lines, and an empty one for every file but an empty one. The tracked files are
-   * searched as the work tree has them, but a submodule, a symlink, one deleted, one that cannot be read, and one
-   * marked skip-worktree; one marked assume-unchanged as the index has it. One behind a folder that is now a symlink,
-   * deleted for {@link status}, is searched by its path, but with `untracked`, as git does. A file whose stat is the
-   * index's, and which git does not convert, is searched in the index's blob where a pack has it, not opened.
+   * the top: names in byte order, each ended by a NUL. A text is taken as it is, never as a pattern, where git on macOS
+   * composes it first, `e` and an accent to `é` (`core.precomposeUnicode`); one of several lines stands for each of its
+   * lines, and an empty one for every file but an empty one. The tracked files are searched as the work tree has them,
+   * but a submodule, a symlink, one deleted, one that cannot be read, and one marked skip-worktree; one marked
+   * assume-unchanged as the index has it. One behind a folder that is now a symlink, deleted for {@link status}, is
+   * searched by its path, but with `untracked`, as git does. A file whose stat is the index's, and which git does not
+   * convert, is searched in the index's blob where a pack has it, not opened.
    *
    * `null` where only git can tell: with `ignoreCase`, for a text that is not ASCII, whose case git folds by its
-   * locale (an ASCII one matches by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign for a `k` and `ſ`
-   * for an `s` too); where `submodule.recurse`, looked at only for a submodule asked for, has git search it; without
-   * `binary`, for a file whose `diff` attribute cannot be told; for `index` with `untracked`, which git refuses; with
-   * no work tree; where an object to read is missing in a partial clone, which may fetch it; and where {@link tracked},
-   * or with `untracked` {@link untracked}, has no answer. A pathspec by `attr:` has none here.
+   * locale, but in C, which knows no other letter, and in one of UTF-8 for the letters of Latin-1 other than `å`, `ß`,
+   * `ÿ` and the sign `µ` (a `k` and an `s` match by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign and
+   * `ſ` for them too), and for any on Windows, with musl, or on macOS where the environment names no locale it has;
+   * where `submodule.recurse`, looked at only for a submodule asked for, has git search it; without `binary`, for a
+   * file whose `diff` attribute cannot be told; for `index` with `untracked`, which git refuses; with no work tree, but
+   * for a `revision`; where an object to read is missing in a partial clone, which may fetch it; and where
+   * {@link tracked}, or with `untracked` {@link untracked}, has no answer. A pathspec by `attr:` goes by the attributes
+   * on the disk, then the index's but for a `revision`; it is `null` with `untracked`, and for a `revision` asked from
+   * outside the work tree.
    * @throws TypeError when `texts` is no string, nor an array of one or more; when both `folders` and `pathspecs` are
    *   given. The reason of `signal`, once it aborts.
    * @throws GitRepositoryDamagedError where the index, which it does not read for a `revision`, or the store of an
@@ -952,12 +985,12 @@ export class GitRepository {
    *   binary file is judged by its start alone: damage past it is not told.
    */
   public async search(texts: string | readonly string[], options?: GitSearchOptions): Promise<Buffer | null> {
-    return this.#search(texts, options, false);
+    return this.#search("search", texts, options);
   }
 
   /** {@link search} on the JS thread, where no `signal` can stop it once begun. */
   public searchSync(texts: string | readonly string[], options?: GitSearchOptions): Buffer | null {
-    return this.#searchSync(texts, options, false);
+    return this.#searchSync("search", texts, options);
   }
 
   /**
@@ -965,22 +998,40 @@ export class GitRepository {
    * name from the top, a NUL, the line's number from 1, a NUL, the line and a `\n`. A line is given once, whatever it
    * holds, with the `\r` it ends in and any NUL in it; the last one of a file gets its `\n` where it has none. The
    * files are those {@link search} names with `binary: false`, in its order, and so are `null` and what is thrown.
-   *
-   * @example
-   * ```ts
-   * const lines = await repository.searchLines("TODO", { words: true });
-   * for (const [, name, line, text] of lines?.toString().matchAll(/([^\0]*)\0(\d+)\0([^\n]*)\n/g) ?? []) {
-   *   console.log(`${name}:${line}: ${text}`);
-   * }
-   * ```
+   * {@link searchLineRecords} reads them.
    */
   public async searchLines(texts: string | readonly string[], options?: GitSearchLinesOptions): Promise<Buffer | null> {
-    return this.#search(texts, options, true);
+    return this.#search("searchLines", texts, options);
   }
 
   /** {@link searchLines} on the JS thread, where no `signal` can stop it once begun. */
   public searchLinesSync(texts: string | readonly string[], options?: GitSearchLinesOptions): Buffer | null {
-    return this.#searchSync(texts, options, true);
+    return this.#searchSync("searchLines", texts, options);
+  }
+
+  /**
+   * The lines {@link searchLines} gives, each as its file, its number and its text.
+   *
+   * @example
+   * ```ts
+   * for (const { path, line, text } of (await repository.searchLineRecords("TODO", { words: true })) ?? []) {
+   *   console.log(`${path}:${line}: ${text}`);
+   * }
+   * ```
+   */
+  public async searchLineRecords(
+    texts: string | readonly string[],
+    options?: GitSearchLinesOptions,
+  ): Promise<GitSearchLine[] | null> {
+    return searchLinesOf(await this.#search("searchLineRecords", texts, options));
+  }
+
+  /** {@link searchLineRecords} on the JS thread, where no `signal` can stop it once begun. */
+  public searchLineRecordsSync(
+    texts: string | readonly string[],
+    options?: GitSearchLinesOptions,
+  ): GitSearchLine[] | null {
+    return searchLinesOf(this.#searchSync("searchLineRecords", texts, options));
   }
 
   /**
@@ -1675,24 +1726,25 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
-    return linesOf(this.#told("log", await gitLog(...this.#logArgs("log", options, 0))));
+    return linesOf(this.#told("log", (await gitLog(...this.#logArgs("log", options, 0, 0))) as Buffer | null));
   }
 
   /** {@link log} on the JS thread. */
   public logSync(options?: GitLogOptions): string[] | null {
-    return linesOf(this.#told("log", gitLogSync(...this.#logArgs("log", options, 0))));
+    return linesOf(this.#told("log", gitLogSync(...this.#logArgs("log", options, 0, 0)) as Buffer | null));
   }
 
   /**
-   * The commits {@link log} gives, each with the files it changed, as `git log --name-status -z --no-renames
-   * --ignore-submodules=untracked` tells them, or with `renames` `-M -l0`: of a commit with no parent (one a shallow
-   * clone was cut at too) every file, added; of a merge none, but with `firstParent` what differs from its first
-   * parent. Files are in the order of {@link diff}, by `diff.orderFile` too; the rest of git's `log.*` and `diff.*`
-   * config changes nothing but by a value git refuses, in the user's files too. It costs a {@link diff} of two trees
-   * for each commit given.
+   * The commits {@link log} gives, each with what `fields` names, by default the files it changed: these as
+   * `git log --name-status -z --no-renames --ignore-submodules=untracked` tells them, or with `renames` `-M -l0`: of a
+   * commit with no parent (one a shallow clone was cut at too) every file, added; of a merge none, but with
+   * `firstParent` what differs from its first parent. Files are in the order of {@link diff}, by `diff.orderFile` too;
+   * the rest of git's `log.*` and `diff.*` config changes nothing but by a value git refuses, in the user's files too.
+   * They cost a {@link diff} of two trees for each commit given.
    *
-   * `null` as {@link log}, where {@link diff} is by git's config or the files compared, and where a commit given or
-   * its first parent is gone and the commit-graph has it. A parent gone otherwise throws, whatever the `limit`.
+   * `null` as {@link log}, and with the files where {@link diff} is by git's config or the files compared, and where a
+   * commit given or its first parent is gone and the commit-graph has it. With the files a parent gone otherwise
+   * throws, whatever the `limit`.
    *
    * @example
    * ```ts
@@ -1700,22 +1752,26 @@ export class GitRepository {
    * for (const { id, files } of (await repository.logRecords({ since: day, maxParents: 1 })) ?? []) {
    *   console.log(id, files.map((file) => `${file.status} ${file.path}`));
    * }
+   * // The commit HEAD's history has of a tree, no file compared
+   * const same = (await repository.logRecords({ fields: ["tree"] }))?.find((commit) => commit.tree === tree);
    * ```
-   * @throws TypeError as {@link log}.
+   * @throws TypeError as {@link log}, and for `fields` that are no array of {@link GitLogField}.
    * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
-  public async logRecords(options?: GitLogRecordsOptions): Promise<GitLogRecord[] | null> {
-    return logRecordsOf(
-      this.#told("logRecords", await gitLog(...this.#logArgs("logRecords", options, options?.renames ? 2 : 1))),
-    );
+  public async logRecords<F extends GitLogField = "files">(
+    options?: GitLogRecordsOptions<F>,
+  ): Promise<GitLogRecordOf<F>[] | null> {
+    const fields = logFieldsOf(options);
+    return logRecordsOf<F>(this.#told("logRecords", await gitLog(...this.#logRecordsArgs(options, fields))), fields);
   }
 
   /** {@link logRecords} on the JS thread. */
-  public logRecordsSync(options?: GitLogRecordsOptions): GitLogRecord[] | null {
-    return logRecordsOf(
-      this.#told("logRecords", gitLogSync(...this.#logArgs("logRecords", options, options?.renames ? 2 : 1))),
-    );
+  public logRecordsSync<F extends GitLogField = "files">(
+    options?: GitLogRecordsOptions<F>,
+  ): GitLogRecordOf<F>[] | null {
+    const fields = logFieldsOf(options);
+    return logRecordsOf<F>(this.#told("logRecords", gitLogSync(...this.#logRecordsArgs(options, fields))), fields);
   }
 
   /**
@@ -1762,11 +1818,11 @@ export class GitRepository {
   }
 
   async #search(
+    method: SearchMethod,
     texts: string | readonly string[],
     options: GitSearchOptions | undefined,
-    lines: boolean,
   ): Promise<Buffer | null> {
-    const method = lines ? "searchLines" : "search";
+    const lines = method !== "search";
     const signal = options?.signal;
     if (!signal) {
       return this.#told(method, await gitSearch(this.#native, ...this.#searchArgs(texts, options, lines)));
@@ -1787,10 +1843,14 @@ export class GitRepository {
     }
   }
 
-  #searchSync(texts: string | readonly string[], options: GitSearchOptions | undefined, lines: boolean): Buffer | null {
-    const args = this.#searchArgs(texts, options, lines);
+  #searchSync(
+    method: SearchMethod,
+    texts: string | readonly string[],
+    options: GitSearchOptions | undefined,
+  ): Buffer | null {
+    const args = this.#searchArgs(texts, options, method !== "search");
     options?.signal?.throwIfAborted();
-    return this.#told(lines ? "searchLines" : "search", gitSearchSync(this.#native, ...args));
+    return this.#told(method, gitSearchSync(this.#native, ...args));
   }
 
   #searchArgs(
@@ -1986,7 +2046,12 @@ export class GitRepository {
     return [this.#native, ours, theirs, base, favor === "theirs"];
   }
 
-  #logArgs(method: string, options: GitLogOptions | undefined, names: number): NativeGitLog {
+  #logRecordsArgs(options: GitLogRecordsOptions<GitLogField> | undefined, fields: number): NativeGitLog {
+    const names = (fields & LOG_FIELDS.files) === 0 ? 0 : options?.renames ? 2 : 1;
+    return this.#logArgs("logRecords", options, names, fields & ~LOG_FIELDS.files);
+  }
+
+  #logArgs(method: string, options: GitLogOptions | undefined, names: number, fields: number): NativeGitLog {
     refusePath(options, "from");
     const maxParents = Math.trunc(numberOf(method, options, "maxParents") ?? -1);
     const before = numberOf(method, options, "before");
@@ -2005,6 +2070,7 @@ export class GitRepository {
       options?.ancestryPath ?? false,
       options?.boundary ?? false,
       names,
+      fields,
     ];
   }
 }

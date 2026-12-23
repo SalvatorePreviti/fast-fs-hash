@@ -6,17 +6,20 @@
 
 import { constants } from "node:buffer";
 
-import type { NativeGitDiffRecords } from "../core/init-native";
+import type { NativeGitDiffRecords, NativeGitLogColumns } from "../core/init-native";
 import type {
   GitDiffFile,
   GitDiffHunk,
   GitDiffRecords,
   GitLineRange,
   GitLineSpan,
+  GitLogField,
   GitLogFile,
   GitLogRecord,
+  GitLogRecordOf,
   GitMovedLines,
   GitRef,
+  GitSearchLine,
   GitWorktree,
 } from "./git-types";
 
@@ -76,6 +79,27 @@ export function refListOf(text: string | Buffer | null): GitRef[] | null {
   return (typeof text === "string" ? text.split("\n").slice(0, -1) : recordsOf(text, "\n", "utf8")).map(refOf);
 }
 
+/** The lines of searchLines()' bytes. A name may hold a `\n`, a line's text none: what has no NUL is a name's part. */
+export function searchLinesOf(bytes: Buffer | null): GitSearchLine[] | null {
+  if (bytes === null) {
+    return null;
+  }
+  const lines: GitSearchLine[] = [];
+  let name = "";
+  for (const part of recordsOf(bytes, "\n", "utf8")) {
+    const named = part.indexOf("\0");
+    if (named < 0) {
+      name += `${part}\n`;
+      continue;
+    }
+    const numbered = part.indexOf("\0", named + 1);
+    const path = name + part.slice(0, named);
+    lines.push({ path, line: Number(part.slice(named + 1, numbered)), text: part.slice(numbered + 1) });
+    name = "";
+  }
+  return lines;
+}
+
 /** As refsOf, of worktrees(). */
 export function worktreesOf(text: string | Buffer | null): GitWorktree[] | null {
   if (text === null) {
@@ -108,23 +132,67 @@ export function linesOf(bytes: Buffer | null): string[] | null {
     : recordsOf(bytes, "\n", "latin1");
 }
 
-/** logRecords()'s answer: of each commit its id, a boundary's after a `-`, the fields of git's name-status for each
- *  file, and an empty one. */
-export function logRecordsOf(bytes: Buffer | null): GitLogRecord[] | null {
-  if (bytes === null) {
-    return null;
+/** GitLogField by its bit, those of NativeGitLog's `fields` and one for the files. */
+export const LOG_FIELDS: Readonly<Record<GitLogField, number>> = { parents: 1, tree: 2, commitTime: 4, files: 8 };
+
+/** logRecords()'s answer for `fields`, a sum of {@link LOG_FIELDS}: native gives a Buffer where the files alone are
+ *  asked, or nothing beside the ids. */
+export function logRecordsOf<F extends GitLogField>(
+  answer: Buffer | NativeGitLogColumns | null,
+  fields: number,
+): GitLogRecordOf<F>[] | null {
+  const records: object[] | null =
+    answer === null
+      ? null
+      : !Buffer.isBuffer(answer)
+        ? logColumnsOf(answer, fields)
+        : fields === 0
+          ? linesOf(answer)!.map((marked) => ({ id: idOf(marked), boundary: marked.startsWith("-") }))
+          : logFilesOf(answer);
+  return records as GitLogRecordOf<F>[] | null;
+}
+
+/** The id of `marked`, a boundary commit's after a `-`. */
+const idOf = (marked: string) => (marked.startsWith("-") ? marked.slice(1) : marked);
+
+function logColumnsOf([inside, numbers, ids, names]: NativeGitLogColumns, fields: number): object[] {
+  const lines = linesOf(ids)!;
+  const files = names === null ? null : logFilesOf(names);
+  const records: { -readonly [Key in keyof GitLogRecord]?: GitLogRecord[Key] }[] = [];
+  for (let line = 0, number = 0; line < lines.length;) {
+    const at = records.length;
+    const record: (typeof records)[number] = { id: lines[line++]!, boundary: at >= inside };
+    if ((fields & LOG_FIELDS.tree) !== 0) {
+      record.tree = lines[line++]!;
+    }
+    if ((fields & LOG_FIELDS.parents) !== 0) {
+      const start = line;
+      line += numbers[number++]!;
+      record.parents = lines.slice(start, line);
+    }
+    if ((fields & LOG_FIELDS.commitTime) !== 0) {
+      record.commitTime = numbers[number++]! * 1000;
+    }
+    if (files !== null) {
+      record.files = files[at]!.files;
+    }
+    records.push(record);
   }
+  return records;
+}
+
+/** Of each commit its id, a boundary's after a `-`, the fields of git's name-status for each file, and an empty one. */
+function logFilesOf(bytes: Buffer): GitLogRecordOf<"files">[] {
   const fields = recordsOf(bytes, "\0", "utf8");
-  const records: GitLogRecord[] = [];
+  const records: GitLogRecordOf<"files">[] = [];
   for (let at = 0; at < fields.length;) {
     const marked = fields[at++]!;
-    const boundary = marked.startsWith("-");
     const files: GitLogFile[] = [];
     for (let status = fields[at++]!; status !== ""; status = fields[at++]!) {
       const oldPath = status.length > 1 ? fields[at++]! : null; // a rename has its score
       files.push({ status: status.charAt(0) as GitLogFile["status"], path: fields[at++]!, oldPath });
     }
-    records.push({ id: boundary ? marked.slice(1) : marked, boundary, files });
+    records.push({ id: idOf(marked), boundary: marked.startsWith("-"), files });
   }
   return records;
 }

@@ -198,7 +198,9 @@ export interface GitSearchOptions {
   revision?: string | undefined;
   /** `-w`: only as whole words, with no ASCII letter, digit or `_` right before or after. Default `false`. */
   words?: boolean | undefined;
-  /** `-i`: the case of ASCII letters does not count. Default `false`. */
+  /** `-i`: the case of ASCII letters does not count and, by the locale `LC_ALL`, `LC_CTYPE` or `LANG` of the
+   *  repository's environment names, as git reads it, that of others: {@link GitRepository.search} tells which.
+   *  Default `false`. */
   ignoreCase?: boolean | undefined;
   /** `--all-match`: only the files that hold each of the texts, on one line or on several; a text of several lines
    *  is several texts. {@link GitRepository.searchLines} gives every line of theirs that holds one. Default
@@ -217,6 +219,16 @@ export interface GitSearchOptions {
 
 /** Options for {@link GitRepository.searchLines}: a binary file is always left out. */
 export type GitSearchLinesOptions = Omit<GitSearchOptions, "binary">;
+
+/** A line {@link GitRepository.searchLineRecords} gives. */
+export interface GitSearchLine {
+  /** Its file's name: from the top, `/`-separated, never quoted, U+FFFD for a byte that is no UTF-8. */
+  readonly path: string;
+  /** Its number, from 1. */
+  readonly line: number;
+  /** The line without the `\n` it ends in, a `\r` before that kept; U+FFFD for a byte that is no UTF-8. */
+  readonly text: string;
+}
 
 /** Options for {@link GitRepository.untracked}. */
 export interface GitUntrackedOptions {
@@ -648,10 +660,17 @@ export interface GitLogOptions {
   message?: string | undefined;
 }
 
-/** Options for {@link GitRepository.logRecords}: those of {@link GitRepository.log}, and how a rename is told. */
-export interface GitLogRecordsOptions extends GitLogOptions {
-  /** As in {@link GitDiffOptions}: a deleted and an added file at least half alike are one change, `R`. Default
-   *  `false`. */
+/** A field of {@link GitLogRecord} to ask {@link GitRepository.logRecords} for. */
+export type GitLogField = "parents" | "tree" | "commitTime" | "files";
+
+/** Options for {@link GitRepository.logRecords}: those of {@link GitRepository.log}, what to tell of each commit, and
+ *  how a rename is told. */
+export interface GitLogRecordsOptions<F extends GitLogField = "files"> extends GitLogOptions {
+  /** What each record has beside `id` and `boundary`; `[]`: nothing. `"files"` costs a diff for each commit; the others
+   *  read no object of a commit that git's commit-graph gives. Default `["files"]`. */
+  fields?: readonly F[] | undefined;
+  /** With the field `"files"`, as in {@link GitDiffOptions}: a deleted and an added file at least half alike are one
+   *  change, `R`. Default `false`. */
   renames?: boolean | undefined;
 }
 
@@ -666,12 +685,25 @@ export interface GitLogFile {
   readonly oldPath: string | null;
 }
 
-/** A commit {@link GitRepository.logRecords} gives. */
+/** A commit {@link GitRepository.logRecords} gives, with every field it may be asked for. An answer has those asked
+ *  alone, so its type is {@link GitLogRecordOf}: `GitLogRecordOf<"files">[]` where `fields` is left out. */
 export interface GitLogRecord {
   /** Its whole id, 40 or 64 hex digits. */
   readonly id: string;
   /** Whether it is one that `boundary` added. */
   readonly boundary: boolean;
+  /** The ids of its parents as git sees them: those a graft or a replacement gives it, none where a shallow clone was
+   *  cut. */
+  readonly parents: readonly string[];
+  /** The id of its tree; of a replaced commit, its replacement's. */
+  readonly tree: string;
+  /** When it was committed, in milliseconds since 1970, by which git orders commits; 0 where its text names no time.
+   *  One before 1970, or 2^34 seconds or more after it, which a commit-graph has no room for, may come out as
+   *  another. */
+  readonly commitTime: number;
   /** What it changed; empty for a merge, but with `firstParent`, and for a commit of no change. */
   readonly files: readonly GitLogFile[];
 }
+
+/** A commit with the fields `F`, those asked. */
+export type GitLogRecordOf<F extends GitLogField> = Pick<GitLogRecord, "id" | "boundary" | F>;

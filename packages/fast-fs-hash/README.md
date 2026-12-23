@@ -669,6 +669,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `untracked(options?)`          | `git ls-files -z --others --exclude-standard`        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `search(texts, options?)`      | `git grep -l -z -F`                                  | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `searchLines(texts, options?)` | `git grep -n -z -I -F`                               | a `Buffer` of [lines](#git-tracked-and-untracked-files) |
+| `searchLineRecords(texts)`     | `git grep -n -z -I -F`                               | `{ path, line, text }` per line                         |
 | `changes(options?)`            | `git status --porcelain -z --no-renames`             | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
 | `config({ local }?)`           | `git config --list`                                  | `[key, value]` pairs in git's order                     |
 | `refs(names)`                  | `git rev-parse`                                      | `{ name, oid, target }` or `null` per name              |
@@ -696,6 +697,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `log({ ancestryPath })`        | `git log --format=%H --ancestry-path`                | of a range, those that descend from a commit of `not`   |
 | `log({ boundary })`            | `git rev-list --boundary`                            | then their parents left out, each id after a `-`        |
 | `logRecords(options?)`         | `git log --name-status`                              | `{ id, boundary, files }` per commit, what it changed   |
+| `logRecords({ fields })`       | `git log --format="%H %P %T %ct"`                    | of `parents`, `tree`, `commitTime`, `files` those named |
 | `mergedInto(revision)`         | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
 | `refsContaining(revision)`     | `git for-each-ref --contains`                        | the refs whose commit is it or descends from it         |
 
@@ -715,7 +717,7 @@ Objects asked the same `root` with the same environment share one state in the p
 own `revalidate` and `filters`. That state lives as long as any of them: a long-lived process answering short requests
 holds one object per repository, as one made for each request may read everything again. The first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
-`isIgnored()`, `status()`, `untracked()` and, with `untracked`, `search()` and `searchLines()` read. The index is checked at each call and its parse kept while it is
+`isIgnored()`, `status()`, `untracked()` and, with `untracked`, `search()`, `searchLines()` and `searchLineRecords()` read. The index is checked at each call and its parse kept while it is
 unchanged; the refs, the objects and the attributes files are read at each call. Any number of
 calls may run at once. `clear()` forgets what was read from the disk, for every object sharing its state, the `git` found on its `PATH` and its system files too; the environment a filter's program gets is each object's own, and only this one's is read again.
 
@@ -734,7 +736,7 @@ tree's index and the ignore rules of its folders below the top: every `GitReposi
 directory and top), from any folder in it or any environment, shares them. So does a `Watcher` with its `gitignore`
 rules, until its `close()`, but for those its `kqueue` backend reads from a folder it holds open, which are its own.
 After a `clear()`, the ignore rules another object still holds stay counted until it lets them go: at its next
-`isIgnored()`, `status()`, `untracked()`, `search(text, { untracked: true })` or `searchLines(text, { untracked: true })` call, which reads them again, or its `dispose()`.
+`isIgnored()`, `status()`, `untracked()`, `search(text, { untracked: true })`, `searchLines(text, { untracked: true })` or `searchLineRecords(text, { untracked: true })` call, which reads them again, or its `dispose()`.
 
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; what an object
 sharing its state read before this one was made is checked once (but where git keeps its system config, asked of git
@@ -778,7 +780,7 @@ two cases, there is no answer where
   holds `root`, or the folder of the `.git` it found), `GIT_REF_STORAGE_FORMAT` names no format git knows,
   `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
-- for `status`, `blobIds`, `isIgnored`, `untracked`, `search`, `searchLines`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
+- for `status`, `blobIds`, `isIgnored`, `untracked`, `search`, `searchLines`, `searchLineRecords`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
   in a bare repository: there is no work tree. A repository kept apart from its files (`core.worktree`,
   `GIT_WORK_TREE`) has one;
 - a config file the method reads cannot be read or parsed, or has an include only git can follow. `isIgnored`
@@ -793,7 +795,7 @@ two cases, there is no answer where
   V8's longest string on 32 bits;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them).
-  `isIgnored`, `tracked`, `untracked`, `search`, `searchLines`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
+  `isIgnored`, `tracked`, `untracked`, `search`, `searchLines`, `searchLineRecords`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
   does not rest on that key, but where an object is replaced: on `push.default` it does not, on `core.ignoreCase` it
   may. `diff` rests on the same keys whatever it compares, and on none of `changes`' own, such as `diff.renames`.
 
@@ -803,9 +805,9 @@ system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on w
 repository (all but `config`) die, or a line there that does not parse, on which they all die, gets an answer from
 them, and a `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
 `config({ local: true })` reads what those files include too, but not the user's or the system's, so it answers
-where git config fails on a line there that does not parse. `shortId`, `shortIds`, `logRecords`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
-nothing says the type of read it all, as every other method, and so do the methods on revisions where an object is
-replaced.
+where git config fails on a line there that does not parse. `shortId`, `shortIds`, `logRecords` with `files`, it or `log`
+with `message`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of read it all, as
+every other method, and so do the methods on revisions where an object is replaced.
 
 Two answers differ from git's, each only with a `packed-refs` made or damaged by hand, as judging them would read
 `packed-refs` on every call: `refs` and the methods on revisions answer a name whose own file is found first (`HEAD`,
@@ -952,7 +954,7 @@ const left = await repository.untracked({ ignored: true, directory: true });
 | `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                                                                                                                                                                                                                                                                                                     |
 | `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                                                                                                                                                                                                                                                                                                         |
 
-`search` names the files whose text holds one of some strings, or each of them on any of its lines (`allTexts`): whole words (`words`), in any ASCII case (`ignoreCase`),
+`search` names the files whose text holds one of some strings, or each of them on any of its lines (`allTexts`): whole words (`words`), in any case (`ignoreCase`: of ASCII letters and, in a UTF-8 locale, most accented ones of Latin-1),
 without the binary files (`binary: false`), in the index's content (`index`) or with the untracked files (`untracked`), or in a commit (`revision: "HEAD"`, its files named without git's `HEAD:`),
 stopped by a `signal`. A file whose stat is the index's is searched in the blob a pack has, not opened:
 
@@ -961,12 +963,13 @@ const users = await repository.search(["useCallback", "useMemo"], { words: true,
 ```
 
 `searchLines` gives the lines that hold one, of the files that are not binary, as `git grep -n -z -I -F` prints them:
-the name, a NUL, the line's number, a NUL, the line and a `\n`. It takes the options of `search` but `binary`:
+the name, a NUL, the line's number, a NUL, the line and a `\n`. It takes the options of `search` but `binary`, as does
+`searchLineRecords`, which gives the same lines as records:
 
 ```ts
-const lines = await repository.searchLines("TODO", { words: true, untracked: true });
-for (const [, name, line, text] of lines?.toString().matchAll(/([^\0]*)\0(\d+)\0([^\n]*)\n/g) ?? []) {
-  console.log(`${name}:${line}: ${text}`);
+const lines = await repository.searchLineRecords("TODO", { words: true, untracked: true });
+for (const { path, line, text } of lines ?? []) {
+  console.log(`${path}:${line}: ${text}`);
 }
 ```
 
@@ -1245,7 +1248,7 @@ if (repository.resetWorkTreeSync(commit) === null) {
 
 #### Git pathspecs
 
-`tracked()`, `untracked()`, `search()`, `searchLines()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
+`tracked()`, `untracked()`, `search()`, `searchLines()`, `searchLineRecords()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
 work tree: a file, a folder (all below it) or a pattern, with any magic, long or short. Folders no pathspec
 leads to are not read but, with `ignored`, as git does, `untracked()` reads an ignored folder whose name starts as a
 pathspec does before its first wildcard, or the other way round.
@@ -1272,7 +1275,8 @@ const sources = await repository.diff({
 `folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
 where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), for `attr:` of a built-in
 attribute (`builtin_`), where the system's attributes cannot be read, or in the git directory of a repository with a
-work tree, for any `attr:` in `search()` and `searchLines()`, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
+work tree but for a search of a `revision`, for `attr:` in a search with `untracked` or in one of a `revision` asked from outside the
+work tree, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
 untracked files, are also `null` by one with an empty part (`:(top)a//b`) where the folder before that part is there,
 as git fails there. `GIT_LITERAL_PATHSPECS`,
 `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.
@@ -2968,48 +2972,69 @@ import { LockFile } from "fast-fs-hash";
 
 const locks = new LockFile("/path/to/data/locks");
 
-const lock = await locks.lock("settings", { timeoutMs: 5_000 });
+const lock = await locks.lock("settings", { timeoutMs: 5_000 }); // held, or this throws
 try {
-  if (lock.state === "busy") {
-    throw new Error("another process is changing the settings");
-  }
-  // "held": change them. "unavailable": change them too, without a lock
+  // change the settings
 } finally {
   lock.release();
 }
 ```
 
-A lock never throws for what it meets, it says it in `lock.state`:
+| API                                   | Description                                                                                       |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `new LockFile(path, options?)`        | Touches no file yet. The first lock makes the file, and the folders it lacks with mode `0700`.    |
+| `await locks.lock(key, options?)`     | Waits its turn and gives the lock, held, or throws. No thread of the pool is kept while it waits. |
+| `locks.lockSync(key, options?)`       | The same, blocking this thread. Refused at once for a lock this thread has itself.                |
+| `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` of one file never deadlock.             |
+| `await locks.run(key, options?, fn)`  | Calls `fn(lock)` with the lock, frees it however `fn` ends, and gives what `fn` gives.            |
+| `locks.tryLock(key, options?)`        | One look, synchronous. Never throws for a lock it cannot have: look at `lock.state`.              |
+| `locks.holder(key)`                   | The pid of a process that has the lock, or `null`. Takes nothing.                                 |
+| `locks.waits(pid)`                    | Whether that process waits for any lock of the file, by a `LockFile` made with `tellWaits: true`. |
+| `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block.      |
 
-| `state`         | Meaning                                                                                                            |
-| --------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `"held"`        | It is yours, until you release it or your thread or process ends.                                                  |
-| `"busy"`        | Another has it, or the wait timed out.                                                                             |
-| `"unavailable"` | No lock can be had: a missing folder, a file you may not write, a disk without locks. `lock.error` has the `code`. |
-| `"released"`    | It was held, and you released it.                                                                                  |
-| `"expired"`     | It was held, and freed at the end of its `maxHeldMs`.                                                              |
-
-| API                                   | Description                                                                                  |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `new LockFile(path)`                  | Touches no file yet.                                                                         |
-| `locks.tryLock(key, options?)`        | One look, synchronous.                                                                       |
-| `await locks.lock(key, options?)`     | Waits its turn. No thread of the pool is kept, however many wait.                            |
-| `locks.lockSync(key, options?)`       | Waits, blocking this thread. `"busy"` at once for a lock this thread has itself.             |
-| `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` of one file never deadlock.        |
-| `await locks.run(key, options?, fn)`  | Calls `fn(lock)`, frees the lock however `fn` ends, and gives what `fn` gives.               |
-| `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block. |
-
-`run` calls `fn` **without** the lock too, when it is busy after `timeoutMs` or unavailable: look at
-`lock.state` there.
+A **key** is any string, or `{ path }` for a lock on a path: one lock under every spelling of the path's folder,
+whether the file is there or not, and no file is made there. The folder itself must be there, else the lock is
+`"unavailable"` (`"ENOENT"`), and must stay while the lock is held: lock nothing by a path in a folder that is deleted
+and made anew meanwhile, as a build's output.
 
 ```ts
-await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
+using lock = locks.tryLock({ path: "data/report.json" });
+if (lock.state === "held") {
+  await writeReport();
+} else {
+  console.log(`process ${locks.holder({ path: "data/report.json" })} is at it`);
+}
+```
+
+`lock`, `lockSync`, `lockAll` and `run` throw a **`FileLockError`** when they end without the lock. `error.code` says
+why, and `error.state` is the state the lock would have:
+
+| `code`                      | `state`         | Meaning                                                                                                                                              |
+| --------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"ETIMEDOUT"`               | `"busy"`        | Another still had it after `timeoutMs`.                                                                                                              |
+| `"ABORT_ERR"`               | `"busy"`        | Its `signal` ended the wait; `error.cause` is the signal's reason.                                                                                   |
+| `"EDEADLK"`                 | `"busy"`        | `lockSync` of a lock this very thread has.                                                                                                           |
+| the system's, as `"EACCES"` | `"unavailable"` | No lock can be had: a lock file you may not write, a disk without locks, a `{ path }` whose folder is missing. `error.cause` has the system's error. |
+
+With `orState: true` they give the lock in that state in place of throwing, as `tryLock` does: for a caller that goes on
+without it. `run` then calls `fn` without the lock too.
+
+```ts
+await locks.run("index", { timeoutMs: 1_000, orState: true }, async (lock) => {
   if (lock.state === "busy") {
     return; // another process is at it
   }
-  await rebuildIndex();
+  await rebuildIndex(); // "held", or "unavailable": without a lock
 });
 ```
+
+| `state`         | Meaning                                                                        |
+| --------------- | ------------------------------------------------------------------------------ |
+| `"held"`        | It is yours, until you release it or your thread or process ends.              |
+| `"busy"`        | Another has it, or the wait for it ended first.                                |
+| `"unavailable"` | No lock can be had; `lock.error` says why. It tells nothing of another holder. |
+| `"released"`    | It was held, and you released it.                                              |
+| `"expired"`     | It was held, and freed at the end of its `maxHeldMs`.                          |
 
 | Option      | Of                                   | Default | Description                                                                            |
 | ----------- | ------------------------------------ | ------- | -------------------------------------------------------------------------------------- |
@@ -3017,14 +3042,24 @@ await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
 | `maxHeldMs` | all                                  | `-1`    | Frees the lock after this long, its state then `"expired"`. `-1`: no limit.            |
 | `timeoutMs` | `lock`, `lockSync`, `lockAll`, `run` | `-1`    | How long to wait: `-1` for ever, `0` not at all.                                       |
 | `onWait`    | `lock`, `lockSync`, `lockAll`, `run` |         | Called once before a wait, with the pid of the holder, or `null` when it is not known. |
-| `signal`    | `lock`, `lockAll`, `run`             |         | Ends the wait: the promise rejects with the signal's reason, and nothing is held.      |
+| `orState`   | `lock`, `lockSync`, `lockAll`, `run` | `false` | Gives the lock's state in place of throwing.                                           |
+| `signal`    | `lock`, `lockAll`, `run`             |         | Ends the wait.                                                                         |
+| `tellWaits` | `new LockFile`                       | `false` | Lets `waits` of any process see this one's waits. Each wait then costs a few µs more.  |
 
 ### File Locks notes
 
-- Callers share a lock when they give the same file and the same key. For a lock on a path, give its real path.
+- Callers share a lock when they give the same file and the same key.
+- A `{ path }` is told by its folder's device and inode numbers and its base name as written. So `A` and `a` are two
+  locks also where the disk takes them for one name, and on a network disk two machines may not share the lock.
+- **The folder of a `{ path }` must stay while its lock is held**: once it is deleted, moved or replaced and made anew,
+  the same path is another lock, and a second process has it too.
 - **Never delete, move or replace the lock file, nor its folder, while a lock in it is held**: who takes one after that
   takes it in a new file. So keep it out of folders that are swept, and on a local disk.
 - A lock guards nothing by itself: a write needs none, and goes on working where none can be had.
+- What `holder` and `waits` answer may be over by the time you read it: they are for messages and for telling a wait
+  from a hang. `holder` gives this process's own pid when any thread or `LockFile` of it has the lock.
+- `holder` gives the process that took the lock. A child given its open lock file (by `stdio`, or forked with no exec)
+  keeps the lock when that process ends, and the pid stays the first one's. Children that Node starts are given none.
 - **`maxHeldMs` is a timer of the holder's own thread**; no other process ever frees a lock. A thread that does not
   return to its event loop keeps the lock past that time. A `state` read as `"held"` holds for the synchronous code
   after it, but an asynchronous write under way when the time ends goes on without the lock.
@@ -3035,7 +3070,7 @@ await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
   waiting.
 - `lockAll` takes its keys in one order, the same for every caller. Two of them nested, on two lock files, can deadlock.
 - To wait until a lock is free without keeping it, take it `shared` and release it.
-- On Windows and FreeBSD every lock is `"unavailable"` for now, with the code `"ENOTSUP"`.
+- On Windows and FreeBSD no lock can be had for now, the code being `"ENOTSUP"`, and `holder` gives `null`.
 
 ---
 

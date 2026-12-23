@@ -315,7 +315,12 @@ export type NativeGitLog = [
   boundary: boolean,
   /** 0, the ids alone, a line each; 1, each commit's changed names too, as logRecordsOf reads them; 2, with renames. */
   names: number,
+  /** The fields beside those, the sum of 1, the parents; 2, the tree; 4, the time: 0, a Buffer answers. */
+  fields: number,
 ];
+/** `inside`: how many commits come before the boundary's. Of each commit, `numbers`: how many parents, its time in
+ *  seconds; `ids`, a line each: its own, its tree's, its parents'; `files`: what `names` alone gives. */
+export type NativeGitLogColumns = readonly [inside: number, numbers: Float64Array, ids: Buffer, files: Buffer | null];
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
  *  `types`/`dirs` are parallel to `paths`; `WatchEvent` objects are built lazily
@@ -827,8 +832,8 @@ export interface BindingExportNative {
   gitAheadBehind(this: void, ...args: NativeGitHistoryPair): Promise<Buffer | null>;
   gitAheadBehindSync(this: void, ...args: NativeGitHistoryPair): Buffer | null;
   /** An id a line. */
-  gitLog(this: void, ...args: NativeGitLog): Promise<Buffer | null>;
-  gitLogSync(this: void, ...args: NativeGitLog): Buffer | null;
+  gitLog(this: void, ...args: NativeGitLog): Promise<Buffer | NativeGitLogColumns | null>;
+  gitLogSync(this: void, ...args: NativeGitLog): Buffer | NativeGitLogColumns | null;
   /** The lines of gitRefList. */
   gitMergedInto(
     this: void,
@@ -855,19 +860,34 @@ export interface BindingExportNative {
   fileLockTake(this: void, path: number, key: string, shared: boolean): number;
   /** A number for one fileLockWait, no other's in this process. */
   fileLockWaitId(this: void): number;
-  /** As fileLockTake, once the lock is had or cannot be, and after one that answered 0; `id`: for fileLockCancel. */
-  fileLockWait(this: void, path: number, key: string, shared: boolean, id: number): Promise<number>;
+  /**
+   * As fileLockTake, once the lock is had or cannot be, and after one that answered 0; `id`: for fileLockCancel.
+   * `mark`: a slot held, shared, while it waits, in whichever file that is; under 0: none.
+   */
+  fileLockWait(this: void, path: number, key: string, shared: boolean, id: number, mark: number): Promise<number>;
   /** The wait resolves to 0, unless it was settled before. */
   fileLockCancel(this: void, key: string, id: number): void;
   /**
    * As fileLockWait, blocking `ms` at most (under 0: no limit). `nothing`, called now and then, does nothing: a call
    * that fails tells that this code was cut (a worker ended, a vm's timeout), and then nothing is held.
+   * `-EDEADLK` at once for a lock this thread has itself.
    */
-  fileLockBlock(this: void, path: number, key: string, shared: boolean, ms: number, nothing: () => void): number;
+  fileLockBlock(
+    this: void,
+    path: number,
+    key: string,
+    shared: boolean,
+    ms: number,
+    nothing: () => void,
+    mark: number,
+  ): number;
   /** Two keys of one slot are one lock. */
   fileLockSlot(this: void, key: string): number;
-  /** The holder's pid, its negative when this thread is the holder; 0 when none is or the system cannot tell. */
-  fileLockHolder(this: void, path: number, key: string): number;
+  /**
+   * The holder's pid, its negative when this thread is the holder; 0 when none is or the system cannot tell. `anew`:
+   * the file its path names now is opened first where it is not open yet, never made; without, after a take.
+   */
+  fileLockHolder(this: void, path: number, key: string, anew: boolean): number;
   fileLockRelease(this: void, token: number): void;
   poolTrim(this: void): void;
   lz4CompressBlock(this: void, input: Uint8Array, offset?: number, length?: number): Buffer;

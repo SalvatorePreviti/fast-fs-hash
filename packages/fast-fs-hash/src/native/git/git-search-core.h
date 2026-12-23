@@ -14,6 +14,7 @@
 #include "git/git-history-core.h"
 #include "git/git-limits.h"
 #include "git/git-lines-core.h"
+#include "git/git-message-core.h"
 #include "git/git-objects-core.h"
 #include "git/git-pathspec-core.h"
 #include "git/git-repository-core.h"
@@ -37,6 +38,9 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#ifdef FFSH_GIT_SYSTEM_REGEX
+#  include <langinfo.h>
+#endif
 
 namespace fast_fs_hash {
 
@@ -56,14 +60,65 @@ namespace fast_fs_hash {
     std::vector<std::string> pathspecs;  // in place of `folders`
   };
 
+  /** Whose case git -i ignores past ASCII, by its locale. */
+  enum class GitLetters : uint8_t {
+    UNKNOWN,
+    ASCII,  // none's: each byte is itself alone
+    UTF8,
+  };
+
+  /** Those of the locale `name` (GitEnv::characters). */
+  inline GitLetters git_letters_([[maybe_unused]] const std::optional<std::string> & name) noexcept {
+    GitLetters letters = GitLetters::UNKNOWN;
+#ifdef FFSH_GIT_SYSTEM_REGEX
+    bool known = false;
+    const locale_t locale = git_locale_(name, known);
+    if (locale == nullptr) {
+      return letters;
+    }
+    if (known) {
+      const std::string_view set = ::nl_langinfo_l(CODESET, locale);
+      if (set == "UTF-8") {
+        letters = GitLetters::UTF8;
+      } else if (set == "US-ASCII" || set == "ANSI_X3.4-1968") {  // C's, on macOS and in glibc
+        letters = GitLetters::ASCII;
+      }
+    }
+    ::freelocale(locale);
+#endif
+    return letters;
+  }
+
+  /** Whether `text`, UTF-8, holds past ASCII but signs and letters of Latin-1 whose two cases are a bit apart, 0x20 as
+   *  ASCII's: not `å`, `ß`, `ÿ` nor `µ`, which another block has a case of. */
+  inline bool git_is_latin_(std::string_view text) noexcept {
+    for (size_t i = 0; i < text.size(); ++i) {
+      const auto lead = static_cast<uint8_t>(text[i]);
+      if (lead < 0x80) {
+        continue;
+      }
+      if (++i == text.size()) {
+        return false;
+      }
+      const auto next = static_cast<uint8_t>(text[i]);
+      const uint8_t low = next | 0x20U;
+      if (!(lead == 0xC2 && next != 0xB5) && !(lead == 0xC3 && low != 0xA5 && low != 0xBF)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /** One text to look for in others. */
   class GitSearchText {
    public:
-    GitSearchText(std::string_view text, bool ignoreCase, bool words) :
+    /** `latin`: with `ignoreCase`, the case of Latin-1's letters does not count either, `text` being git_is_latin_. */
+    GitSearchText(std::string_view text, bool ignoreCase, bool latin, bool words) :
       text_(text), folds_(text.size(), 0), words_(words) {
       for (size_t i = 0; ignoreCase && i < this->text_.size(); ++i) {
         const auto low = static_cast<char>(this->text_[i] | 0x20);
-        if (low >= 'a' && low <= 'z') {
+        const bool letter = latin && i > 0 && this->text_[i - 1] == '\xC3' && low != '\xB7';  // `×` and `÷` are none
+        if ((low >= 'a' && low <= 'z') || letter) {
           this->text_[i] = low;
           this->folds_[i] = 0x20;
         }
@@ -270,11 +325,18 @@ namespace fast_fs_hash {
 
     /** The texts asked for; false for a case only git can fold, by its locale. */
     bool texts_() {
+      auto letters = GitLetters::UNKNOWN;
       for (const std::string & text : this->options_.texts) {
         if (this->options_.ignoreCase && !git_is_ascii_(text)) {
-          return false;
+          if (letters == GitLetters::UNKNOWN) {
+            letters = git_letters_(this->repository_.env.characters);
+          }
+          if (letters == GitLetters::UNKNOWN || (letters == GitLetters::UTF8 && !git_is_latin_(text))) {
+            return false;
+          }
         }
-        this->sought_.emplace_back(text, this->options_.ignoreCase, this->options_.words);
+        const bool latin = letters == GitLetters::UTF8;
+        this->sought_.emplace_back(text, this->options_.ignoreCase, latin, this->options_.words);
         this->longest_ = std::max(this->longest_, text.size());
       }
       return true;
@@ -288,12 +350,12 @@ namespace fast_fs_hash {
       }
       const std::shared_ptr<const GitSettings> settings =
         this->repository_.openTree(GitConfigFiles::ALL, GIT_DECIDES_FILES | GitDecides::LINES | GitDecides::STATS);
-      if (settings == nullptr || settings->top.empty() || !this->objects_.open(this->repository_, settings)) {
-        return false;  // no answer with no work tree
+      if (!this->objects_.open(this->repository_, settings)) {
+        return false;
       }
       if (!this->options_.revision) {  // git grep of a commit reads no index
         if (!this->objects_.readIndex(this->repository_, std::string())) {
-          return false;
+          return false;  // with no work tree too
         }
         GitIndexObjects objects(this->objects_);
         const auto every = [](std::string_view /*folder*/) {
@@ -358,9 +420,28 @@ namespace fast_fs_hash {
       const GitPathspecs * pathspecs = nullptr;
       if (
         !folders.read(this->options_.folders, settings.config.precomposeUnicode) ||
-        !git_pathspecs_(this->options_.pathspecs, settings, this->repository_.env.pathspecs, specs, pathspecs)
+        !git_pathspecs_(this->options_.pathspecs, settings, this->repository_.env.pathspecs, specs, pathspecs, true) ||
+        // With the untracked files git asks each folder's own attributes, a tracked one's too, and never the index's;
+        // for a commit it reads none of a work tree it is not started in
+        (!specs.attributes().empty() &&
+         (this->options_.untracked || (commit && !settings.top.empty() && settings.startedIn() != settings.top)))
       ) {
         return false;
+      }
+      std::optional<GitAttributeValues> values;  // of the disk, then the index but for a commit, as git grep reads them
+      if (!specs.attributes().empty()) {
+        const std::string top = settings.hasTree() ? settings.spelled : std::string();
+        values.emplace(
+          this->repository_,
+          settings,
+          top,
+          [&](const std::string & file, std::string & text) {
+            return this->copies_->copy(this->objects_.index.copyOf(file), file, text);  // none for a commit: no index
+          },
+          std::vector<std::string_view>(specs.attributes().begin(), specs.attributes().end()),
+          settings.hasTree()
+        );
+        specs.judge(*values, top);
       }
       std::optional<GitPathspecEntries> asked;
       if (pathspecs != nullptr) {
@@ -402,7 +483,7 @@ namespace fast_fs_hash {
           left.remove_prefix(name.size() + 1);
         }
       }
-      return true;
+      return specs.told();
     }
 
     /** Whether git searches the submodules too: submodule.recurse, by the last one set. */

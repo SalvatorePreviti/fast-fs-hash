@@ -109,9 +109,11 @@ export type {
   GitFileStatus,
   GitLineRange,
   GitLineSpan,
+  GitLogField,
   GitLogFile,
   GitLogOptions,
   GitLogRecord,
+  GitLogRecordOf,
   GitLogRecordsOptions,
   GitMergedTree,
   GitMergeTreeOptions,
@@ -125,6 +127,7 @@ export type {
   GitRepositoryOptions,
   GitShortIdOptions,
   GitStatusOptions,
+  GitSearchLine,
   GitSearchLinesOptions,
   GitSearchOptions,
   GitTrackedOptions,
@@ -165,8 +168,10 @@ export type {
   FileLockState,
   FileLockSyncOptions,
   FileLockWaitOptions,
+  LockFileOptions,
+  LockKey,
 } from "./lock/lock-file";
-export { LockFile } from "./lock/lock-file";
+export { FileLockError, LockFile } from "./lock/lock-file";
 export { clearLeases, withLease } from "./lease/lease";
 
 export { hashesToHexArray, hashToHex } from "./core/functions";
