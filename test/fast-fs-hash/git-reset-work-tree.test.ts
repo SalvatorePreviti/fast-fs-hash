@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   cpSync,
   existsSync,
@@ -20,7 +21,9 @@ import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { BOTH_FORMATS } from "./_git-cases";
+import { dataOf, imported } from "./_git-import";
 import { addIndexExtension } from "./_git-index";
+import { keeper, madeIn } from "./_kept";
 import { ordinaryConfig } from "./_ordinary-config";
 import { askGitSync, readGit, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
@@ -42,6 +45,9 @@ const env = {
 };
 const RESET = ["read-tree", "--reset", "-u", "--no-recurse-submodules", "--no-sparse-checkout"];
 
+const { shared, nextOf, copied } = keeper(import.meta.filename);
+
+mkdirSync(ROOT, { recursive: true });
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 
 /** A text; a program's, `run`; or a link's target, `link`. */
@@ -89,11 +95,46 @@ const onDisk = (root: string, below = ""): string[] =>
           : [`${path} ${(stat.mode & 0o7777).toString(8)} ${readFileSync(at, "latin1")}`];
     });
 
-/** The files, and what git says of them by the index: diff-files trusts the stats there, and refreshes none. */
+/** Each entry of the index of `root`, its mode, id, flags and name; and in `stale` each whose file git would read
+ *  again, by a stat that is not the one recorded. */
+function indexed(root: string): { entries: string[]; stale: string[] } {
+  const index = readFileSync(indexOf(root));
+  const oidBytes = /objectformat = sha256/i.test(readFileSync(join(root, ".git", "config"), "utf8")) ? 32 : 20;
+  const entries: string[] = [];
+  const stale: string[] = [];
+  expect(index.readUInt32BE(4)).toBe(2);
+  for (let at = 12; entries.length < index.readUInt32BE(8);) {
+    const flags = at + 40 + oidBytes;
+    const end = index.indexOf(0, flags + 2);
+    const name = index.toString("utf8", flags + 2, end);
+    const of = lstatSync(join(root, name), { bigint: true, throwIfNoEntry: false });
+    const second = 1_000_000_000n;
+    const own = of && [
+      of.ctimeNs / second,
+      of.ctimeNs % second,
+      of.mtimeNs / second,
+      of.mtimeNs % second,
+      of.dev,
+      of.ino,
+      of.uid,
+      of.gid,
+      of.size,
+    ];
+    const recorded = [0, 4, 8, 12, 16, 20, 28, 32, 36].map((field) => index.readUInt32BE(at + field));
+    if (!own?.every((value, i) => Number(BigInt.asUintN(32, value)) === recorded[i])) {
+      stale.push(name);
+    }
+    const mode = index.readUInt32BE(at + 24).toString(8);
+    entries.push([mode, index.toString("hex", at + 40, flags), index.readUInt16BE(flags) >> 12, name].join(" "));
+    at += (end - at + 8) & ~7;
+  }
+  return { entries, stale };
+}
+
+/** The files and the index, and what git says of the two. */
 const said = (root: string) => ({
   disk: onDisk(root),
-  entries: git(root, "ls-files", "-s", "-v"),
-  stale: git(root, "diff-files", "--raw"),
+  ...indexed(root),
   status: git(root, "status", "--porcelain", "--ignored", "-uall"),
   lock: existsSync(join(root, ".git", "index.lock")),
 });
@@ -118,35 +159,59 @@ interface Made {
   readonly outside: string;
   /** The tree wanted. */
   readonly tree: string;
+  /** The commit it is at. */
+  readonly commit: string;
 }
 
-let made = 0;
+const committed = (files: Files): (string | Buffer)[] => [
+  "reset refs/heads/main\n\ncommit refs/heads/main\nmark :1\ncommitter a <a@b.c> 1700000000 +0000\ndata 0\n",
+  ...Object.entries(files).flatMap(([path, file]) => {
+    const [mode, text] =
+      typeof file === "string" ? ["100644", file] : "run" in file ? ["100755", file.run] : ["120000", file.link];
+    return [`M ${mode} inline ${path}\n`, ...dataOf(text)];
+  }),
+  "\nget-mark :1\n",
+];
 
-/** A repository at a commit of `first` that holds the tree of `wanted` too, then changed by `change`. */
+/** A repository at a commit of `first` that holds the tree of `wanted` too, each object a file: made once for every
+ *  row of the two, which takes a copy. */
+const built = (init: readonly string[], first: Files, wanted: Files): Made =>
+  shared(JSON.stringify([init, first, wanted]), () => {
+    const folder = join(madeIn(ROOT), "made");
+    const root = join(folder, "tree");
+    const outside = join(folder, "outside");
+    mkdirSync(root, { recursive: true });
+    put(outside, { f: "outside" });
+    git(root, "init", "-q", "--template=", "-b", "main", ...init);
+    const [other, commit] = imported(root, [...committed(wanted), ...committed(first)], { env }, 1000);
+    git(root, "read-tree", "--reset", "-u", "HEAD");
+    return { root, outside, tree: git(root, "rev-parse", `${other}^{tree}`).trim(), commit: commit! };
+  });
+
+/** A copy of what {@link built} gives, then changed by `change`. */
 function make(
   init: readonly string[],
   first: Files,
   wanted: Files,
   change?: (root: string, outside: string) => void,
 ): Made {
-  const folder = join(ROOT, String(made++));
-  const root = join(folder, "tree");
-  const outside = join(folder, "outside");
-  mkdirSync(root, { recursive: true });
-  put(outside, { f: "outside" });
-  git(root, "init", "-q", ...init);
-  const staged = (files: Files): string => {
-    empty(root);
-    rmSync(join(root, ".git", "index"), { force: true });
-    put(root, files);
-    runGit(root, ["add", "-A", "-f"], { env, loose: true });
-    return git(root, "write-tree").trim();
-  };
-  const tree = staged(wanted);
-  git(root, "update-ref", "HEAD", git(root, "commit-tree", staged(first), "-m", "first").trim());
-  change?.(root, outside);
-  return { root, outside, tree };
+  const made = copied(built(init, first, wanted));
+  change?.(made.root, made.outside);
+  return made;
 }
+
+/** The id the index of `root` has for the file `path`. */
+const idIn = (root: string, path: string): string =>
+  indexed(root)
+    .entries.find((entry) => entry.endsWith(` ${path}`))!
+    .split(" ")[1]!;
+
+/** Adds a line to the repository's config, as git config does. */
+const configure = (root: string, key: string, value: string): void => {
+  const [, section, name, last] = /^([^.]+)\.(?:(.+)\.)?([^.]+)$/.exec(key)!;
+  const head = name === undefined ? section : `${section} "${name}"`;
+  appendFileSync(join(root, ".git", "config"), `[${head}]\n\t${last} = ${value}\n`);
+};
 
 const open = (root: string): GitRepository => new GitRepository({ root, env });
 
@@ -274,7 +339,7 @@ const AS_GIT: Case[] = [
         ["core.fsmonitor", "false"],
         ["core.ignoreStat", "false"],
       ] as const) {
-        git(root, "config", "--add", key, value);
+        configure(root, key, value);
       }
     },
   ],
@@ -300,18 +365,18 @@ const AS_GIT: Case[] = [
     { a: "a\r\nb\n", c: "c\r\n" },
     { a: "a\nb\r\n", c: "c\r\n", n: "n\r\n" },
     (root) => {
-      git(root, "config", "core.autocrlf", "true");
-      git(root, "config", "--add", "core.autocrlf", "input");
+      configure(root, "core.autocrlf", "true");
+      configure(root, "core.autocrlf", "input");
     },
   ],
-  ["core.splitIndex", ALL, { a: "b\n" }, (root) => git(root, "config", "core.splitIndex", "true")],
+  ["core.splitIndex", ALL, { a: "b\n" }, (root) => configure(root, "core.splitIndex", "true")],
   [
     "core.fsmonitor, a program that names no file changed",
     ALL,
     { ...ALL, a: "b\n" },
     (root) => {
       put(root, { ".git/monitor": { run: "#!/bin/sh\nprintf 'now\\0'\n" } });
-      git(root, "config", "core.fsmonitor", ".git/monitor");
+      configure(root, "core.fsmonitor", ".git/monitor");
       git(root, "update-index", "--fsmonitor");
       put(root, { a: "changed\n" });
     },
@@ -330,9 +395,9 @@ const AS_GIT: Case[] = [
     { ...ALL, c: "c" },
     { ...ALL, a: "b\n" },
     (root) => {
-      const id = git(root, "rev-parse", "HEAD:c").trim();
+      const id = idIn(root, "c");
       const input = `0 ${"0".repeat(id.length)}\tc\n100644 ${id} 1\tc\n100644 ${id} 2\tc\n`;
-      git(root, "config", "index.threads", "2");
+      configure(root, "index.threads", "2");
       runGit(root, ["update-index", "--index-info"], { env, input });
       git(root, "add", "c");
     },
@@ -342,14 +407,20 @@ const AS_GIT: Case[] = [
 describe.skipIf(isWindows).each(BOTH_FORMATS)("GitRepository.resetWorkTree in %s", (_, init) => {
   it.each(AS_GIT)("leaves what git does: %s", async (_name, first, wanted, change) => {
     const ours = make(init, first, wanted, change);
-    const gits = make(init, first, wanted, change);
+    const gits = nextOf(built(init, first, wanted), ({ root, outside, tree }) => {
+      change?.(root, outside);
+      git(root, ...RESET, tree);
+      if (readFileSync(indexOf(root)).includes("link")) {
+        git(root, "-c", "core.splitIndex=false", "update-index", "--force-write-index"); // whole, as indexed() reads one
+      }
+      return { left: said(root), outside: onDisk(outside) };
+    });
     const repository = open(ours.root);
     expect(await repository.resetWorkTree(ours.tree)).toBe(true);
-    git(gits.root, ...RESET, gits.tree);
     const left = said(ours.root);
-    expect(left).toEqual(said(gits.root));
-    expect(left).toMatchObject({ stale: "", lock: false });
-    expect(onDisk(ours.outside)).toEqual(onDisk(gits.outside));
+    expect(left).toEqual(gits.left);
+    expect(left).toMatchObject({ stale: [], lock: false });
+    expect(onDisk(ours.outside)).toEqual(gits.outside);
     // Again, by the index it wrote: nothing is left to do
     const before = untouched(ours.root);
     expect(repository.resetWorkTreeSync(ours.tree)).toBe(true);
@@ -361,14 +432,14 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   const [, init] = BOTH_FORMATS[0]!;
 
   it("keeps a file that is as the index has it, and takes a commit's id", () => {
-    const root = make(init, ALL, ALL).root;
+    const { root, commit } = make(init, ALL, ALL);
     const others = Object.keys(ALL).filter((path) => path !== "a");
     const inodes = () => others.map((path) => lstatSync(join(root, path)).ino);
     const before = inodes();
     writeFileSync(join(root, "a"), "changed");
-    expect(open(root).resetWorkTreeSync(git(root, "rev-parse", "HEAD").trim())).toBe(true);
+    expect(open(root).resetWorkTreeSync(commit)).toBe(true);
     expect(inodes()).toEqual(before);
-    expect(said(root)).toMatchObject({ status: "", stale: "" });
+    expect(said(root)).toMatchObject({ status: "", stale: [] });
   });
 
   it.each([
@@ -380,7 +451,7 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     addIndexExtension(indexOf(root), "UNTR", data);
     expect(open(root).resetWorkTreeSync(tree)).toBe(true);
     expect(readFileSync(indexOf(root)).includes("UNTR")).toBe(false);
-    expect(said(root)).toMatchObject({ disk: ["a 644 b\n"], stale: "" });
+    expect(said(root)).toMatchObject({ disk: ["a 644 b\n"], stale: [] });
   });
 
   // git status writes its untracked cache into the index, where a repository or the user asks for one
@@ -390,35 +461,40 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   ])("leaves what git does, reset again after each git status: %s", (name, ask) => {
     const files = { ...ALL, ".gitignore": "*.log\n", "d/.gitignore": "x.*\n" };
     const next = { ...ALL, ".gitignore": "*.tmp\n", "e/f": "f" };
-    const own = {
-      ...env,
-      GIT_OPTIONAL_LOCKS: "1",
-      ...(name.startsWith("an ordinary") ? { GIT_CONFIG_GLOBAL: ordinaryConfig(join(ROOT, "ordinary")) } : {}),
+    /** What is left of each round, `reset` doing it. */
+    const rounds = ({ root, tree, commit }: Made, reset: (id: string, own: NodeJS.ProcessEnv) => void) => {
+      const own = {
+        ...env,
+        GIT_OPTIONAL_LOCKS: "1",
+        ...(name.startsWith("an ordinary") && { GIT_CONFIG_GLOBAL: ordinaryConfig(join(dirname(root), "ordinary")) }),
+      };
+      const status = () => runGit(root, ["status", "--porcelain"], { env: own }).toString();
+      const cached = () => readFileSync(indexOf(root)).includes("UNTR");
+      ask(root);
+      status();
+      const left = [tree, commit, tree].map((id, round) => {
+        expect(cached()).toBe(true);
+        put(root, { a: `changed ${round}`, [`d/u${round}`]: "u", "d/x.y": "y", "m.log": "l", "m.tmp": "t" });
+        reset(id, own);
+        expect(cached()).toBe(true);
+        return { disk: onDisk(root), ...indexed(root), status: status() };
+      });
+      runGit(root, ["update-index", "--refresh"], { env: own });
+      runGit(root, ["fsck", "--strict"], { env: own });
+      return left;
     };
     const ours = make(init, files, next);
-    const gits = make(init, files, next);
-    const roots = [ours.root, gits.root];
-    const repository = new GitRepository({ root: ours.root, env: own });
-    const status = (root: string) => runGit(root, ["status", "--porcelain", "-uall"], { env: own }).toString();
-    roots.forEach(ask);
-    for (const [round, tree] of [ours.tree, "HEAD", ours.tree].entries()) {
-      for (const root of roots) {
-        put(root, { a: `changed ${round}`, [`d/u${round}`]: "u", "d/x.y": "y", "m.log": "l", "m.tmp": "t" });
-        status(root);
-        expect(readFileSync(indexOf(root)).includes("UNTR")).toBe(true);
-      }
-      const id = git(ours.root, "rev-parse", tree).trim();
+    let repository: GitRepository | undefined;
+    const left = rounds(ours, (id, own) => {
+      repository ??= new GitRepository({ root: ours.root, env: own });
       expect(repository.resetWorkTreeSync(id)).toBe(true);
-      runGit(gits.root, [...RESET, id], { env: own });
-      expect(readFileSync(indexOf(ours.root)).includes("UNTR")).toBe(true);
-      expect(said(ours.root)).toEqual(said(gits.root));
-      for (const root of roots) {
-        runGit(root, ["update-index", "--refresh"], { env: own });
-        runGit(root, ["fsck", "--strict"], { env: own });
-      }
-      expect(status(ours.root)).toBe(status(gits.root));
-      expect(status(ours.root)).toContain(`?? d/u${round}`);
-    }
+    });
+    expect(left).toEqual(
+      nextOf(built(init, files, next), (gits) =>
+        rounds(gits, (id, own) => runGit(gits.root, [...RESET, id], { env: own })),
+      ),
+    );
+    left.forEach((each, round) => expect(each.status).toContain(`?? d/u${round}`));
   });
 
   it("fills a linked work tree just added, and a folder named by GIT_WORK_TREE with its own index", () => {
@@ -443,13 +519,17 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expect(onDisk(root)).toEqual(["a 644 a"]);
   });
 
+  /** A copy of what `change` makes of the repository of the two trees, and what it gives: git runs in it once. */
+  const staged = <T>(first: Files, wanted: Files, change: (made: Made) => T): Made & { readonly given: T } =>
+    copied(nextOf(built(init, first, wanted), (made) => ({ ...made, given: change(made) })));
+
   const A: Files = { a: "a" };
   const AN: Files = { a: "b", n: "new" };
   const ANF: Files = { a: "b", "n/f": "new" };
   const config =
     (key: string, value: string) =>
     (root: string): void => {
-      git(root, "config", key, value);
+      configure(root, key, value);
     };
   /** The index with each `from` in it now `to`, of the same length. */
   const renamed = (root: string, from: string, to: string): void => {
@@ -522,8 +602,8 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       A,
       AN,
       (root) => {
-        git(root, "config", "core.autocrlf", "input");
-        git(root, "config", "--add", "core.autocrlf", "true");
+        configure(root, "core.autocrlf", "input");
+        configure(root, "core.autocrlf", "true");
       },
     ],
     ["core.eol", A, AN, config("core.eol", "crlf")],
@@ -554,49 +634,7 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       { ...AN, "h/post-index-change": { run: "#!/bin/sh\n" } },
       config("core.hooksPath", "h"),
     ],
-    ["a split index", A, AN, (root) => git(root, "update-index", "--split-index")],
-    ["an index of version 4", A, AN, (root) => git(root, "update-index", "--index-version", "4")],
     ["an index with an extension not known", A, AN, (root) => addIndexExtension(join(root, ".git", "index"), "XYZW")],
-    ["a file marked assume-unchanged", A, AN, (root) => git(root, "update-index", "--assume-unchanged", "a")],
-    ["a file marked skip-worktree", A, AN, (root) => git(root, "update-index", "--skip-worktree", "a")],
-    [
-      "a file intended to be added",
-      A,
-      { a: "b" },
-      (root) => {
-        put(root, { n: "mine" });
-        git(root, "add", "-N", "n");
-      },
-    ],
-    [
-      "a conflict",
-      { ...A, c: "c" },
-      AN,
-      (root) => {
-        const id = git(root, "rev-parse", "HEAD:c").trim();
-        runGit(root, ["update-index", "--force-remove", "c"], { env });
-        runGit(root, ["update-index", "--index-info"], {
-          env,
-          input: `100644 ${id} 1\tc\n100644 ${id} 2\tc\n`,
-        });
-      },
-    ],
-    [
-      "a submodule not wanted",
-      A,
-      AN,
-      (root) =>
-        git(root, "update-index", "--add", "--cacheinfo", `160000,${git(root, "rev-parse", "HEAD").trim()},sub`),
-    ],
-    [
-      "a replaced object",
-      A,
-      AN,
-      (root) => {
-        const other = runGit(root, ["hash-object", "-w", "--stdin"], { env, input: "other" }).toString().trim();
-        git(root, "replace", git(root, "rev-parse", "HEAD:a").trim(), other);
-      },
-    ],
     [
       "an index naming a path out of the tree",
       { "zz/outside/f": "f" },
@@ -617,6 +655,56 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       { ...AN, attributes: "n eol=crlf", ".gitattributes": { link: "attributes" } },
     ],
   ];
+  const refusedOfGit: Case[] = [
+    ["a split index", A, AN, (root) => git(root, "update-index", "--split-index")],
+    ["an index of version 4", A, AN, (root) => git(root, "update-index", "--index-version", "4")],
+    ["a file marked assume-unchanged", A, AN, (root) => git(root, "update-index", "--assume-unchanged", "a")],
+    ["a file marked skip-worktree", A, AN, (root) => git(root, "update-index", "--skip-worktree", "a")],
+    [
+      "a file intended to be added",
+      A,
+      { a: "b" },
+      (root) => {
+        put(root, { n: "mine" });
+        git(root, "add", "-N", "n");
+      },
+    ],
+    [
+      "a conflict",
+      { ...A, c: "c" },
+      AN,
+      (root) => {
+        const id = idIn(root, "c");
+        runGit(root, ["update-index", "--force-remove", "c"], { env });
+        runGit(root, ["update-index", "--index-info"], {
+          env,
+          input: `100644 ${id} 1\tc\n100644 ${id} 2\tc\n`,
+        });
+      },
+    ],
+    [
+      "a submodule not wanted",
+      A,
+      AN,
+      (root) =>
+        git(
+          root,
+          "update-index",
+          "--add",
+          "--cacheinfo",
+          `160000,${readFileSync(join(root, ".git/refs/heads/main"), "utf8").trim()},sub`,
+        ),
+    ],
+    [
+      "a replaced object",
+      A,
+      AN,
+      (root) => {
+        const other = runGit(root, ["hash-object", "-w", "--stdin"], { env, input: "other" }).toString().trim();
+        git(root, "replace", idIn(root, "a"), other);
+      },
+    ],
+  ];
 
   /** Expects the call to answer null and change nothing. */
   const expectRefused = ({ root, outside }: Made, tree: string, own: NodeJS.ProcessEnv = env): void => {
@@ -629,6 +717,11 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
 
   it.each(refused)("answers null, nothing changed: %s", (_name, first, wanted, change) => {
     const repository = make(init, first, wanted, change);
+    expectRefused(repository, repository.tree);
+  });
+
+  it.each(refusedOfGit)("answers null, nothing changed: %s", (_name, first, wanted, change) => {
+    const repository = staged(first, wanted, ({ root, outside }) => change?.(root, outside));
     expectRefused(repository, repository.tree);
   });
 
@@ -659,36 +752,35 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expect(onDisk(outside)).toEqual(["f 644 outside"]);
   });
 
+  const mktree = (root: string, input: string): string =>
+    runGit(root, ["mktree", "-z", "--missing"], { env, input }).toString().trim();
   /** A tree of the names, each one's file `a`'s, as no git command would add them. */
-  const treeOf = (root: string, ...names: string[]): string => {
-    const id = git(root, "rev-parse", "HEAD:a").trim();
-    const listed = names.map((name) => `100644 blob ${id}\t${name}\0`).join("");
-    return runGit(root, ["mktree", "-z"], { env, input: listed }).toString().trim();
-  };
+  const treeOf = (root: string, ...names: string[]): string =>
+    mktree(root, names.map((name) => `100644 blob ${idIn(root, "a")}\t${name}\0`).join(""));
 
   it("answers null, nothing changed: names git refuses or no folder holds", () => {
-    const repository = make(init, A, A);
-    const root = repository.root;
-    for (const name of [".git", ".GIT", "..", "n".repeat(256)]) {
-      const tree = treeOf(root, "b", name);
-      expectRefused(repository, tree);
-      const above = runGit(root, ["mktree", "-z"], { env, input: `040000 tree ${tree}\tn\0` });
-      expectRefused(repository, above.toString().trim());
-    }
+    const repository = staged(A, A, ({ root }) =>
+      [".git", ".GIT", "..", "n".repeat(256)].flatMap((name) => {
+        const tree = treeOf(root, "b", name);
+        return [tree, mktree(root, `040000 tree ${tree}\tn\0`)];
+      }),
+    );
+    repository.given.forEach((tree) => expectRefused(repository, tree));
   });
 
   it("answers null, nothing changed: a path of too many folders, or too long", () => {
-    const repository = make(init, A, A);
-    const root = repository.root;
-    const id = git(root, "rev-parse", "HEAD:a").trim();
-    const other = join(root, ".git", "other");
-    for (const path of [`${"d/".repeat(101)}f`, `${`${"p".repeat(200)}/`.repeat(25)}f`]) {
-      const own = { ...env, GIT_INDEX_FILE: other };
-      runGit(root, ["update-index", "--add", "--index-info"], { env: own, input: `100644 ${id}\t${path}\n` });
-      const tree = readGit(root, ["write-tree"], { env: own }).toString().trim();
-      rmSync(other);
-      expectRefused(repository, tree);
-    }
+    const repository = staged(A, A, ({ root }) =>
+      [`${"d/".repeat(101)}f`, `${`${"p".repeat(200)}/`.repeat(25)}f`].map((path) => {
+        const other = join(root, ".git", "other");
+        const own = { ...env, GIT_INDEX_FILE: other };
+        const input = `100644 ${idIn(root, "a")}\t${path}\n`;
+        runGit(root, ["update-index", "--add", "--index-info"], { env: own, input });
+        const tree = readGit(root, ["write-tree"], { env: own }).toString().trim();
+        rmSync(other);
+        return tree;
+      }),
+    );
+    repository.given.forEach((tree) => expectRefused(repository, tree));
   });
 
   it("never deletes a file by the name another entry has in other letters", () => {
@@ -702,26 +794,26 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   });
 
   it("takes names that differ by case or are not ASCII only where each is a file of its own", () => {
-    const repository = make(init, A, A);
-    const root = repository.root;
-    for (const names of [
+    const all = [
       ["A", "a"],
       ["a", "é"],
-    ]) {
-      const tree = treeOf(root, ...names);
+    ];
+    const repository = staged(A, A, ({ root }) => all.map((names) => treeOf(root, ...names)));
+    const root = repository.root;
+    for (const [i, names] of all.entries()) {
+      const tree = repository.given[i]!;
       if (process.platform === "darwin") {
         expectRefused(repository, tree);
       } else {
         expect(open(root).resetWorkTreeSync(tree)).toBe(true);
-        expect(said(root)).toMatchObject({ disk: names.map((name) => `${name} 644 a`), stale: "" });
+        expect(said(root)).toMatchObject({ disk: names.map((name) => `${name} 644 a`), stale: [] });
       }
     }
   });
 
   it("answers null, nothing changed: a submodule wanted", () => {
-    const repository = make(init, A, A);
-    const input = `160000 commit ${git(repository.root, "rev-parse", "HEAD").trim()}\tsub\0`;
-    expectRefused(repository, runGit(repository.root, ["mktree", "-z"], { env, input }).toString().trim());
+    const repository = staged(A, A, ({ root, commit }) => mktree(root, `160000 commit ${commit}\tsub\0`));
+    expectRefused(repository, repository.given);
   });
 
   it.each([
@@ -732,25 +824,25 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   ])(
     "throws where %s is gone, and answers null where another repository may have it, nothing changed",
     (_name, kind, path) => {
-      const repository = make(init, A, A);
-      const root = repository.root;
-      const input = `${kind} ${"1".repeat(repository.tree.length)}\t${path}\0`;
-      const tree = runGit(root, ["mktree", "-z", "--missing"], { env, input }).toString().trim();
+      const repository = staged(A, A, ({ root, tree }) =>
+        mktree(root, `${kind} ${"1".repeat(tree.length)}\t${path}\0`),
+      );
+      const { root, given: tree } = repository;
       const before = untouched(root);
       expect(() => open(root).resetWorkTreeSync(tree)).toThrow(GitRepositoryDamagedError);
       expect(untouched(root)).toEqual(before);
-      git(root, "config", "remote.origin.promisor", "true");
+      configure(root, "remote.origin.promisor", "true");
       expectRefused(repository, tree);
     },
   );
 
   it("answers null, nothing changed, for a commit whose tree a partial clone may fetch, and for that tree", () => {
-    const { root: from, outside, tree } = make(init, ALL, ALL);
-    git(from, "config", "uploadpack.allowFilter", "true");
+    const { root: from, outside, tree, commit } = make(init, ALL, ALL);
+    configure(from, "uploadpack.allowFilter", "true");
     const root = join(dirname(from), "partial");
     git(from, "clone", "-q", "--no-checkout", "--filter=tree:0", `file://${from}`, root);
-    const partial = { root, outside, tree };
-    expectRefused(partial, git(from, "rev-parse", "HEAD").trim());
+    const partial = { root, outside, tree, commit };
+    expectRefused(partial, commit);
     expectRefused(partial, tree);
     const blob = runGit(root, ["hash-object", "-w", "--stdin"], { env, input: "here\n" }).toString().trim();
     for (const id of ["HEAD", blob]) {
@@ -759,23 +851,24 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   });
 
   it("throws, nothing changed, where the tree's file is a commit", () => {
-    const root = make(init, A, A).root;
-    const commit = Buffer.from(git(root, "rev-parse", "HEAD").trim(), "hex");
-    const input = Buffer.concat([Buffer.from("100644 n\0"), commit]);
-    const write = ["hash-object", "-t", "tree", "-w", "--literally", "--stdin"];
-    const tree = runGit(root, write, { env, input }).toString().trim();
+    const { root, given: tree } = staged(A, A, (made) => {
+      const input = Buffer.concat([Buffer.from("100644 n\0"), Buffer.from(made.commit, "hex")]);
+      const write = ["hash-object", "-t", "tree", "-w", "--literally", "--stdin"];
+      return runGit(made.root, write, { env, input }).toString().trim();
+    });
     const before = untouched(root);
     expect(() => open(root).resetWorkTreeSync(tree)).toThrow(GitRepositoryDamagedError);
     expect(untouched(root)).toEqual(before);
   });
 
   it("answers null from a folder below the top, named or not, in a bare repository and where there is none", () => {
-    const { root, outside, tree } = make(init, { "d/f": "f" }, ANF);
+    const { root, outside, tree, commit } = staged({ "d/f": "f" }, ANF, (made) =>
+      git(made.outside, "clone", "-q", "--bare", made.root, "bare"),
+    );
     expect(open(join(root, "d")).resetWorkTreeSync(tree)).toBeNull();
     const named = { ...env, GIT_DIR: join(root, ".git"), GIT_WORK_TREE: root };
     expect(new GitRepository({ root: join(root, "d"), env: named }).resetWorkTreeSync(tree)).toBeNull();
-    git(outside, "clone", "-q", "--bare", root, "bare");
-    expect(open(join(outside, "bare")).resetWorkTreeSync(git(root, "rev-parse", "HEAD").trim())).toBeNull();
+    expect(open(join(outside, "bare")).resetWorkTreeSync(commit)).toBeNull();
     expect(open(outside).resetWorkTreeSync(tree)).toBeNull();
     expect(onDisk(root)).toEqual(["d/", "d/f 644 f"]);
     expect(new GitRepository({ root, env: named }).resetWorkTreeSync(tree)).toBe(true);
@@ -834,7 +927,7 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     const { root, tree } = make(init, A, AN);
     const repository = open(root);
     const before = untouched(root);
-    for (const id of ["", "HEAD", "1".repeat(tree.length), git(root, "rev-parse", "HEAD:a").trim()]) {
+    for (const id of ["", "HEAD", "1".repeat(tree.length), idIn(root, "a")]) {
       await expect(repository.resetWorkTree(id), id).rejects.toThrow(TypeError);
       expect(() => repository.resetWorkTreeSync(id), id).toThrow(/^resetWorkTree: /);
     }
@@ -848,12 +941,9 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   });
 
   /** A repository whose blob of `m` wanted is damaged past its head. */
-  const damaged = (packed: boolean): Made => {
-    const bytes = Array.from({ length: 400 }, (_, i) => Math.sin(i)).join();
-    const repository = make(init, { a: "a", gone: "gone", m: "m", z: "z" }, { a: "b", m: bytes, z: "y" });
-    const root = repository.root;
+  const damage = ({ root, tree }: Made, packed: boolean): void => {
     const objects = join(root, ".git", "objects");
-    const id = git(root, "rev-parse", `${repository.tree}:m`).trim();
+    const id = git(root, "rev-parse", `${tree}:m`).trim();
     let path = join(objects, id.slice(0, 2), id.slice(2));
     if (packed) {
       const prefix = join(objects, "pack", "pack");
@@ -867,25 +957,33 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     held.fill(0xff, held.length - 128, held.length - 64);
     chmodSync(path, 0o644);
     writeFileSync(path, held);
-    return repository;
   };
+  const LONG = Array.from({ length: 400 }, (_, i) => Math.sin(i)).join();
+  const TO_DAMAGE = [
+    { a: "a", gone: "gone", m: "m", z: "z" },
+    { a: "b", m: LONG, z: "y" },
+  ] as const;
 
   it("throws before anything is changed where a blob's own file is damaged", () => {
-    const { root, tree } = damaged(false);
+    const { root, tree } = staged(...TO_DAMAGE, (made) => damage(made, false));
     const before = untouched(root);
     expect(() => open(root).resetWorkTreeSync(tree)).toThrow(GitRepositoryDamagedError);
     expect(untouched(root)).toEqual(before);
   });
 
   it("leaves what git does where a packed blob is damaged: the files before it, and the old index", () => {
-    const [ours, gits] = [damaged(true), damaged(true)];
+    const ours = staged(...TO_DAMAGE, (made) => damage(made, true));
+    const gits = nextOf(built(init, ...TO_DAMAGE), (made) => {
+      damage(made, true);
+      return { code: askGitSync(made.root, [...RESET, made.tree], { env }).code, disk: onDisk(made.root) };
+    });
     const index = readFileSync(join(ours.root, ".git", "index"));
     expect(() => open(ours.root).resetWorkTreeSync(ours.tree)).toThrow(GitRepositoryDamagedError);
     expect(readFileSync(join(ours.root, ".git", "index")).equals(index)).toBe(true);
     expect(existsSync(join(ours.root, ".git", "index.lock"))).toBe(false);
-    expect(askGitSync(gits.root, [...RESET, gits.tree], { env }).code).toBe(128);
+    expect(gits.code).toBe(128);
     expect(onDisk(ours.root)).toEqual(["a 644 b", "m 644 m", "z 644 z"]);
-    expect(onDisk(gits.root)).toEqual(["a 644 b", "m 644 ", "z 644 z"]); // it opens the new file first
+    expect(gits.disk).toEqual(["a 644 b", "m 644 ", "z 644 z"]); // it opens the new file first
   });
 
   // A root writes in any folder
@@ -914,20 +1012,24 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   it.skipIf(process.getuid?.() === 0)(
     "goes on past a file it may not delete, as git: it stays, untracked, and so do its folders",
     () => {
-      const left = ["ours", "gits"].map((name) => {
-        const { root, tree } = make(init, { a: "a", "d/e/f": "f", "g/h": "h" }, { a: "b", n: "n" });
+      const trees = [
+        { a: "a", "d/e/f": "f", "g/h": "h" },
+        { a: "b", n: "n" },
+      ] as const;
+      const leftBy = ({ root }: Made, reset: () => void) => {
         chmodSync(join(root, "d/e"), 0o555);
         try {
-          if (name === "ours") {
-            expect(open(root).resetWorkTreeSync(tree)).toBe(true);
-          } else {
-            git(root, ...RESET, tree);
-          }
+          reset();
           return said(root);
         } finally {
           chmodSync(join(root, "d/e"), 0o755);
         }
-      });
+      };
+      const ours = make(init, ...trees);
+      const left = [
+        leftBy(ours, () => expect(open(ours.root).resetWorkTreeSync(ours.tree)).toBe(true)),
+        nextOf(built(init, ...trees), (made) => leftBy(made, () => git(made.root, ...RESET, made.tree))),
+      ];
       expect(left[0]).toEqual(left[1]);
       expect(left[0]).toMatchObject({
         disk: ["a 644 b", "d/", "d/e/", "d/e/f 644 f", "n 644 n"],
