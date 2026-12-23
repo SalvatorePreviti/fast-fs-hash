@@ -1,4 +1,4 @@
-/** napi bindings: cloneTree{,Sync}(from, to, excludeGlobs[], copyOnWrite), both paths absolute. */
+/** napi bindings: cloneTree{,Sync}(from, to, excludeGlobs[], copyOnWrite, live), both paths absolute. */
 
 #ifndef _FAST_FS_HASH_CLONE_TREE_BINDING_H
 #define _FAST_FS_HASH_CLONE_TREE_BINDING_H
@@ -21,6 +21,10 @@ namespace fast_fs_hash {
       napi_throw_type_error(env, nullptr, "cloneTree: copyOnWrite must be a boolean");
       return false;
     }
+    if (!info[4].IsUndefined() && !info[4].IsBoolean()) {
+      napi_throw_type_error(env, nullptr, "cloneTree: live must be a boolean");
+      return false;
+    }
     options.from = info[0].As<Napi::String>().Utf8Value();
     options.to = info[1].As<Napi::String>().Utf8Value();
     if (options.from.find('\0') != std::string::npos || options.to.find('\0') != std::string::npos) [[unlikely]] {
@@ -31,10 +35,11 @@ namespace fast_fs_hash {
     options.sharing = info[3].IsUndefined() ? CloneSharing::WHERE_POSSIBLE
       : arg_true_(info[3])                  ? CloneSharing::REQUIRED
                                             : CloneSharing::NEVER;
+    options.live = arg_true_(info[4]);
     return !env.IsExceptionPending();  // a getter of exclude threw
   }
 
-  /** cloneTreeSync(from, to, excludeGlobs[], copyOnWrite) → { skipped } */
+  /** cloneTreeSync(from, to, excludeGlobs[], copyOnWrite, live) → { skipped } */
   static Napi::Value bindCloneTreeSync(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     CloneTreeOptions options;
@@ -50,7 +55,7 @@ namespace fast_fs_hash {
     return clone_tree_result_object(env, result);
   }
 
-  /** cloneTree(from, to, excludeGlobs[], copyOnWrite) → Promise of cloneTreeSync's object */
+  /** cloneTree(from, to, excludeGlobs[], copyOnWrite, live) → Promise of cloneTreeSync's object */
   static Napi::Value bindCloneTree(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     CloneTreeOptions options;

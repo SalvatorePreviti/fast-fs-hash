@@ -15,8 +15,8 @@
 namespace fast_fs_hash {
 
   /** Build the `{ scanned, deleted, deletedBytes, errors, kept }` result object (deletedBytes is a BigInt), with
-   *  `deletedPaths` when `listDeleted`. */
-  inline Napi::Object prune_result_object(Napi::Env env, const PruneResult & result, bool listDeleted) {
+   *  `deletedPaths` and `failures` when `options` ask for them. */
+  inline Napi::Object prune_result_object(Napi::Env env, const PruneResult & result, const PruneOptions & options) {
     Napi::Object obj = Napi::Object::New(env);
     obj.Set("scanned", Napi::Number::New(env, static_cast<double>(result.scanned)));
     obj.Set("deleted", Napi::Number::New(env, static_cast<double>(result.deleted)));
@@ -26,13 +26,24 @@ namespace fast_fs_hash {
     if (result.skipped) {
       obj.Set("skipped", Napi::Boolean::New(env, true));
     }
-    if (listDeleted) [[unlikely]] {
+    if (options.listDeleted) [[unlikely]] {
       const size_t n = result.deletedPaths.size();
       const Napi::Array paths = Napi::Array::New(env, n);
       for (size_t i = 0; i < n; ++i) {
         paths.Set(static_cast<uint32_t>(i), Napi::String::New(env, result.deletedPaths[i]));
       }
       obj.Set("deletedPaths", paths);
+    }
+    if (options.listFailures) [[unlikely]] {
+      const size_t n = result.failures.size();
+      const Napi::Array failures = Napi::Array::New(env, n);
+      for (size_t i = 0; i < n; ++i) {
+        Napi::Object failure = Napi::Object::New(env);
+        failure.Set("path", Napi::String::New(env, result.failures[i].path));
+        failure.Set("code", Napi::String::New(env, uv_err_name(result.failures[i].code)));
+        failures.Set(static_cast<uint32_t>(i), failure);
+      }
+      obj.Set("failures", failures);
     }
     return obj;
   }
@@ -55,7 +66,7 @@ namespace fast_fs_hash {
     }
 
     void OnOK() override {
-      this->deferred.Resolve(prune_result_object(Napi::Env(this->env), this->result_, this->options_.listDeleted));
+      this->deferred.Resolve(prune_result_object(Napi::Env(this->env), this->result_, this->options_));
     }
 
    private:

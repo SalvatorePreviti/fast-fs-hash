@@ -29,7 +29,8 @@ const { cloneTree: nativeCloneTree, cloneTreeSync: nativeCloneTreeSync } = bindi
  * On any failure the promise rejects with an error as node's `fs` gives them (`code`, `path` what failed, `dest`),
  * and nothing is left at `to`: `EEXIST` when `to` exists, a dangling link included, which is left as it is; `EINVAL`
  * when `to` is inside `from`, or `from` is a socket, pipe or device; `EBUSY` when a file or folder of `from` was
- * changed during its copy, though not for a file rewritten in place while one call clones its folder (below); `EACCES`
+ * changed during its copy, though not for a file rewritten in place while one call clones its folder (below), nor with
+ * `live`; `EACCES`
  * on anything in `from` that cannot be read, or a folder of `to` that cannot be written. A path with a NUL, or an empty
  * one, throws a TypeError.
  *
@@ -46,18 +47,30 @@ const { cloneTree: nativeCloneTree, cloneTreeSync: nativeCloneTreeSync } = bindi
  *
  * @param from What to copy. Resolved to an absolute path.
  * @param to The copy's path. Resolved to an absolute path.
- * @param options Names left out, and whether the copy may share disk blocks with the source.
+ * @param options Names left out, whether the copy may share disk blocks, and whether the source may change meanwhile.
  */
 export function cloneTree(from: string, to: string, options?: CloneTreeOptions): Promise<CloneTreeResult> {
-  return nativeCloneTree(pruneDirs(from), pruneDirs(to), countGlobs(options?.exclude), options?.copyOnWrite);
+  return nativeCloneTree(
+    pruneDirs(from),
+    pruneDirs(to),
+    countGlobs(options?.exclude),
+    options?.copyOnWrite,
+    options?.live,
+  );
 }
 
 /**
  * Synchronous variant of {@link cloneTree}: blocks the JS thread until the copy is done, and throws its errors.
  * @param from What to copy. Resolved to an absolute path.
  * @param to The copy's path. Resolved to an absolute path.
- * @param options Names left out, and whether the copy may share disk blocks with the source.
+ * @param options Names left out, whether the copy may share disk blocks, and whether the source may change meanwhile.
  */
 export function cloneTreeSync(from: string, to: string, options?: CloneTreeOptions): CloneTreeResult {
-  return nativeCloneTreeSync(pruneDirs(from), pruneDirs(to), countGlobs(options?.exclude), options?.copyOnWrite);
+  return nativeCloneTreeSync(
+    pruneDirs(from),
+    pruneDirs(to),
+    countGlobs(options?.exclude),
+    options?.copyOnWrite,
+    options?.live,
+  );
 }

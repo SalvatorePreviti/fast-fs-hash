@@ -21,6 +21,7 @@ import {
   digestString,
   digestStringTo,
   filesEqual,
+  filesEqualSync,
   lz4CompressBlock,
   lz4CompressBlockTo,
   lz4DecompressAndWrite,
@@ -128,6 +129,10 @@ describe("native argument validation", () => {
         expect(() => digestFile(v as unknown as string)).toThrow(TypeError);
         expect(() => digestFileTo(v as unknown as string, out())).toThrow(TypeError);
         expect(() => filesEqual(v as unknown as string, "b")).toThrow(TypeError);
+        expect(() => filesEqualSync(v as unknown as string, "b")).toThrow(TypeError);
+        expect(() => filesEqualSync("a", v as unknown as string)).toThrow(
+          new TypeError("filesEqual: pathB must be a string"),
+        );
         expect(() => lz4ReadAndCompress(v as unknown as string)).toThrow(TypeError);
       }
       expect(() => lz4DecompressAndWrite(123 as unknown as Uint8Array, 1, "p")).toThrow(TypeError);
