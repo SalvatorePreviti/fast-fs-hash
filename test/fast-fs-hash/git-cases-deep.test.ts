@@ -1,8 +1,8 @@
 // Inputs of more levels than a pool thread's stack has room for: a call a level ends node, so our calls on them are
 // made in a child process, where an end is a failed row.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
@@ -143,7 +143,7 @@ it.skipIf(isWindows)(
       cases.trees(dir, [{ [name]: "" }]); // its trees in one pack: git commit then writes no file for each
       cases.git(dir, "add", "-A");
       cases.git(dir, "commit", "-q", "-m", "c");
-      rmSync(`${dir}/a`, { recursive: true });
+      execFileSync("rm", ["-r", `${dir}/a`]); // rmSync's own calls pass the stack at such a depth
       return { dir, name };
     });
     expect(String(await cases.ask(dir, ["status", "--porcelain", "-z"]))).toBe(` D ${name}\0`);

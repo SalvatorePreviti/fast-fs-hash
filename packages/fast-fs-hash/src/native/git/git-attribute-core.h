@@ -187,8 +187,8 @@ namespace fast_fs_hash {
    * each folder's file from the path's folder up to the top, then `outer_` from its last to its first. */
   class GitAttributeValues : NonCopyable {
    public:
-    /** `top`: the work tree's as the paths asked spell it; `tree`: false where there is none, whose folders' files git
-     *  then reads none of (`top` empty). */
+    /** `top`: the work tree's as the paths asked spell it; `tree`: false where no folder's file is read, but
+     *  `inIndex`'s copy: where there is no work tree (`top` empty), or as git checks files out. */
     GitAttributeValues(
       GitRepository & repository,
       const GitSettings & settings,
@@ -375,7 +375,7 @@ namespace fast_fs_hash {
           text.clear();  // to git as one that does not open
         }
         const GitIndexCopy copy =
-          large ? this->inIndex_(name, text) : git_index_copy_(this->key_, name, this->inIndex_, text);
+          large || !this->tree_ ? this->inIndex_(name, text) : git_index_copy_(this->key_, name, this->inIndex_, text);
         it->second.onlyGit = copy == GitIndexCopy::UNKNOWN;
         if (copy == GitIndexCopy::READ) {
           // To git this one ends at its first NUL, and a byte order mark is of its first line: one before it keeps it

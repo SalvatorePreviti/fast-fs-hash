@@ -61,7 +61,8 @@ function entriesOf(root: string): Entry[] {
     try {
       stat = lstatSync(path);
     } catch (e) {
-      if (!(e instanceof Error && "code" in e && e.code === "EACCES")) {
+      // A name that is no UTF-8 was listed with U+FFFD in it, and no string asks for that one
+      if (!(e instanceof Error && "code" in e && (e.code === "EACCES" || name.includes(String.fromCharCode(0xfffd))))) {
         throw e;
       }
       entries.push([name, "in a folder that tells its names alone"]);
