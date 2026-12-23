@@ -102,10 +102,12 @@ describe.skipIf(isWindows)("chooseGit", () => {
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   it("puts the git FFH_GIT names before PATH's, without the helpers of another, and else changes nothing", () => {
-    const [unset, empty, chosen] = [{ ...env }, { ...env, FFH_GIT: "" }, { ...env, FFH_GIT: program("two") }];
-    [unset, empty, chosen].forEach(chooseGit);
+    const envs: NodeJS.ProcessEnv[] = [{ ...env }, { ...env, FFH_GIT: "" }, { ...env, FFH_GIT: program("two") }];
+    envs.forEach(chooseGit);
 
-    expect([unset, empty, chosen].map(says)).toEqual(["one /helpers\n", "one /helpers\n", "two \n"]);
+    expect(envs.map(says)).toEqual(["one /helpers\n", "one /helpers\n", "two \n"]);
+    const path = env["PATH"];
+    expect(envs.map((each) => each["PATH"])).toEqual([path, path, `${join(root, "two")}:${path}`]);
   });
 
   it("throws where FFH_GIT names no program called git", () => {

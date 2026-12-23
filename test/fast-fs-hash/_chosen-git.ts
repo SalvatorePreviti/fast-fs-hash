@@ -22,6 +22,6 @@ export function chooseGit(env: NodeJS.ProcessEnv): void {
   if (!/^git(\.exe)?$/.test(basename(git)) || !isProgram(git)) {
     throw new Error(`FFH_GIT names no program called git: ${env["FFH_GIT"]}`);
   }
-  env["PATH"] = `${dirname(git)}${delimiter}${env["PATH"] ?? ""}`;
+  env["PATH"] = `${dirname(git)}${delimiter}${env["PATH"]}`;
   delete env["GIT_EXEC_PATH"]; // another git's helpers
 }
