@@ -11,7 +11,8 @@ import { GIT_TEMPLATE, tmpRoot } from "./_tmp-root";
 export type Env = Readonly<Record<string, string | undefined>>;
 
 export interface GitRun {
-  /** Default: this process's own. LC_ALL is C in either, as tests compare what git says. */
+  /** Default: this process's own. LC_ALL is C in either, as tests compare what git says, and one that names no author
+   *  or committer has "a <a@b.c>". */
   readonly env?: Env;
   /** What git reads. */
   readonly input?: string | Buffer;
@@ -76,10 +77,20 @@ const killed = (cwd: string, args: readonly string[], signal: string | null) =>
 mkdirSync(join(GIT_TEMPLATE, "info"), { recursive: true });
 const MAKES = new Set(["init", "clone", "submodule"]);
 
-const envOf = (env: Env, args: readonly string[]): Env =>
-  args.some((arg) => MAKES.has(arg))
-    ? { GIT_TEMPLATE_DIR: GIT_TEMPLATE, ...env, LC_ALL: "C" }
-    : { ...env, LC_ALL: "C" };
+/** Who commits, as a machine may name nobody. */
+const SOMEBODY = {
+  GIT_AUTHOR_NAME: "a",
+  GIT_AUTHOR_EMAIL: "a@b.c",
+  GIT_COMMITTER_NAME: "a",
+  GIT_COMMITTER_EMAIL: "a@b.c",
+};
+
+const envOf = (env: Env, args: readonly string[]): Env => ({
+  ...(args.some((arg) => MAKES.has(arg)) ? { GIT_TEMPLATE_DIR: GIT_TEMPLATE } : {}),
+  ...SOMEBODY,
+  ...env,
+  LC_ALL: "C",
+});
 
 let inputs = 0;
 /** Removed by the reaper of the next run, as Vitest ends a worker by a signal: no exit event comes. */

@@ -51,13 +51,6 @@ const ENV: Env = {
   GIT_ATTR_NOSYSTEM: "1",
 };
 
-const AUTHOR: Env = {
-  GIT_AUTHOR_NAME: "a",
-  GIT_AUTHOR_EMAIL: "a@b.c",
-  GIT_COMMITTER_NAME: "a",
-  GIT_COMMITTER_EMAIL: "a@b.c",
-};
-
 const { kept: keep, shared, copied, keepAnswers, answers } = keeper(import.meta.filename);
 
 /** Where git's answer to the question is kept, asked in a kept fixture or in keepAnswers; undefined elsewhere, and for
@@ -70,10 +63,9 @@ function keptAt(cwd: string, env: Env, args: readonly string[]) {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const env = { ...ENV, ...AUTHOR };
-  const at = keptAt(cwd, env, args);
+  const at = keptAt(cwd, ENV, args);
   const known = at?.said.get(at.key);
-  const out = known?.out ?? runGit(cwd, args, { env });
+  const out = known?.out ?? runGit(cwd, args, { env: ENV });
   if (known === undefined) {
     at?.said.set(at.key, { code: 0, out, said: "" });
   }
@@ -120,7 +112,7 @@ function makeRepo(name: string, init: readonly string[]): string {
   for (const [file, text] of Object.entries(files)) {
     put(`${dir}/${file}`, text);
   }
-  commitFirst(dir, files, { env: { ...ENV, ...AUTHOR }, branch: name, message: name });
+  commitFirst(dir, files, { env: ENV, branch: name, message: name });
   put(`${dir}/staged-${name}`, name);
   git(dir, "add", ".");
   put(`${dir}/f.txt`, `more of ${name}\n`);
