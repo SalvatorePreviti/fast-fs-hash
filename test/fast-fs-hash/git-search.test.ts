@@ -495,7 +495,10 @@ describe("GitRepository.search", () => {
         const dir = cases.repo({ latin: LATIN.map((letter) => `${letter}\n`).join("") });
         writeFileSync(
           `${dir}/words`,
-          Buffer.from("caf\xc3\xa9\nCAF\xc3\x89\nx\xc3\x89x\n\xff\xc3\x89\n\xc3\n\xce\xa3\n", "latin1"),
+          Buffer.from(
+            "caf\xc3\xa9\nCAF\xc3\x89\nx\xc3\x89x\n\xff\xc3\x89\n\xc3\n\xce\xa3\n\xc3\xa9[\n\xc3\x89{\n",
+            "latin1",
+          ),
         );
         cases.git(dir, "add", "words");
         return dir;
@@ -508,7 +511,17 @@ describe("GitRepository.search", () => {
       for (const words of [false, true]) {
         // The helper has git's own LC_ALL be C: an alias of the shell sets another
         const alias = `alias.spoken=!LC_ALL=${locale} git grep -n -z -I -F -i ${words ? "-w" : ""}`;
-        for (const text of ["\u{e9}", "Caf\u{c9}", "\u{c9}", "\u{d7}", "\u{f7}", "\u{ab}", "\u{de}", "f\u{e9}"]) {
+        for (const text of [
+          "\u{e9}",
+          "Caf\u{c9}",
+          "\u{c9}",
+          "\u{d7}",
+          "\u{f7}",
+          "\u{ab}",
+          "\u{de}",
+          "f\u{e9}",
+          "\u{e9}[",
+        ]) {
           const said = cases.askSync(made(), ["-c", alias, "spoken", "-e", text]);
           expect(said.code).toBeLessThan(2);
           expectRows(await repository.searchLines(text, { ignoreCase: true, words }), said.out, `${text} ${words}`);

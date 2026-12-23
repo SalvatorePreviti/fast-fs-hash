@@ -350,15 +350,12 @@ namespace fast_fs_hash {
       }
       const std::shared_ptr<const GitSettings> settings =
         this->repository_.openTree(GitConfigFiles::ALL, GIT_DECIDES_FILES | GitDecides::LINES | GitDecides::STATS);
-      if (
-        settings == nullptr || (settings->top.empty() && !this->options_.revision) ||
-        !this->objects_.open(this->repository_, settings)
-      ) {
-        return false;  // with no work tree git answers of a commit alone
+      if (!this->objects_.open(this->repository_, settings)) {
+        return false;
       }
       if (!this->options_.revision) {  // git grep of a commit reads no index
         if (!this->objects_.readIndex(this->repository_, std::string())) {
-          return false;
+          return false;  // with no work tree too
         }
         GitIndexObjects objects(this->objects_);
         const auto every = [](std::string_view /*folder*/) {
