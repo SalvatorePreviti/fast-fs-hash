@@ -5,6 +5,7 @@
  * bytes are measured, and that `id` lets two policies share one directory.
  */
 
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -310,6 +311,29 @@ describe("pruneFiles unit: dir", () => {
       } finally {
         chmodSync(join(stale, refusing), 0o755);
       }
+    }
+  });
+
+  it.runIf(process.platform === "darwin" && POSIX_USER)("names a unit with the first of its errors", async () => {
+    const root = freshRoot();
+    const stale = unit(root, "stale", 1, 10, 1_000_000);
+    const locked = join(stale, "locked");
+    mkdirSync(locked);
+    const fixed = join(
+      stale,
+      readdirSync(stale).find((name) => name !== "locked")!,
+    );
+    touch(stale, 1_000_000);
+    unit(root, "live", 1, 10, 1_000_100);
+
+    execFileSync("chflags", ["uchg", fixed]);
+    chmodSync(locked, 0);
+    try {
+      const r = await pruneFiles(root, { ...DIRS, maxCount: 1, listFailures: true });
+      expect(r.failures).toEqual([{ path: stale, code: "EPERM" }]);
+    } finally {
+      chmodSync(locked, 0o755);
+      execFileSync("chflags", ["nouchg", fixed]);
     }
   });
 

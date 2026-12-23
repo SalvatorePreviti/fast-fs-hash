@@ -168,6 +168,7 @@ const FAULTS = `#define _GNU_SOURCE
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #define REAL(name) ((__typeof__(&name))dlsym(RTLD_NEXT, #name))
 int close(int);
 static __thread int made = -1;
@@ -176,6 +177,14 @@ int mkdirat(int dir, const char *name, mode_t mode) {
   if (getenv("TAKE_NAME") && strncmp(name, ".fsh-", 5) == 0 && !__sync_fetch_and_add(&taken, 1))
     REAL(mkdirat)(dir, name, 0755);
   return REAL(mkdirat)(dir, name, mode);
+}
+ssize_t fgetxattr(int fd, const char *name, void *value, size_t size) {
+  static int grown;
+  if (getenv("CHANGE_ATTRIBUTES") && strcmp(name, "user.gone") == 0) { errno = ENODATA; return -1; }
+  if (getenv("CHANGE_ATTRIBUTES") && size > 0 && strcmp(name, "user.grown") == 0 && !__sync_fetch_and_add(&grown, 1)) {
+    errno = ERANGE; return -1;
+  }
+  return REAL(fgetxattr)(fd, name, value, size);
 }
 static int opened(int fd, int flags) {
   if (getenv("LOSE_FILE") && (flags & O_CREAT) && (flags & O_EXCL)) made = fd;
@@ -195,6 +204,13 @@ int close(int fd) {
   made = -1; errno = ENOSPC; return -1;
 }
 `;
+
+/** FAULTS built in `dir`, to preload. */
+function faultsIn(dir: string): string {
+  const faults = join(dir, "faults/faults.so");
+  execFileSync("cc", ["-shared", "-fPIC", "-o", faults, put(dir, "faults/faults.c", FAULTS)]);
+  return faults;
+}
 
 /** The output of a helper process that clones `from` to each of `to`: how each call ended. */
 function ends(
@@ -606,6 +622,23 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
     expect(readFileSync(join(to, "streams:more"), "utf8")).toBe("other");
   });
 
+  // Such a file reports no data to SEEK_DATA, as a hole does.
+  it.runIf(isMac)("copies a file the system keeps compressed", async ({ skip }) => {
+    const dir = freshDir();
+    const file = put(dir, "plain/file", "some text ".repeat(400_000));
+    execFileSync("ditto", ["--hfsCompression", join(dir, "plain"), join(dir, "from")]);
+    const compressed = join(dir, "from/file");
+    const flags = Number(execFileSync("stat", ["-f", "%f", compressed], { encoding: "utf8" }));
+    if ((flags & 0x20) === 0) {
+      skip("the volume compresses no file (UF_COMPRESSED)");
+    }
+    expect(statSync(compressed).blocks * 512).toBeLessThan(4_000_000 / 2);
+
+    await cloneTree(join(dir, "from"), join(dir, "to"), options);
+
+    expect(readFileSync(join(dir, "to/file")).equals(readFileSync(file))).toBe(true);
+  });
+
   it.runIf(isWindows)("copies a file link, a folder link and a junction, each as its kind", async () => {
     const dir = freshDir();
     put(dir, "from/folder/file");
@@ -768,10 +801,12 @@ describe.runIf(isMac)("cloneTree copyOnWrite", () => {
     expect(read(join(dir, "folder"))).toEqual(read(ELSEWHERE_FOLDER));
 
     for (const from of [ELSEWHERE, ELSEWHERE_FOLDER]) {
-      expect(await failure(from, join(dir, "to"), { copyOnWrite: true })).toMatchObject({
-        code: "EXDEV",
-        path: expect.stringContaining(from),
-      });
+      for (const live of [false, true]) {
+        expect(await failure(from, join(dir, "to"), { copyOnWrite: true, live })).toMatchObject({
+          code: "EXDEV",
+          path: expect.stringContaining(from),
+        });
+      }
     }
     expect(beside(dir)).toEqual(["file", "folder"]);
   });
@@ -1165,19 +1200,54 @@ describe.skipIf(isWindows)("cloneTree live", () => {
   });
 
   // Btrfs and tmpfs list again an entry made anew during the listing: one put in the copy stands for its first copy.
-  it("keeps the first copy of a name listed twice", async () => {
+  it("keeps the first copy of a name listed twice, which no other name of its file joins", async () => {
     const dir = freshDir();
-    const { from, after } = crowd(dir);
+    const { from, before, after } = crowd(dir);
+    const [relisted, , second, relinked, third] = after;
+    for (const [first, name] of [
+      [relisted, second],
+      [before[0], relinked],
+      [before[0], third],
+    ]) {
+      unlinkSync(join(from, "sub", name));
+      linkSync(join(from, "sub", first), join(from, "sub", name));
+    }
     const copying = cloneTree(from, join(dir, "to"), LIVE);
     half(dir, "sub/big");
     const copy = join(dir, beside(dir)[0]);
-    put(copy, `sub/${after[0]}`, "first");
+    put(copy, `sub/${relisted}`, "first");
+    put(copy, `sub/${relinked}`, "first");
     mkdirSync(join(copy, "sub", after[1]));
     await copying;
 
-    expect(readFileSync(join(dir, "to/sub", after[0]), "utf8")).toBe("first");
+    const texts = [relisted, second, relinked, third].map((name) => readFileSync(join(dir, "to/sub", name), "utf8"));
+    expect(texts).toEqual(["first", relisted, "first", before[0]]);
+    expect(statSync(join(dir, "to/sub", third)).ino).toBe(statSync(join(dir, "to/sub", before[0])).ino);
     expect(statSync(join(dir, "to/sub", after[1])).isDirectory()).toBe(true);
     expect(beside(join(dir, "to/sub"))).toEqual(beside(join(from, "sub")));
+  });
+
+  it.runIf(isLinux)("copies the attributes still there, read again when they grew", () => {
+    const dir = freshDir();
+    const from = put(dir, "from");
+    const python = (code: string, path: string): string =>
+      execFileSync("python3", ["-c", `import os, sys; ${code}`, path], { encoding: "utf8" }).trim();
+    python("[os.setxattr(sys.argv[1], 'user.' + name, b'value') for name in ('gone', 'grown', 'kept')]", from);
+    const env = { LD_PRELOAD: faultsIn(dir), CHANGE_ATTRIBUTES: "1" };
+    const [strict, to] = [join(dir, "strict"), join(dir, "to")];
+
+    expect(ends({ from, to: [strict], rounds: 1, options: { copyOnWrite: false } }, "", env)).toEqual(["ENODATA"]);
+    expect(ends({ from, to: [to], rounds: 1, options: LIVE }, "", env)).toEqual(["copied"]);
+    expect(python("print(*sorted(os.listxattr(sys.argv[1])))", to)).toBe("user.grown user.kept");
+  });
+
+  it.runIf(isLinux)("copies what a file holds that says it is empty", async () => {
+    const dir = freshDir();
+    expect(statSync("/proc/version").size).toBe(0);
+
+    await cloneTree("/proc/version", join(dir, "to"), LIVE);
+
+    expect(readFileSync(join(dir, "to"), "utf8")).toBe(readFileSync("/proc/version", "utf8"));
   });
 
   it("copies a folder whose entries come, go and change kind without a pause", async () => {
@@ -1332,9 +1402,7 @@ describe("cloneTree calls", () => {
   ])("%s", (_title, fault) => {
     const dir = freshDir();
     put(dir, "from/file");
-    const source = put(dir, "faults/faults.c", FAULTS);
-    const faults = join(dir, "faults/faults.so");
-    execFileSync("cc", ["-shared", "-fPIC", "-o", faults, source]);
+    const faults = faultsIn(dir);
     const call = { from: join(dir, "from"), to: [join(dir, "to")], rounds: 1, options: { copyOnWrite: false } };
 
     const codes = ends(call, "", { LD_PRELOAD: faults, [fault]: "1" });

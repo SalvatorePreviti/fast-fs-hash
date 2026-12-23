@@ -2020,13 +2020,16 @@ deleted afterwards.
 await cloneTree("project", "scratch/project", { live: true, exclude: "node_modules" });
 ```
 
-- A file being written is copied as its bytes stand, perhaps half-written, with the time it had before.
+- A file being written is copied as its bytes stand, perhaps half-written, up to the size it had when opened (64 MiB
+  for an empty one), with the time it had before.
 - An entry deleted, or replaced by one of another kind, between its listing and its copy is left out; one that comes
   meanwhile may be. No link is followed, one put there meanwhile included.
 - A file of several names that is written between their copies becomes files apart (not told on Windows), and links that
   share a file become links of their own.
-- Everything else fails as without it: an entry that cannot be read, a full disk, and `from` itself being gone, or for
-  a folder replaced, by the end (`ENOENT`). On Windows a file its writer lets nobody read fails too.
+- Everything else fails as without it: an entry that cannot be read, a full disk, and `from` itself being gone or of
+  another kind when it is opened, or for a folder gone or replaced by the end (`ENOENT`).
+- On Windows a file its writer lets nobody read fails too, and on a volume that keeps a deleted entry until its last
+  user closes it (FAT, some shares) so does one still held open (`EPERM`).
 - On APFS the one call is tried first; when entries came or went meanwhile, the folder is copied again, entry by entry.
 
 On APFS, where one system call clones a whole folder, a file rewritten in place during that call is not noticed: its copy

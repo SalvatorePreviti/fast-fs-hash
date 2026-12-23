@@ -644,14 +644,9 @@ namespace fast_fs_hash {
 #  endif
   }
 
-  /**
-   * Sum the unit's regular-file bytes and raise `newestMs` to its newest folder or file mtime; with `remove` and not
-   * `dryRun`, delete it (bytes counted once unlinked): 1 removed or read whole, 0 already taken, -1 part failed,
-   * with the errno of the first failure.
-   * `unlock` lifts the modes and ACLs that refuse the deletion, for a tree the caller itself made. It opens from its
-   * root's folder fd, each folder below from its parent's, O_NOFOLLOW: a symlink (even swapped in midway) never
-   * followed, another file system never entered. Two descriptors are enough for any depth.
-   */
+  /** Sum the unit's regular-file bytes and raise `newestMs` to its newest folder or file mtime; with `remove` and not
+   *  `dryRun`, delete it (bytes counted once unlinked), `unlock` lifting the modes and ACLs that refuse: 1 removed or
+   *  read whole, 0 already taken, -1 part failed, with the first errno. No link followed, no other mount entered. */
   inline int prune_walk_tree_(
     const PruneEntry & unit, bool remove, bool dryRun, uint64_t & bytes, uint64_t & newestMs, bool unlock = false
   ) noexcept {
@@ -799,14 +794,15 @@ namespace fast_fs_hash {
       if (stack.size() > 1 && stack[stack.size() - 2].fd < 0) [[unlikely]] {
         struct stat st;
         up = open(top.fd, "..");
+        const bool read = up >= 0 && ::fstat(up, &st) == 0;
         if (
-          up < 0 || ::fstat(up, &st) != 0 ||
+          !read ||
           stack[stack.size() - 2].id !=
             PruneFolderId{static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)}
         ) [[unlikely]] {
-          ::close(up);  // moved elsewhere meanwhile
+          failed(read ? EBUSY : errno);  // read: moved elsewhere meanwhile
+          ::close(up);
           ::close(top.fd);
-          failed(EBUSY);
           errno = first;
           return -1;
         }
@@ -1022,7 +1018,11 @@ namespace fast_fs_hash {
   /** 1 removed, 0 already gone, -1 failed. */
   inline int prune_unlink_(const PruneEntry & entry) noexcept {
     const std::wstring w = fsh_win_file_path(entry.path);
-    return w.empty() ? -1 : prune_delete_(w);
+    if (w.empty()) [[unlikely]] {
+      ::SetLastError(ERROR_INVALID_NAME);
+      return -1;
+    }
+    return prune_delete_(w);
   }
 
   /** Whether someone else took the entry since the listing. */
@@ -1084,6 +1084,7 @@ namespace fast_fs_hash {
     const std::wstring from = fsh_win_file_path(entry.path);
     const std::wstring to = target.at(entry);
     if (from.empty() || to.empty()) {
+      ::SetLastError(ERROR_INVALID_NAME);
       return -1;
     }
     if (prune_rename_alone_(from, to)) [[likely]] {

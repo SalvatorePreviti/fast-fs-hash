@@ -1,14 +1,6 @@
 /**
- * clone-tree-core.h — a file, link or folder copied whole to a path that does not exist.
- *
- * The copy is made under a temporary name beside `to` and renamed there without replacing: a reader sees nothing or
- * all of it, a failure leaves nothing, and a `to` made meanwhile is refused. Two ways to make it:
- * - CloneWhole (macOS): one clonefile(2) on the folder, 10 times faster than one per file on any number of threads,
- *   as APFS takes those one at a time; what it gets wrong is put right after.
- * - CloneWalk (every platform): folder by folder, the pool's threads helping.
- *
- * A source changed meanwhile fails the copy, or with `live` is copied as it is met. There only an operation on the
- * source may say that an entry is gone: the same error from the copy's own folder is a failure.
+ * clone-tree-core.h — a file, link or folder copied whole to a path that does not exist: made beside `to`, renamed
+ * there.
  */
 
 #ifndef _FAST_FS_HASH_CLONE_TREE_CORE_H
@@ -25,6 +17,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -119,6 +112,13 @@ namespace fast_fs_hash {
     return std::ranges::find(folders, folder) != folders.end();
   }
 
+  /** The most bytes to read of a file of `size`: of one that may change, no more than it had, as one that grows as fast
+   *  as it is read would have no end. */
+  inline int64_t clone_most_(int64_t size, bool live) noexcept {
+    constexpr int64_t UNTOLD = 64 << 20;  // for a file that says 0 and holds bytes, as those of /proc
+    return !live ? INT64_MAX : size > 0 ? size : UNTOLD;
+  }
+
 #ifndef _WIN32
 
   /** A descriptor closed with its scope. */
@@ -167,7 +167,8 @@ namespace fast_fs_hash {
     return {static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
   }
 
-  /** Whether opening an entry of the source failed as it is gone, or was replaced by a link, a socket or a file. */
+  /** Whether opening an entry of the source failed as it is gone, or was replaced by a link, a socket or a file. Never
+   *  asked of an error from the copy's own folder, which is a failure. */
   inline bool clone_gone_(int error) noexcept {
     return error == ENOENT || error == ENOTDIR || error == ELOOP || error == EMLINK || error == ENXIO ||
       error == EOPNOTSUPP;
@@ -242,7 +243,7 @@ namespace fast_fs_hash {
       if (folder.dst < 0) [[unlikely]] {
         return;
       }
-      if (!settle_(folder.src, folder.dst, folder.st, 07777)) [[unlikely]] {
+      if (!settle_(folder.src, folder.dst, folder.st, 07777, this->options.live)) [[unlikely]] {
         this->result.fail(errno, this->path_(folder));
       }
       // Each entry met gone was left out: with `from` itself gone, that may be all of them.
@@ -263,9 +264,10 @@ namespace fast_fs_hash {
       const char * const dstName = parent == nullptr ? this->toName_ : folder.name.c_str();
       folder.src = ::openat(srcIn, srcName, FOLDER_FLAGS_);
       if (folder.src < 0 || ::fstat(folder.src, &folder.st) != 0 || ::mkdirat(dstIn, dstName, 0700) != 0) [[unlikely]] {
-        const bool leftOut = parent != nullptr && this->options.live &&
-          (folder.src < 0 ? clone_gone_(errno) : errno == EEXIST && clone_lists_(dstIn, dstName));
-        return leftOut || this->result.fail(errno, this->path_(folder));
+        const bool live = this->options.live;
+        const bool gone = live && folder.src < 0 && clone_gone_(errno);
+        const bool again = live && folder.src >= 0 && errno == EEXIST && clone_lists_(dstIn, dstName);
+        return (parent != nullptr && (gone || again)) || this->result.fail(gone ? ENOENT : errno, this->path_(folder));
       }
       folder.dst = ::openat(dstIn, dstName, FOLDER_FLAGS_);
       const int listed = ::fcntl(folder.src, F_DUPFD_CLOEXEC, 0);
@@ -312,6 +314,64 @@ namespace fast_fs_hash {
                                       : this->options.from + "/" + folder.parent->below(folder.name);
     }
 
+    /** The first copied name of a file of several, and the content it had. */
+    struct Linked {
+      std::string path;
+      off_t size;
+      struct timespec modified;
+
+      Linked(std::string at, const struct stat & st) noexcept :
+        path(std::move(at)), size(st.st_size), modified(CloneTimes(st).times[1]) {}
+
+      bool as(const struct stat & st) const noexcept {
+        const struct timespec now = CloneTimes(st).times[1];
+        return this->size == st.st_size && this->modified.tv_sec == now.tv_sec && this->modified.tv_nsec == now.tv_nsec;
+      }
+    };
+    /** A name of a file of several, to be noted once its copy exists; the lock is held till then, so that the file's
+     *  next name finds it to link to. */
+    struct Naming {
+      std::unique_lock<std::mutex> lock;
+      std::pair<dev_t, ino_t> id;
+      std::optional<Linked> name;
+    };
+
+    /** Whether the file, which `st` read, became a link to its copied name. Else it is to be a file of its own: its
+     *  first name, one that cannot be linked (a file system without hard links, a path too long for a call), or with
+     *  `live` one written since, or another file that took the id of one deleted. */
+    bool joins_(
+      const CloneFolder * folder,
+      const char * srcName,
+      const struct stat & st,
+      int dstDir,
+      const char * dstName,
+      Naming & naming
+    ) {
+      if (st.st_nlink <= 1 || folder == nullptr) [[likely]] {
+        return false;
+      }
+      naming.lock = std::unique_lock(this->linkedMu_);
+      naming.id = {st.st_dev, st.st_ino};
+      const auto first = this->linked_.find(naming.id);
+      if (
+        first != this->linked_.end() && (!this->options.live || first->second.as(st)) &&
+        ::linkat(this->root_, first->second.path.c_str(), dstDir, dstName, 0) == 0
+      ) {
+        return true;
+      }
+      naming.name.emplace(folder->below(srcName), st);
+      return false;
+    }
+
+    /** The copy of the name exists: later names of the file join it. */
+    void named_(Naming & naming) {
+      if (naming.name) [[unlikely]] {
+        this->linked_.insert_or_assign(naming.id, std::move(*naming.name));
+        naming.name.reset();
+        naming.lock.unlock();
+      }
+    }
+
     /** The path of the entry `name` of `folder`, null for `from` itself. */
     std::string path_(const CloneFolder * folder, const char * name) const {
       return folder == nullptr ? this->options.from : this->options.from + "/" + folder->below(name);
@@ -351,8 +411,8 @@ namespace fast_fs_hash {
     }
 
     /** leaf_ for a source that changes: a file is what opened, whose descriptor all of the copy is read from; an entry
-     *  gone since `listed` was read, or of another kind, is left out, though not `from` itself. A link is never joined
-     *  to its other names, as it has no descriptor everywhere to tell which one was read. */
+     *  gone since `listed` was read, or of another kind, is left out; `from` itself is then ENOENT. A link is never
+     *  joined to its other names, as it has no descriptor everywhere to tell which one was read. */
     bool leaf_live_(
       const CloneFolder * folder,
       int srcDir,
@@ -366,7 +426,7 @@ namespace fast_fs_hash {
                                               : this->copy_live_(folder, srcDir, srcName, dstDir, dstName, gone);
       // EEXIST: some file systems list again a name made anew during the listing; its first copy stays.
       return ok || (folder != nullptr && (gone || (errno == EEXIST && clone_lists_(dstDir, dstName)))) ||
-        this->result.fail(errno, this->path_(folder, srcName));
+        this->result.fail(gone ? ENOENT : errno, this->path_(folder, srcName));
     }
 
     /** Copies the file as it opens; false with errno, `gone` when no file is there, with nothing made. */
@@ -384,23 +444,15 @@ namespace fast_fs_hash {
         errno = EBUSY;
         return false;
       }
-      std::unique_lock linking(this->linkedMu_, std::defer_lock);
-      if (st.st_nlink > 1 && folder != nullptr) {
-        linking.lock();
-        Linked name(folder->below(srcName), st);
-        const auto [first, added] = this->linked_.try_emplace({st.st_dev, st.st_ino}, name);
-        if (!added) {
-          // Written since, or another file that took the id of one deleted: its own copy, which later names join.
-          if (first->second.as(st) && ::linkat(this->root_, first->second.path.c_str(), dstDir, dstName, 0) == 0) {
-            return true;
-          }
-          first->second = std::move(name);
-        }
+      Naming naming;
+      if (this->joins_(folder, srcName, st, dstDir, dstName, naming)) {
+        return true;
       }
 #  ifdef __APPLE__
       int error = ENOTSUP;
       if (this->options.sharing != CloneSharing::NEVER && (st.st_flags & LOCKS) == 0) {
         if (::fclonefileat(src.fd, dstDir, dstName, CLONE_ACL | CLONE_NOOWNERCOPY) == 0) [[likely]] {
+          this->named_(naming);
           return true;
         }
         error = errno;
@@ -412,7 +464,7 @@ namespace fast_fs_hash {
         return false;
       }
 #  endif
-      return this->copy_opened_(src.fd, st, dstDir, dstName, linking);
+      return this->copy_opened_(src.fd, st, dstDir, dstName, naming);
     }
 
     /** Copies the file or link `srcName`, which `st` read, of `folder` (null: `from` itself). */
@@ -424,17 +476,9 @@ namespace fast_fs_hash {
       int dstDir,
       const char * dstName
     ) noexcept {
-      // Held from the first name of a file until its copy exists, so that a second name finds it to link to.
-      std::unique_lock linking(this->linkedMu_, std::defer_lock);
-      if (st.st_nlink > 1 && folder != nullptr) {
-        linking.lock();
-        const auto [first, added] =
-          this->linked_.try_emplace({st.st_dev, st.st_ino}, Linked(folder->below(srcName), st));
-        if (!added && ::linkat(this->root_, first->second.path.c_str(), dstDir, dstName, 0) == 0) {
-          return true;
-        }
-        // A name that cannot be linked (a file system without hard links, a path too long for a call) is a file of its
-        // own.
+      Naming naming;
+      if (this->joins_(folder, srcName, st, dstDir, dstName, naming)) {
+        return true;
       }
 #  ifdef __APPLE__
       int error = ENOTSUP;
@@ -443,6 +487,7 @@ namespace fast_fs_hash {
       if ((this->options.sharing != CloneSharing::NEVER || S_ISLNK(st.st_mode)) && (st.st_flags & LOCKS) == 0) {
         if (::clonefileat(srcDir, srcName, dstDir, dstName, CLONE_NOFOLLOW | CLONE_ACL | CLONE_NOOWNERCOPY) == 0)
           [[likely]] {
+          this->named_(naming);
           return true;
         }
         error = errno;
@@ -453,7 +498,10 @@ namespace fast_fs_hash {
 #  endif
       bool gone;
       const bool ok = S_ISLNK(st.st_mode) ? copy_link_(srcDir, srcName, st, dstDir, dstName, gone)
-                                          : this->copy_file_(srcDir, srcName, dstDir, dstName, linking);
+                                          : this->copy_file_(srcDir, srcName, dstDir, dstName, naming);
+      if (ok) [[likely]] {
+        this->named_(naming);
+      }
       return ok || this->result.fail(errno, this->path_(folder, srcName));
     }
 
@@ -506,11 +554,8 @@ namespace fast_fs_hash {
       return ::openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     }
 
-    /** Copies a file by its bytes, unchanged meanwhile; false with errno. `linking` is released once the copy exists.
-     */
-    bool copy_file_(
-      int srcDir, const char * srcName, int dstDir, const char * dstName, std::unique_lock<std::mutex> & linking
-    ) noexcept {
+    /** Copies a file by its bytes, unchanged meanwhile; false with errno. */
+    bool copy_file_(int srcDir, const char * srcName, int dstDir, const char * dstName, Naming & naming) noexcept {
       const CloneFd src(open_file_(srcDir, srcName));
       struct stat st;
       if (src.fd < 0 || ::fstat(src.fd, &st) != 0) [[unlikely]] {
@@ -520,7 +565,7 @@ namespace fast_fs_hash {
         errno = EBUSY;
         return false;
       }
-      if (!this->copy_opened_(src.fd, st, dstDir, dstName, linking)) [[unlikely]] {
+      if (!this->copy_opened_(src.fd, st, dstDir, dstName, naming)) [[unlikely]] {
         return false;
       }
       struct stat now;
@@ -532,20 +577,17 @@ namespace fast_fs_hash {
     }
 
     /** Copies the bytes of the file open as `src`, which `st` read, then what settle_ does. */
-    bool copy_opened_(
-      int src, const struct stat & st, int dstDir, const char * dstName, std::unique_lock<std::mutex> & linking
-    ) noexcept {
+    bool copy_opened_(int src, const struct stat & st, int dstDir, const char * dstName, Naming & naming) noexcept {
       CloneFd dst(::openat(dstDir, dstName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
-      if (linking.owns_lock()) {
-        linking.unlock();
+      if (dst.fd >= 0) [[likely]] {
+        this->named_(naming);
       }
       // Set-user-id and set-group-id do not go with a file: the copy belongs to whoever makes it.
       return dst.fd >= 0 && copy_bytes_(src, dst.fd, st, this->options.sharing, this->options.live) &&
-        settle_(src, dst.fd, st, 0777) && dst.close();
+        settle_(src, dst.fd, st, 0777, this->options.live) && dst.close();
     }
 
-    /** A file's bytes, its holes left holes; `live`: at most those it had when `st` was read, or one that grows as fast
-     *  as it is read would have no end. */
+    /** A file's bytes, its holes left holes; `live`: at most those it had when `st` was read. */
     static bool copy_bytes_(int src, int dst, const struct stat & st, CloneSharing sharing, bool live) noexcept {
 #  ifdef __APPLE__
       if (!live) [[likely]] {
@@ -567,9 +609,14 @@ namespace fast_fs_hash {
         return false;
       }
 #  endif
-      if (st.st_blocks >= st.st_size / 512) [[likely]] {
-        // To its end, which a file of /proc does not tell.
-        return copy_range_(src, dst, live && st.st_size > 0 ? st.st_size : INT64_MAX, sharing);
+#  ifdef __APPLE__
+      // Kept compressed, or not downloaded: SEEK_DATA finds no data in the bytes a read gives.
+      const bool untold = (st.st_flags & (UF_COMPRESSED | SF_DATALESS)) != 0;
+#  else
+      constexpr bool untold = false;
+#  endif
+      if (untold || st.st_blocks >= st.st_size / 512) [[likely]] {
+        return copy_range_(src, dst, clone_most_(st.st_size, live), sharing);
       }
       for (off_t at = 0; at < st.st_size;) {
         const off_t data = ::lseek(src, at, SEEK_DATA);
@@ -640,8 +687,8 @@ namespace fast_fs_hash {
 
     /** Extended attributes, the mode's `modeBits`, the times, then macOS's ACL, which may refuse the rest, of a file or
      *  folder whose content is done. */
-    static bool settle_(int src, int dst, const struct stat & st, mode_t modeBits) noexcept {
-      if (!copy_attributes_(src, dst)) [[unlikely]] {
+    static bool settle_(int src, int dst, const struct stat & st, mode_t modeBits, bool live) noexcept {
+      if (!copy_attributes_(src, dst, live)) [[unlikely]] {
         return false;
       }
       const mode_t mode = st.st_mode & modeBits;
@@ -658,18 +705,34 @@ namespace fast_fs_hash {
 #  endif
     }
 
-    static bool copy_attributes_(int src, int dst) noexcept {
+#  ifdef __linux__
+    /** The value of an attribute into `out`, with `name` null their list: -1 with errno; `live`: read again when it
+     *  grew between the two calls. */
+    static ssize_t read_attribute_(int fd, const char * name, std::string & out, bool live) noexcept {
+      const auto read = [fd, name](char * to, size_t size) noexcept {
+        return name == nullptr ? ::flistxattr(fd, to, size) : ::fgetxattr(fd, name, to, size);
+      };
+      for (int tries = live ? 8 : 1;; --tries) {
+        const ssize_t size = read(nullptr, 0);
+        out.resize(size > 0 ? static_cast<size_t>(size) : 0);
+        const ssize_t got = size <= 0 ? size : read(out.data(), out.size());
+        if (got >= 0 || errno != ERANGE || tries == 1) [[likely]] {
+          return got;
+        }
+      }
+    }
+
+#  endif
+    /** `live`: one removed since it was listed is left out. */
+    static bool copy_attributes_(int src, int dst, bool live) noexcept {
 #  ifdef __APPLE__
+      (void)live;
       return ::fcopyfile(src, dst, nullptr, COPYFILE_XATTR) == 0;
 #  elif defined(__linux__)
-      const ssize_t size = ::flistxattr(src, nullptr, 0);
-      if (size <= 0) [[likely]] {
-        return size == 0 || errno == ENOTSUP;
-      }
-      std::string names(static_cast<size_t>(size), '\0');
-      const ssize_t listed = ::flistxattr(src, names.data(), names.size());
-      if (listed < 0) [[unlikely]] {
-        return false;
+      std::string names;
+      const ssize_t listed = read_attribute_(src, nullptr, names, live);
+      if (listed <= 0) [[likely]] {
+        return listed == 0 || errno == ENOTSUP;
       }
       std::string value;
       for (const char *name = names.c_str(), *end = name + listed; name < end; name += ::strlen(name) + 1) {
@@ -677,9 +740,10 @@ namespace fast_fs_hash {
         if (::strncmp(name, "user.", 5) != 0 && ::strncmp(name, "system.posix_acl_", 17) != 0) {
           continue;
         }
-        const ssize_t len = ::fgetxattr(src, name, nullptr, 0);
-        value.resize(len > 0 ? static_cast<size_t>(len) : 0);
-        const ssize_t got = len < 0 ? len : ::fgetxattr(src, name, value.data(), value.size());
+        const ssize_t got = read_attribute_(src, name, value, live);
+        if (got < 0 && live && errno == ENODATA) {
+          continue;
+        }
         if (got < 0 || (::fsetxattr(dst, name, value.data(), static_cast<size_t>(got), 0) != 0 && errno != ENOTSUP))
           [[unlikely]] {
           return false;
@@ -689,6 +753,7 @@ namespace fast_fs_hash {
 #  else
       (void)src;
       (void)dst;
+      (void)live;
       return true;
 #  endif
     }
@@ -709,21 +774,7 @@ namespace fast_fs_hash {
     const int toDir_;
     const char * const toName_;
     std::mutex linkedMu_;
-    /** The first copied name of a file of several, and the content it had. */
-    struct Linked {
-      std::string path;
-      off_t size;
-      struct timespec modified;
-
-      Linked(std::string at, const struct stat & st) noexcept :
-        path(std::move(at)), size(st.st_size), modified(CloneTimes(st).times[1]) {}
-
-      bool as(const struct stat & st) const noexcept {
-        const struct timespec now = CloneTimes(st).times[1];
-        return this->size == st.st_size && this->modified.tv_sec == now.tv_sec && this->modified.tv_nsec == now.tv_nsec;
-      }
-    };
-    std::map<std::pair<dev_t, ino_t>, Linked> linked_;
+    std::map<std::pair<dev_t, ino_t>, Linked> linked_;  // each path a copy that exists
     int root_ = -1;  // the copy's folder, which linked_'s paths are below
     PruneFolderId rootId_{};
   };
@@ -793,7 +844,8 @@ namespace fast_fs_hash {
 
 #  ifdef __APPLE__
 
-  /** A tree copied by one clonefile(2): listed first, cloned, then put right. */
+  /** A tree copied by one clonefile(2): listed first, cloned, then put right. 10 times faster than a call per file on
+   * any number of threads, as APFS takes those one at a time. */
   class CloneWhole {
    public:
     /** Makes `copy` that of the folder `from`; false, with nothing made, for a tree the walk must copy, or explain. */
@@ -1183,7 +1235,10 @@ namespace fast_fs_hash {
           fsh_win_link_tag(tag.ReparseTag)))
       ) [[unlikely]] {
         folder.leftOut = mayGo;
-        return mayGo || this->result.fail(ERROR_SHARING_VIOLATION, this->named_(folder.path));
+        return mayGo ||
+          this->result.fail(
+            this->options.live ? ERROR_FILE_NOT_FOUND : ERROR_SHARING_VIOLATION, this->named_(folder.path)
+          );
       }
       if (!::CreateDirectoryW((this->to_ + folder.path).c_str(), nullptr)) [[unlikely]] {
         return this->result.fail(static_cast<int>(::GetLastError()), this->named_(folder.path));
@@ -1278,7 +1333,10 @@ namespace fast_fs_hash {
       const bool link = is_link(attributes, tag);
       const bool ok = link ? copy_link_(src, dst, (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
                            : this->copy_file_(src, dst, inTree, inTree && this->is_plain_(attributes, tag));
-      if (!ok && this->options.live && inTree && moved_(src, link)) [[unlikely]] {
+      if (!ok && this->options.live && moved_(src, link)) [[unlikely]] {
+        if (!inTree) {
+          return this->result.fail(ERROR_FILE_NOT_FOUND, this->options.from);
+        }
         ::DeleteFileW(dst.c_str());  // what was made of it
         return true;
       }
@@ -1320,24 +1378,40 @@ namespace fast_fs_hash {
       }
       // Held from the first name of a file until its copy exists, so that a second name finds it to link to.
       std::unique_lock linking(this->linkedMu_, std::defer_lock);
+      const std::pair<DWORD, uint64_t> id{
+        was.dwVolumeSerialNumber, (static_cast<uint64_t>(was.nFileIndexHigh) << 32) | was.nFileIndexLow
+      };
       if (was.nNumberOfLinks > 1 && inTree) {
         linking.lock();
-        const std::pair<DWORD, uint64_t> id{
-          was.dwVolumeSerialNumber, (static_cast<uint64_t>(was.nFileIndexHigh) << 32) | was.nFileIndexLow
-        };
-        const auto [first, added] = this->linked_.try_emplace(id, dst);
-        if (!added && ::CreateHardLinkW(dst.c_str(), first->second.c_str(), nullptr)) {
+        const auto first = this->linked_.find(id);
+        if (first != this->linked_.end() && ::CreateHardLinkW(dst.c_str(), first->second.c_str(), nullptr)) {
           return true;
         }
-        if (this->options.live) {
-          first->second = dst;  // the first one was left out: later names join this one
-        }
       }
+      if (!this->copy_content_(src, dst, file.h, was, info, plain)) [[unlikely]] {
+        return false;
+      }
+      if (linking.owns_lock()) {
+        this->linked_.insert_or_assign(id, dst);
+      }
+      return true;
+    }
+
+    /** Copies the file open as `file`, which `was` and `info` read. */
+    bool copy_content_(
+      const std::wstring & src,
+      const std::wstring & dst,
+      HANDLE file,
+      const BY_HANDLE_FILE_INFORMATION & was,
+      const FILE_BASIC_INFO & info,
+      bool plain
+    ) noexcept {
       if (
         plain && this->is_plain_(was.dwFileAttributes, 0) && was.nFileSizeHigh == 0 &&
-        was.nFileSizeLow <= PLAIN_SIZE_ && one_stream_(file.h)
+        was.nFileSizeLow <= PLAIN_SIZE_ && one_stream_(file)
       ) [[likely]] {
-        return copy_plain_(file.h, dst, info) && (this->options.live || clone_unchanged_(was, file.h));
+        return copy_plain_(file, dst, info, clone_most_(was.nFileSizeLow, this->options.live)) &&
+          (this->options.live || clone_unchanged_(was, file));
       }
       // Its bytes, attributes, streams and last write; COPY_SYMLINK: a link put there meanwhile is not followed.
       if (!::CopyFileExW(
@@ -1362,7 +1436,7 @@ namespace fast_fs_hash {
 
     /** By one handle on each file: CopyFileExW, which opens both by name again and asks more of them, took 1.2 to 2.8
      *  times as long on 2,000 files of 2 kB, one thread or four. */
-    static bool copy_plain_(HANDLE src, const std::wstring & dst, const FILE_BASIC_INFO & info) noexcept {
+    static bool copy_plain_(HANDLE src, const std::wstring & dst, const FILE_BASIC_INFO & info, int64_t left) noexcept {
       const CloneHandle made(
         ::CreateFileW(dst.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)
       );
@@ -1370,18 +1444,22 @@ namespace fast_fs_hash {
         return false;
       }
       char buf[64 * 1024];
-      for (DWORD got = 0;;) {
-        if (!::ReadFile(src, buf, sizeof(buf), &got, nullptr)) [[unlikely]] {
+      while (left > 0) {
+        const DWORD most = static_cast<DWORD>(std::min<int64_t>(left, sizeof(buf)));
+        DWORD got = 0;
+        if (!::ReadFile(src, buf, most, &got, nullptr)) [[unlikely]] {
           return false;
         }
         if (got == 0) {
-          return settle_(made.h, info);
+          break;
         }
         DWORD put = 0;
         if (!::WriteFile(made.h, buf, got, &put, nullptr)) [[unlikely]] {
           return false;
         }
+        left -= got;
       }
+      return settle_(made.h, info);
     }
 
     /** A symlink by its text, as a link to a file or to a folder; another link (a junction) by its reparse data. */
