@@ -163,7 +163,7 @@ export type {
   LockFileOptions,
   LockKey,
 } from "./lock/lock-file";
-export { LockFile } from "./lock/lock-file";
+export { FileLockError, LockFile } from "./lock/lock-file";
 export { clearLeases, withLease } from "./lease/lease";
 
 export { hashesToHexArray, hashToHex } from "./core/functions";

@@ -558,14 +558,22 @@ namespace fast_fs_hash {
       return range;
     }
 
-    /** Finds the file `path` names now, made when there is none and it `makes`: 0 or a libuv error. A file this process
-     *  has locks in, or asks for some, is not left for the one that took its place: ENOENT. */
+    /** Finds the file `path` names now, made with its folders when there is none and it `makes`: 0 or a libuv error. A
+     *  file this process has locks in, or asks for some, is not left for the one that took its place: ENOENT. */
     int open_(uint32_t path, bool makes = true) {
       Path & p = *this->paths_[path];
-      int fd;
-      do {
-        fd = ::open(p.path.c_str(), O_RDWR | (makes ? O_CREAT : 0) | O_CLOEXEC, 0666);
-      } while (fd < 0 && errno == EINTR);
+      const auto open = [&p, makes] {
+        int fd;
+        do {
+          fd = ::open(p.path.c_str(), O_RDWR | (makes ? O_CREAT : 0) | O_CLOEXEC, 0666);
+        } while (fd < 0 && errno == EINTR);
+        return fd;
+      };
+      int fd = open();
+      if (fd < 0 && errno == ENOENT && makes && FfshFile::make_dirs(p.path.substr(0, p.path.rfind('/')).c_str(), 0700))
+        [[unlikely]] {
+        fd = open();
+      }
       if (fd < 0) {
         return uv_translate_sys_error(errno);
       }

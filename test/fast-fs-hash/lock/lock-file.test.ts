@@ -16,7 +16,7 @@ import { join, relative, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 
-import { digestFile, type FileLockWaitOptions, LockFile, type LockKey } from "fast-fs-hash";
+import { digestFile, FileLockError, type FileLockWaitOptions, LockFile, type LockKey } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
@@ -93,13 +93,41 @@ function look(key: LockKey): string[] {
   });
 }
 
+/** What a call that ends without the lock throws, as [code, state, message, cause]; empty when it throws nothing. */
+async function refusal(call: () => unknown): Promise<unknown[]> {
+  try {
+    await call();
+    return [];
+  } catch (error) {
+    if (!(error instanceof FileLockError)) {
+      throw error;
+    }
+    return [error.code, error.state, error.message, error.cause];
+  }
+}
+
+/** For a call to answer the state in place of throwing. */
+const orState = true;
+
 const FREE = ["released", "released"];
 const TAKEN = ["busy", "busy"];
 
 describe.runIf(NONE)("LockFile where the system has no such locks", () => {
   it("is unavailable, and says so", async () => {
-    const answers = [locks.tryLock("a"), await locks.lock("a"), locks.lockSync("a"), await locks.lockAll(["a"])];
+    const answers = [
+      locks.tryLock("a"),
+      await locks.lock("a", { orState }),
+      locks.lockSync("a", { orState }),
+      await locks.lockAll(["a"], { orState }),
+    ];
     expect(answers.map((lock) => [lock.state, lock.error?.code])).toEqual(Array(4).fill(["unavailable", "ENOTSUP"]));
+    expect(await refusal(() => locks.lock("a"))).toMatchObject([
+      "ENOTSUP",
+      "unavailable",
+      expect.any(String),
+      { code: "ENOTSUP" },
+    ]);
+    expect([locks.holder("a"), locks.waits(process.pid)]).toEqual([null, false]);
   });
 });
 
@@ -254,7 +282,10 @@ describe.skipIf(NONE)("LockFile", () => {
         const key = newKey();
         const held = holder.tryLock(key);
         const forever = [undefined, -1, Number.NaN, 2 ** 31].map((timeoutMs) => locks.lock(key, { timeoutMs }));
-        const timed = [await locks.lock(key, { timeoutMs: 0 }), await locks.lock(key, { timeoutMs: 5 })];
+        const timed = [
+          await locks.lock(key, { timeoutMs: 0, orState }),
+          await locks.lock(key, { timeoutMs: 5, orState }),
+        ];
         expect([held.state, ...timed.map((lock) => lock.state), ...look(key)]).toEqual([
           "held",
           "busy",
@@ -285,11 +316,14 @@ describe.skipIf(NONE)("LockFile", () => {
   });
 
   describe("signal", () => {
-    it("rejects with its reason and holds nothing: before, while waiting, and as the lock is granted", async () => {
+    it("ends the wait and holds nothing: before, while waiting, and as the lock is granted", async () => {
       const reason = new Error("enough");
       const key = newKey();
-      await expect(locks.lock(key, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
-      expect(look(key)).toEqual(FREE);
+      const refused = ["ABORT_ERR", "busy", `cannot lock '${key}': its wait was aborted`, reason];
+      const before = { signal: AbortSignal.abort(reason), onWait: () => expect.unreachable() };
+      expect(await refusal(() => locks.lock(key, before))).toEqual(refused);
+      expect(await refusal(() => locks.lockAll([key], before))).toEqual(refused);
+      expect([(await locks.lock(key, { ...before, orState })).state, look(key)]).toEqual(["busy", FREE]);
       for (const holder of [locks, other]) {
         for (const when of ["waiting", "before the grant", "after the grant"]) {
           const abort = new AbortController();
@@ -302,7 +336,7 @@ describe.skipIf(NONE)("LockFile", () => {
           if (when === "before the grant") {
             held.release();
           }
-          await expect(wait).rejects.toBe(reason);
+          expect(await refusal(() => wait)).toEqual(refused);
           held.release();
           expect(look(key)).toEqual(FREE);
         }
@@ -318,13 +352,16 @@ describe.skipIf(NONE)("LockFile", () => {
       const held = await locks.lock(key, options);
       expect(calls).toEqual([]);
       const wait = locks.lock(key, options);
-      await locks.lock(key, { ...options, timeoutMs: 0 });
+      await locks.lock(key, { ...options, timeoutMs: 0, orState });
       expect(calls).toEqual([process.pid]);
       const thrown = new Error("no");
       const throws = (): never => {
         throw thrown;
       };
       await expect(locks.lock(key, { onWait: throws })).rejects.toBe(thrown);
+      const abort = new AbortController();
+      const aborts = { signal: abort.signal, onWait: () => abort.abort(thrown) };
+      expect((await refusal(() => locks.lock(key, aborts)))[0]).toBe("ABORT_ERR");
       held.release();
       (await wait).release();
       expect(look(key)).toEqual(FREE);
@@ -383,12 +420,15 @@ describe.skipIf(NONE)("LockFile", () => {
       expect([value, thrown, seen, look(key)]).toEqual([7, error, ["held", TAKEN, FREE], FREE]);
     });
 
-    it("calls without the lock too, for the caller to decide", async () => {
+    it("throws where it has no lock, the call not made; or makes it for the caller to decide", async () => {
       const key = newKey();
       const held = locks.tryLock(key);
-      const missing = new LockFile(join(ROOT, "missing", "locks"));
-      expect(await locks.run(key, { timeoutMs: 1 }, (lock) => lock.state)).toBe("busy");
-      expect(await missing.run(key, (lock) => lock.state)).toBe("unavailable");
+      const none = new LockFile(join(PATH, "locks"));
+      const never = (): never => expect.unreachable();
+      expect((await refusal(() => locks.run(key, { timeoutMs: 1 }, never)))[0]).toBe("ETIMEDOUT");
+      expect((await refusal(() => none.run(key, never)))[0]).toBe("ENOTDIR");
+      expect(await locks.run(key, { timeoutMs: 1, orState }, (lock) => lock.state)).toBe("busy");
+      expect(await none.run(key, { orState }, (lock) => lock.state)).toBe("unavailable");
       expect(held.state).toBe("held");
       held.release();
       // @ts-expect-error deliberate wrong call
@@ -412,13 +452,16 @@ describe.skipIf(NONE)("LockFile", () => {
       expect(look(key)).toEqual(FREE);
     });
 
-    it("is busy after timeoutMs, and at once for a lock of its own thread", () => {
+    it("is busy after timeoutMs, and at once for a lock of its own thread", async () => {
       const key = newKey();
       const held = other.tryLock(key);
       const started = performance.now();
-      expect([locks.lockSync(key, { timeoutMs: 0 }).state, locks.lockSync(key, { timeoutMs: 70 }).state]).toEqual([
+      expect(locks.lockSync(key, { timeoutMs: 0, orState }).state).toBe("busy");
+      expect(await refusal(() => locks.lockSync(key, { timeoutMs: 70 }))).toEqual([
+        "ETIMEDOUT",
         "busy",
-        "busy",
+        `cannot lock '${key}': another still has it after 70 ms`,
+        undefined,
       ]);
       expect(performance.now() - started).toBeGreaterThanOrEqual(70);
       held.release();
@@ -426,12 +469,17 @@ describe.skipIf(NONE)("LockFile", () => {
 
       const own = locks.lockSync(key);
       let waits = 0;
-      expect(locks.lockSync(key, { onWait: () => ++waits }).state).toBe("busy");
+      expect(await refusal(() => locks.lockSync(key, { onWait: () => ++waits }))).toEqual([
+        "EDEADLK",
+        "busy",
+        `cannot lock '${key}': this thread has it already`,
+        undefined,
+      ]);
       expect([own.state, waits]).toEqual(["held", 0]);
       own.release();
 
       const linked = new LockFile(join(ROOT, "link", "locks")).lockSync(key);
-      expect(locks.lockSync(key, { timeoutMs: 1000, onWait: () => ++waits }).state).toBe("busy");
+      expect(locks.lockSync(key, { timeoutMs: 1000, onWait: () => ++waits, orState }).state).toBe("busy");
       expect([linked.state, waits]).toEqual(["held", 0]);
       linked.release();
     });
@@ -451,7 +499,7 @@ describe.skipIf(NONE)("LockFile", () => {
       const held = [other.tryLock(key), other.tryLock(next)];
       expect(cut()).toBe(true);
       held[0]?.release();
-      expect(locks.lockSync(next, { timeoutMs: 5 }).state).toBe("busy");
+      expect(locks.lockSync(next, { timeoutMs: 5, orState }).state).toBe("busy");
       expect([held[1]?.state, look(key)]).toEqual(["held", FREE]);
       held[1]?.release();
 
@@ -490,14 +538,17 @@ describe.skipIf(NONE)("LockFile", () => {
         const abort = new AbortController();
         const aborted = locks.lockAll([a, b], { signal: abort.signal });
         abort.abort(reason);
-        await expect(aborted).rejects.toBe(reason);
+        expect((await refusal(() => aborted))[3]).toBe(reason);
         const calls: (number | null)[] = [];
         const busy = [
-          await locks.lockAll([a, b], { timeoutMs: 5, onWait: (pid) => calls.push(pid) }),
-          await locks.lockAll([a, b], { timeoutMs: 0 }),
+          await locks.lockAll([a, b], { timeoutMs: 5, onWait: (pid) => calls.push(pid), orState }),
+          await locks.lockAll([a, b], { timeoutMs: 0, orState }),
         ];
         const states = busy.map((lock) => lock.state);
         expect([...states, calls, look(free), look(taken)]).toEqual(["busy", "busy", [process.pid], FREE, TAKEN]);
+        const told = `cannot lock '${taken}': another still has it after 0 ms`;
+        expect((await refusal(() => locks.lockAll([a, b], { timeoutMs: 0 })))[2]).toBe(told);
+        expect(look(free)).toEqual(FREE);
         held.release();
       }
       const none = await locks.lockAll([]);
@@ -508,7 +559,7 @@ describe.skipIf(NONE)("LockFile", () => {
       const pair = [newKey(), newKey()];
       for (const first of pair) {
         const held = pair.map((key) => locks.tryLock(key));
-        const all = locks.lockAll(pair, { timeoutMs: 30 });
+        const all = locks.lockAll(pair, { timeoutMs: 30, orState });
         spin(35);
         held[pair.indexOf(first)]?.release(); // when it is the one waited for: granted, with no time left for the other
         expect(await Promise.race([all.then((lock) => lock.state), nap(25)])).toBe("busy");
@@ -585,13 +636,16 @@ describe.skipIf(NONE)("LockFile", () => {
     const gone = { path: join(folder, "gone", "work.lock") };
     const refused = [
       locks.tryLock(gone),
-      await locks.lock(gone),
-      locks.lockSync(gone),
-      await locks.lockAll(["a", gone]),
+      await locks.lock(gone, { orState }),
+      locks.lockSync(gone, { orState }),
+      await locks.lockAll(["a", gone], { orState }),
     ];
     expect(refused.map((lock) => [lock.state, lock.error?.code, lock.error?.path])).toEqual(
       Array(4).fill(["unavailable", "ENOENT", join(folder, "gone")]),
     );
+    const [error] = refused.map((lock) => lock.error);
+    const thrown = await refusal(() => locks.lock(gone));
+    expect(thrown).toEqual(["ENOENT", "unavailable", `cannot lock '${gone.path}': ${error?.message}`, error]);
     expect([look("a"), locks.holder(gone)]).toEqual([FREE, null]);
     // @ts-expect-error deliberate wrong type
     expect(() => locks.tryLock({ path: 5 })).toThrow(TypeError);
@@ -666,8 +720,8 @@ describe.skipIf(NONE)("LockFile", () => {
       (await all).release();
       expect(waits()).toEqual([false, false]);
       const again = other.tryLock(b);
-      told.lockSync(b, { timeoutMs: 1 });
-      await told.lock(b, { timeoutMs: 1 });
+      told.lockSync(b, { timeoutMs: 1, orState });
+      await told.lock(b, { timeoutMs: 1, orState });
       expect(() => runInNewContext("f()", { f: () => told.lockSync(b) }, { timeout: 5 })).toThrow(/timed out/);
       expect(waits()).toEqual([false, false]);
       again.release();
@@ -711,7 +765,7 @@ describe.skipIf(NONE)("LockFile", () => {
     expect(copies[0]?.constructor).not.toBe(copies[1]?.constructor);
     const key = newKey();
     const held = locks.tryLock(key);
-    const waits = copies.map((copy, i) => copy.lock(key, { timeoutMs: i === 0 ? -1 : 5 }));
+    const waits = copies.map((copy, i) => copy.lock(key, { timeoutMs: i === 0 ? -1 : 5, orState }));
     expect((await waits[1])?.state).toBe("busy");
     held.release();
     const lock = await waits[0];
@@ -761,7 +815,7 @@ describe.skipIf(NONE)("LockFile", () => {
       const waits = [mine.lock("a"), mine.lock("a")];
       rmSync(join(ROOT, "old"), { recursive: true, force: true });
       go();
-      const refused = [mine.tryLock("b"), await mine.lock("b")];
+      const refused = [mine.tryLock("b"), await mine.lock("b", { orState })];
       expect(refused.map((lock) => [lock.state, lock.error?.code])).toEqual(Array(2).fill(["unavailable", "ENOENT"]));
       held.release();
       const next = await waits[0];
@@ -789,7 +843,7 @@ describe.skipIf(NONE)("LockFile", () => {
       const others = links.slice(1).map((link) => new LockFile(join(link, "locks")));
       const old = here?.tryLock("a");
       const taken = there?.tryLock("a");
-      const waits = [mine.lock("a"), ...[mine, ...others].map((each) => each.lock("a", { timeoutMs: 40 }))];
+      const waits = [mine.lock("a"), ...[mine, ...others].map((each) => each.lock("a", { timeoutMs: 40, orState }))];
       lead("there");
       old?.release();
       const ended = (await Promise.all(waits.slice(1))).map((each) => each.state);
@@ -801,20 +855,37 @@ describe.skipIf(NONE)("LockFile", () => {
     });
   });
 
+  it("makes the folders its file lacks, closed to other users", () => {
+    const [above, folder] = [join(ROOT, "made"), join(ROOT, "made", "deep")];
+    const made = new LockFile(join(folder, "locks"));
+    expect([made.holder("a"), existsSync(above)]).toEqual([null, false]);
+    const lock = made.tryLock("a");
+    expect([lock.state, ...[above, folder].map((path) => statSync(path).mode & 0o777)]).toEqual(["held", 0o700, 0o700]);
+    lock.release();
+  });
+
   it("is unavailable, never busy, where no lock can be had, and throws for a wrong call alone", async () => {
     const at = (path: string) => new LockFile(path);
-    const missing = join(ROOT, "missing", "locks");
+    const under = join(PATH, "locks"); // below a file
     const errors = [
-      at(missing).tryLock("a"),
-      await at(missing).lock("a"),
-      at(missing).lockSync("a"),
-      await at(missing).lockAll(["a", "b"]),
+      at(under).tryLock("a"),
+      await at(under).lock("a", { orState }),
+      at(under).lockSync("a", { orState }),
+      await at(under).lockAll(["a", "b"], { orState }),
       at(ROOT).tryLock("a"),
     ].map((lock) => [lock.state, lock.error?.code, lock.error?.syscall, lock.error?.path]);
     expect(errors).toEqual([
-      ...Array(4).fill(["unavailable", "ENOENT", "lock", missing]),
+      ...Array(4).fill(["unavailable", "ENOTDIR", "lock", under]),
       ["unavailable", "EISDIR", "lock", ROOT],
     ]);
+    for (const call of [() => at(under).lock("a"), () => at(under).lockSync("a"), () => at(under).lockAll(["a"])]) {
+      expect(await refusal(call)).toEqual([
+        "ENOTDIR",
+        "unavailable",
+        `cannot lock 'a': ENOTDIR: not a directory, lock '${under}'`,
+        expect.objectContaining({ code: "ENOTDIR", path: under }),
+      ]);
+    }
     // @ts-expect-error deliberate wrong type
     const wrong: string = 5;
     expect(() => new LockFile(wrong)).toThrow(TypeError);
