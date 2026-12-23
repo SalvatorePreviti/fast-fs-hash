@@ -42,6 +42,8 @@ namespace fast_fs_hash {
      * it: past it a change waits, a larger one to be alone. Eight of 37 MB: 128 MiB takes 30 MB more than 64, which
      * made the call 1.3 to 1.4 times longer, and is as fast as 256. */
     GIT_LIMIT_DIFF_ROOM,
+    /** The bytes past which a pack being written is ended and another begun, as it is held whole until then. */
+    GIT_LIMIT_PACK,
     GIT_LIMIT_COUNT,
   };
 
@@ -56,6 +58,7 @@ namespace fast_fs_hash {
     uint64_t{16} << 20,
     uint64_t{4} << 20,
     uint64_t{128} << 20,
+    uint64_t{64} << 20,
   };
 
   /** The limits in force: the shipped ones but in a test, which sets them small (gitLimitsForTests, in a process of
@@ -70,8 +73,9 @@ namespace fast_fs_hash {
     GIT_LIMITS_SHIPPED[6],
     GIT_LIMITS_SHIPPED[7],
     GIT_LIMITS_SHIPPED[8],
+    GIT_LIMITS_SHIPPED[9],
   };
-  static_assert(GIT_LIMIT_COUNT == 9, "git_limits_ starts each at its shipped value");
+  static_assert(GIT_LIMIT_COUNT == 10, "git_limits_ starts each at its shipped value");
 
   /** The limit `which` in force. */
   inline uint64_t git_limit_(GitLimit which) noexcept { return git_limits_[which].load(std::memory_order_relaxed); }

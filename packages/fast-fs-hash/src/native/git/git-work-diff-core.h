@@ -537,7 +537,7 @@ namespace fast_fs_hash {
         }
         return pathspecs == nullptr || pathspecs->told();
       }
-      GitUntrackedOptions lost{.everything = false};
+      GitUntrackedOptions lost{.everything = false, .added = true, .indexed = true};
       for (const GitDiffRecord & record : staged.list) {
         std::string name(staged.nameOf(record));
         const bool other = record.fromMode != GIT_MODE_GITLINK;

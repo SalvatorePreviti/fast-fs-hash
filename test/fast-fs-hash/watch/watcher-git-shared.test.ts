@@ -729,7 +729,8 @@ describe("the memory a Watcher tells JS of", () => {
       expect(keeping(moved).isIgnoredSync([`${moved}/sub/name7`])).toEqual([true]);
       // Before any await, as the watcher lets the old tree's go at a tick
       expect(binding.externalMemoryForTests() - one, "a copy of each tree's").toBeGreaterThan(LINES * 40);
-      await expect.poll(async () => Math.abs((await external()) - one)).toBeLessThan(LINES * 20);
+      // The root check comes each half second, later on a busy machine
+      await expect.poll(async () => Math.abs((await external()) - one), { timeout: 10_000 }).toBeLessThan(LINES * 20);
     },
   );
 });

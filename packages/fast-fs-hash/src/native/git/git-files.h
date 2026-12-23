@@ -1398,12 +1398,10 @@ namespace fast_fs_hash {
 #ifndef _WIN32
       if (!this->acrossFilesystem_) {
         if (!this->volume_) {
-          const GitFileStamp root = git_stamp_(this->root_, false, true);
+          const GitFileStamp root = this->stampOf_(this->root_.size());
           this->volume_ = root.present ? root.mtime : NO_VOLUME;  // a folder's mtime holds its volume
         }
-        if (
-          *this->volume_ != NO_VOLUME && git_stamp_(this->root_.substr(0, parent), false, true).mtime != *this->volume_
-        ) {
+        if (*this->volume_ != NO_VOLUME && this->stampOf_(parent).mtime != *this->volume_) {
           return 0;
         }
       }
@@ -1411,7 +1409,24 @@ namespace fast_fs_hash {
       return parent;
     }
 
+    /** Whether `root[0, length)` is a link, or maybe one where it is not there: asked of the disk only where up() did
+     *  not ask it. */
+    bool isLink(size_t length) const {
+      return length >= this->asked_ ? std::ranges::find(this->links_, length) != this->links_.end()
+                                    : git_is_link_(this->root_.substr(0, length));
+    }
+
    private:
+    GitFileStamp stampOf_(size_t length) {
+      bool plain = false;
+      const GitFileStamp stamp = git_entry_stamp_(this->root_.substr(0, length), &plain);
+      this->asked_ = length;
+      if (!plain) [[unlikely]] {
+        this->links_.push_back(length);
+      }
+      return stamp;
+    }
+
     static constexpr uint64_t NO_VOLUME = ~uint64_t{0};  // a root not there yet: no volume compared, as git would not
 
     // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members): lives on its caller's stack only
@@ -1419,6 +1434,8 @@ namespace fast_fs_hash {
     size_t ceiling_;
     bool acrossFilesystem_;
     std::optional<uint64_t> volume_;  // root_'s, once asked
+    size_t asked_ = SIZE_MAX;  // stampOf_ was given this length and the longer ones
+    std::vector<size_t> links_;  // of those, the ones not known to be plain
   };
 
   /** What a ref file or HEAD holds, its line end dropped. */

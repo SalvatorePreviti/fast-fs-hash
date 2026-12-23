@@ -18,6 +18,7 @@
 #include "git/git-repository-core.h"
 #include "git/git-revision-core.h"
 #include "git/git-tree-core.h"
+#include "git/git-write-objects-core.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -452,10 +453,54 @@ namespace fast_fs_hash {
     bool told = false;
   };
 
+  /** (handle, types[], bodies[]) → string, the ids one after the other | [code, message] | null; types: GIT_OBJECT_* */
+  struct GitWriteObjectsCall : GitCall {
+    explicit GitWriteObjectsCall(const Napi::CallbackInfo & info) {
+      const auto types = info[1].As<Napi::Array>();
+      const auto bodies = info[2].As<Napi::Array>();
+      this->objects.resize(types.Length());
+      for (uint32_t i = 0; i < types.Length(); ++i) {
+        uint8_t * bytes = nullptr;
+        size_t size = 0;
+        if (!fsh_get_bytes(info.Env(), bodies.Get(i), "writeObjects: data must be a Uint8Array", bytes, size))
+          [[unlikely]] {
+          return;
+        }
+        GitNewObject & object = this->objects[i];
+        object.type = static_cast<uint8_t>(git_number_(types.Get(i)));
+        object.text.append(GIT_TYPE_NAMES[object.type]).append(" ").append(std::to_string(size)).append(1, '\0');
+        object.head = object.text.size();
+        object.text.append(reinterpret_cast<const char *>(bytes), size);  // a copy: the caller may change its own
+      }
+    }
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      this->told = git_write_objects_run(repository, this->objects, this->answer);
+    }
+
+    Napi::Value result(Napi::Env env) const {
+      if (!this->told) {
+        return env.Null();
+      }
+      if (this->answer.failure.empty()) [[likely]] {
+        return Napi::String::New(env, this->answer.ids);
+      }
+      auto failure = Napi::Array::New(env, 2);
+      failure.Set(0U, Napi::String::New(env, this->answer.code));
+      failure.Set(1U, Napi::String::New(env, this->answer.failure));
+      return failure;
+    }
+
+    std::vector<GitNewObject> objects;
+    GitWriteAnswer answer;
+    bool told = false;
+  };
+
   static void git_history_exports(Napi::Object & exports) {
     using For = GitRevisions::For;
     git_export_<GitHistoryCall<git_resolve_call_, GIT_REV_PARSE>>(exports, "gitResolve");
     git_export_<GitReadCall>(exports, "gitRead");
+    git_export_<GitWriteObjectsCall>(exports, "gitWriteObjects");
     git_export_<GitHistoryCall<git_tree_call_, GIT_REV_LIST, git_revisions_refusal_<0, 1>>>(exports, "gitTree");
     constexpr auto pair = git_revisions_refusal_<0, 2>;
     git_export_<GitHistoryCall<git_pair_call_<git_merge_bases_ask_>, GIT_REV_LIST, pair>>(exports, "gitMergeBases");
