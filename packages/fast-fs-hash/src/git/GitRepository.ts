@@ -490,7 +490,7 @@ function diffFormat(options: GitDiffOptions | undefined): number {
 
 const NATIVE_WORK_TREE = 0;
 
-const REPOSITORY_OPTIONS: readonly string[] = ["root", "env", "revalidate", "filters"];
+const REPOSITORY_OPTIONS: readonly string[] = ["root", "env", "revalidate", "filters", "onNull"];
 const NATIVE_INDEX = 1;
 const NATIVE_REVISION = 2;
 const NATIVE_INDEX_AND_WORK_TREE = 3;
