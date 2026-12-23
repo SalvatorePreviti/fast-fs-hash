@@ -103,6 +103,15 @@ namespace fast_fs_hash {
                              : std::nullopt;
   }
 
+  /** Whether git drops the change with --ignore-submodules=all, before it looks for renames: a submodule on each side
+   *  it has one, but for an unmerged one. One not settled yet, of status 0, is a file's. */
+  inline bool git_diff_of_links_(const GitDiffRecord & record) noexcept {
+    const auto link = [](uint32_t mode) {
+      return mode == GIT_MODE_GITLINK || mode == 0;
+    };
+    return record.status != 0 && record.status != 'U' && link(record.fromMode) && link(record.toMode);
+  }
+
   /** What git diff compares a tree with: each value is the JS side's number for it. */
   enum class GitDiffSide : uint8_t { WORK_TREE, INDEX, REVISION };
 
@@ -1145,10 +1154,11 @@ namespace fast_fs_hash {
       // between revisions it converts none
       config.unread = config.unread || (side != GitDiffSide::REVISION && git_filter_refused_(key, value));
     }
-    // git dies on a value it does not know, whatever is asked for
-    config.algorithm = algorithm && options.algorithm ? options.algorithm
-      : settings->systemKnown                         ? algorithm
-                                                      : std::nullopt;
+    // None has nothing counted: git dies on a value it does not know, whatever is asked for, and the system's file may
+    // set more than the algorithm
+    config.algorithm = settings->systemKnown && algorithm && options.algorithm ? options.algorithm
+      : settings->systemKnown                                                  ? algorithm
+                                                                               : std::nullopt;
     if (order.path) {
       git_diff_order_(*order.path, config);
     }
@@ -1443,17 +1453,6 @@ namespace fast_fs_hash {
    *  can tell. */
   using GitDiffCounted = std::function<bool(std::span<const uint32_t>)>;
 
-  /** Has nothing told of a change git drops with --ignore-submodules=all, before it looks for renames: any of a
-   *  submodule but one that a file becomes or became, or that is unmerged. */
-  inline void git_diff_pass_link_(GitDiffRecord & record) noexcept {
-    const bool from = record.fromMode == GIT_MODE_GITLINK;
-    const bool to = record.toMode == GIT_MODE_GITLINK;
-    if (record.status != 'U' && ((from && to) || (from && record.toMode == 0) || (to && record.fromMode == 0))) {
-      record.fromMode = record.toMode = 0;  // no rename's side
-      record.moved = true;
-    }
-  }
-
   /** Writes `changes`, all there are, into `out`, those that are renames as such where the options ask, the lines
    *  counted where the format has them (on `pool`, null: on this thread); false where only git can tell. `disk`:
    *  GitRenames'; `counted`, null: nothing to read. */
@@ -1469,9 +1468,6 @@ namespace fast_fs_hash {
     GitDiffAnswer & out
   ) {
     out.text = options.format == GIT_DIFF_PATCH || options.format == GIT_DIFF_RECORDS_PATCH;
-    if (options.submodules == GitSubmoduleIgnore::ALL) {
-      std::ranges::for_each(changes.list, git_diff_pass_link_);
-    }
     const bool paired = GitRenames::pairs(changes, options.detect);
     if (!git_diff_renames_(repository, objects, options, config.unread, changes, disk)) {
       return false;
@@ -1565,10 +1561,15 @@ namespace fast_fs_hash {
         config.orderUnread || this->options_.submodules == GitSubmoduleIgnore::ALL
       ) {
         GitDiffRecords changes;
-        return this->collect(changes) &&
-          git_diff_write_(
-                 this->repository_, this->objects_, this->options_, config, changes, nullptr, nullptr, pool, out
-          );
+        if (!this->collect(changes)) {
+          return false;
+        }
+        if (this->options_.submodules == GitSubmoduleIgnore::ALL) {
+          std::erase_if(changes.list, git_diff_of_links_);
+        }
+        return git_diff_write_(
+          this->repository_, this->objects_, this->options_, config, changes, nullptr, nullptr, pool, out
+        );
       }
       GitDiffWriter writer(this->options_, this->store_->oidSize(), out.bytes);
       this->writer_ = &writer;

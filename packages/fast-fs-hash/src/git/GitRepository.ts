@@ -1174,7 +1174,7 @@ export class GitRepository {
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
    * one on disk; from the index it is a `U`, then the change of our side of it, where there is one, whose hunks and
    * patch are those of `git diff --ours`: the combined patch (`diff --cc`) git shows unasked is not given. A
-   * submodule is changed by another commit checked out, or by changes in it but for untracked files.
+   * submodule is changed by another commit checked out, or by changes in it, by default but for untracked files.
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
@@ -1679,7 +1679,7 @@ export class GitRepository {
 
   /**
    * The commits {@link log} gives, each with the files it changed, as `git log --name-status -z --no-renames
-   * --ignore-submodules=<ignoreSubmodules>` tells them, or with `renames` `-M -l0`: of a commit with no parent (one a shallow
+   * --ignore-submodules=untracked` tells them, or with `renames` `-M -l0`: of a commit with no parent (one a shallow
    * clone was cut at too) every file, added; of a merge none, but with `firstParent` what differs from its first
    * parent. Files are in the order of {@link diff}, by `diff.orderFile` too; the rest of git's `log.*` and `diff.*`
    * config changes nothing but by a value git refuses, in the user's files too. It costs a {@link diff} of two trees

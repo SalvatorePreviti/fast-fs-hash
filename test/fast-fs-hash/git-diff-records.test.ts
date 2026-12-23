@@ -382,7 +382,10 @@ describe.each(BOTH_FORMATS)("the records of a diff are git's, in %s:", (_, forma
     for (const [options, listed] of [
       [{ untracked: ["dropped", "now"], folders: ["dropped", "gone"] }, "Ddropped ?dropped Dgone"],
       [{ pathspecs: ["mo*"] }, "Dmodule ?module Dmoved ?moved"],
-      [{ pathspecs: ["module/"] }, "Dmodule"], // what git diff lists, and ls-files --others does not
+      // What git diff lists, and ls-files --others does not
+      [{ pathspecs: ["module/"] }, "Dmodule"],
+      [{ untracked: ["module"], pathspecs: ["module/"] }, "Dmodule"],
+      [{ untracked: ["module"], folders: ["module/"] }, "Dmodule"],
       [{ filter: "D" }, "Ddropped Dedited Dgone Dmodule Dmoved Dold.log"],
     ] as const) {
       const told = repository.diffRecordsSync({ untracked: true, untrackedApart: true, ...options });
@@ -424,6 +427,25 @@ describe.each(BOTH_FORMATS)("the records of a diff are git's, in %s:", (_, forma
         expect(part?.startsWith("diff --git a/z b/z\n") ?? !text).toBe(true);
       }
       expect(repository.diffRecordsSync({ untracked: true }), "as git diff fails").toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "an untracked file in a folder the user may list and not enter, apart: named as unread, a plain file by its mode",
+    () => {
+      const dir = cases.repo({ a: "1\n" }, ...format);
+      cases.puts(dir, { "d/f": "1\n", z: "1\n" });
+      chmodSync(`${dir}/d`, 0o444);
+      try {
+        expect(cases.git(dir, "status", "--porcelain", "-uall")).toBe("?? d/f\n?? z");
+        const told = cases.repository(dir).diffRecordsSync({ untracked: true, untrackedApart: true });
+        expect(told?.files.map((file) => [file.path, file.untracked, file.unread, file.newMode])).toEqual([
+          ["d/f", true, true, 0o100644],
+          ["z", true, false, 0o100644],
+        ]);
+      } finally {
+        chmodSync(`${dir}/d`, 0o755);
+      }
     },
   );
 

@@ -1002,23 +1002,23 @@ const unstaged = await repository.diff({ from: { index: true }, format: "name-on
 const between = await repository.diff({ from: "v1", to: "v2", folders: ["packages/a"] });
 ```
 
-| Option             | Default       | Meaning                                                                                                                                              |
-| ------------------ | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `from`             | `"HEAD"`      | the old side: a revision, or `{ index: true }` for what is not staged, as `git diff` with no revision                                                |
-| `mergeBase`        | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                                                                 |
-| `to`               | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                                                    |
-| `untracked`        | `false`       | a revision against the work tree: files git neither tracks nor ignores are added, as by `git add -N`; a list of names: those at or below one         |
-| `format`           | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
-| `context`          | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                 |
-| `algorithm`        | as configured | `--diff-algorithm`: `"myers"`, `"minimal"`, `"patience"` or `"histogram"`, whatever `diff.algorithm` and a file's driver say                         |
-| `binary`           | `false`       | `--binary`, for `"patch"`: a binary file's data too, which `git apply` takes back, forward and `-R`                                                  |
-| `srcPrefix`        | `"a/"`        | `--src-prefix`, for `"patch"` and `diffRecords`: what stands before the old side's name, whatever the config has                                     |
-| `dstPrefix`        | `"b/"`        | `--dst-prefix`: before the new side's                                                                                                                |
-| `ignoreSubmodules` | `"untracked"` | `--ignore-submodules`: `"none"`, `"untracked"`, `"dirty"` or `"all"`, which tells no change of one                                                   |
-| `filter`           | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                         |
-| `renames`          | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                                                         |
-| `folders`          | everything    | files and folders, literal names from the top or absolute ones in the work tree, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
-| `pathspecs`        | everything    | [git's pathspecs](#git-pathspecs), as after `--` in `git diff`; not beside `folders`                                                                 |
+| Option             | Default       | Meaning                                                                                                                                                              |
+| ------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `from`             | `"HEAD"`      | the old side: a revision, or `{ index: true }` for what is not staged, as `git diff` with no revision                                                                |
+| `mergeBase`        | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                                                                                 |
+| `to`               | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                                                                    |
+| `untracked`        | `false`       | a revision against the work tree: files git neither tracks nor ignores are added, as by `git add -N`; a list of names: those at or below one                         |
+| `format`           | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                                 |
+| `context`          | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                                 |
+| `algorithm`        | as configured | `--diff-algorithm`: `"myers"`, `"minimal"`, `"patience"` or `"histogram"`, whatever `diff.algorithm` and a file's driver say                                         |
+| `binary`           | `false`       | `--binary`, for `"patch"`: a binary file's data too, which `git apply` takes back, forward and `-R`                                                                  |
+| `srcPrefix`        | `"a/"`        | `--src-prefix`, for `"patch"` and `diffRecords`: what stands before the old side's name, whatever the config has                                                     |
+| `dstPrefix`        | `"b/"`        | `--dst-prefix`: before the new side's                                                                                                                                |
+| `ignoreSubmodules` | `"untracked"` | `--ignore-submodules`: `"none"`, `"untracked"`, `"dirty"` or `"all"`, any change of one but where the index or a revision has a file made a submodule or the reverse |
+| `filter`           | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                                         |
+| `renames`          | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                                                                         |
+| `folders`          | everything    | files and folders, literal names from the top or absolute ones in the work tree, `.`, `..` and empty parts taken off as git does; `[]` lists nothing                 |
+| `pathspecs`        | everything    | [git's pathspecs](#git-pathspecs), as after `--` in `git diff`; not beside `folders`                                                                                 |
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, or as `ignoreSubmodules` says, whatever the config has, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
@@ -1040,7 +1040,7 @@ a file so converted;
 `"hunks"` also for a submodule where the last value of
 `diff.submodule` git knows is `diff` (under `log` a submodule has no hunks).
 
-The lines are found by the algorithm `diff.algorithm` names (`myers`, `minimal`, `patience` or `histogram`) or
+The lines are found by the algorithm `algorithm` says, else the one `diff.algorithm` names (`myers`, `minimal`, `patience` or `histogram`) or
 `diff.<driver>.algorithm` does for a file's `diff` attribute, which git then keeps for the files after it. Those of
 `histogram` are git 2.54's and later, which looks again for equal lines in a hunk it moved.
 

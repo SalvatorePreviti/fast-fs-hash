@@ -91,6 +91,9 @@ namespace fast_fs_hash {
         return false;
       }
       this->list_();
+      if (this->options_.submodules == GitSubmoduleIgnore::ALL) {
+        this->dropLinks_();
+      }
       if (!this->readFiles_(Step::COMPARE, this->filesOf_(false)) || !this->name_()) {
         return false;
       }
@@ -329,11 +332,11 @@ namespace fast_fs_hash {
         return;
       }
       GitWorkStat st;  // a link's own, whose target may be what is not to be read
-      if (
-        git_status_lstat_(path, this->work_.judge(0).folders, st, nullptr) == GIT_STATUS_CLEAN && !st.link && !st.other
-      ) {
+      const uint8_t code = git_status_lstat_(path, this->work_.judge(0).folders, st, nullptr);
+      const bool hidden = code == GIT_STATUS_DENIED;  // in a folder not to be entered: what it is cannot be known
+      if (hidden || (code == GIT_STATUS_CLEAN && !st.link && !st.other)) {
         this->files_.pop_back();
-        record.toMode = git_work_mode_(st, 0, this->settings_().config);
+        record.toMode = hidden ? 0100644 : git_work_mode_(st, 0, this->settings_().config);
         record.status = 'A';
         record.unread = true;
       }
@@ -563,7 +566,7 @@ namespace fast_fs_hash {
         return pathspecs == nullptr || pathspecs->told();
       }
       if (this->options_.apart) {
-        return true;  // what is there now is a change of its own
+        return true;  // what is there now is a change of its own: list_ asks none of those
       }
       GitUntrackedOptions lost{.everything = false, .added = true, .indexed = true};
       for (const GitDiffRecord & record : staged.list) {
@@ -621,7 +624,7 @@ namespace fast_fs_hash {
           }
           const GitDiffRecord * const old = takesStaged ? &*nextStaged++ : nullptr;
           if (!anyUntracked || second != next || (apart && takesStaged)) {
-            if (!this->retaken_.contains(std::string(next))) {
+            if (apart || !this->retaken_.contains(std::string(next))) {
               this->addStaged_(*old);
             }
             continue;
@@ -666,6 +669,24 @@ namespace fast_fs_hash {
         }
       }
       others(nullptr);
+    }
+
+    /** Drops what list_ has of submodules, git_diff_of_links_', and has the rest alone say whether renames are looked
+     *  for. */
+    void dropLinks_() {
+      this->adds_ = this->deletes_ = false;
+      auto conflict = this->conflicts_.begin();  // not marked as unmerged yet
+      for (uint32_t i = 0; i < this->changes_.list.size(); ++i) {
+        GitDiffRecord & record = this->changes_.list[i];
+        if (conflict != this->conflicts_.end() && *conflict == i) {
+          ++conflict;
+        } else if (git_diff_of_links_(record)) {
+          record.status = 0;  // for settle_ to take off
+          continue;
+        }
+        this->adds_ = this->adds_ || (record.fromMode == 0 && !record.apart);
+        this->deletes_ = this->deletes_ || record.status == 'D';
+      }
     }
 
     /** GitFilterPrograms::outlived, of `record`'s file. */

@@ -247,7 +247,7 @@ export type GitUntrackedMode = "all" | "normal" | "no";
 export type GitIgnoreSubmodules = "none" | "untracked" | "dirty";
 
 /** What {@link GitRepository.diff} passes over in a submodule: as {@link GitIgnoreSubmodules}, or `"all"`, any change of
- *  one, added and deleted too, but that a file becomes or became one. */
+ *  one, added and deleted too, but where the index or a revision has a file made a submodule or the reverse. */
 export type GitDiffIgnoreSubmodules = GitIgnoreSubmodules | "all";
 
 /** Options for {@link GitRepository.changes}. */
@@ -495,7 +495,8 @@ export interface GitDiffFile {
   /** The index does not hold the new side, which `untracked` asked for: git status' `?`, not its `A`. A renamed
    *  file's too, unless {@link GitDiffRecordsOptions.untrackedApart}. */
   readonly untracked: boolean;
-  /** The user may not read this untracked file: `hunks` is empty for that, not for an empty file. With
+  /** The user may not read this untracked file: `hunks` is empty for that, not for an empty file, and in a folder the
+   *  user may not enter `newMode` is a plain file's, `0o100644`, whatever it is. With
    *  {@link GitDiffRecordsOptions.untrackedApart} alone, and never on Windows, where the answer is `null`. */
   readonly unread: boolean;
   /** None where no line changed (the mode or the name alone, an empty file), for a binary file or an unmerged one.

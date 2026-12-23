@@ -93,6 +93,7 @@ namespace fast_fs_hash {
   struct GitSubmoduleAsk {
     GitSubmoduleIgnore ignore = GitSubmoduleIgnore::NONE;
     bool always = true;  // it looks inside one at another commit too, and fails where that fails
+    bool gone = false;  // one whose folder is gone is deleted, whatever is ignored
   };
 
   class GitSubmoduleLook;
@@ -793,7 +794,7 @@ namespace fast_fs_hash {
       const bool all = this->ask_.ignore == GitSubmoduleIgnore::ALL;
       switch (kind) {
         case GitEntryKind::FOLDER: break;
-        case GitEntryKind::GONE: this->letter = all ? ' ' : 'D'; return Told::LETTER;
+        case GitEntryKind::GONE: this->letter = all && !this->ask_.gone ? ' ' : 'D'; return Told::LETTER;
         case GitEntryKind::DENIED: this->letter = GitChanges::DENIED; return Told::LETTER;
         case GitEntryKind::FILE:
           if (this->ask_.always && this->ask_.ignore < GitSubmoduleIgnore::DIRTY && git_is_link_(this->path_)) {
@@ -952,7 +953,9 @@ namespace fast_fs_hash {
         continue;
       }
       // git diff's is asked for by name, then no config has a say
-      GitSubmoduleAsk ask{.ignore = this->diff_.submodules, .always = git_diff_shows_(this->diff_.format)};
+      GitSubmoduleAsk ask{
+        .ignore = this->diff_.submodules, .always = git_diff_shows_(this->diff_.format), .gone = true
+      };
       if (!this->forDiff_) {
         ask = {.ignore = this->options_.submodules.value_or(this->config_.ignore), .always = !entry.intended()};
         if (this->options_.untracked == GIT_UNTRACKED_NO && !this->options_.submodules) {

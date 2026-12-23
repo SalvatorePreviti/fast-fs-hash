@@ -25,7 +25,7 @@ async function expectFlag(dir: string, options: GitDiffOptions, flag: string): P
 
 it("ignoreSubmodules: what git passes over of a submodule by each word, whatever is configured", async () => {
   const dir = cases.kept(() => {
-    const dir = cases.repo({ a: "1\n", became: "1\n" });
+    const dir = cases.repo({ a: "1\n", became: "1\n", vanished: "1\n" });
     for (const name of ["clean", "dirty", "file", "gone", "moved", "removed", "untracked"]) {
       const inner = `${dir}/${name}`;
       cases.git(dir, "init", "-q", inner);
@@ -37,35 +37,37 @@ it("ignoreSubmodules: what git passes over of a submodule by each word, whatever
     cases.commit(dir);
     cases.puts(dir, { a: "2\n", "dirty/f": "3\n", "moved/f": "3\n", "untracked/u": "1\n" });
     cases.git(`${dir}/moved`, "checkout", "-q", "-f", "HEAD~1");
-    cases.git(dir, "rm", "-q", "--cached", "removed", "became");
-    for (const name of ["gone", "file", "became"]) {
+    cases.git(dir, "rm", "-q", "--cached", "removed", "became", "vanished");
+    for (const name of ["gone", "file", "became", "vanished"]) {
       rmSync(`${dir}/${name}`, { recursive: true });
     }
     cases.puts(dir, { file: "1\n" });
-    cases.git(dir, "init", "-q", `${dir}/became`);
-    cases.commit(`${dir}/became`);
-    cases.git(dir, "add", "became");
+    for (const name of ["became", "vanished"]) {
+      cases.git(dir, "init", "-q", `${dir}/${name}`);
+      cases.commit(`${dir}/${name}`);
+      cases.git(dir, "add", name);
+    }
+    rmSync(`${dir}/vanished`, { recursive: true });
     cases.git(dir, "config", "diff.ignoreSubmodules", "dirty");
     return dir;
   });
   const listed = new Map<string, string>();
   for (const ignoreSubmodules of ["none", "untracked", "dirty", "all"] as const) {
     const flag = `--ignore-submodules=${ignoreSubmodules}`;
-    for (const side of [{}, { from: INDEX }, { to: INDEX }, { from: "HEAD", to: "HEAD~1" }]) {
-      for (const form of [{}, { renames: true }, { format: "numstat" }, { format: "patch" }] as const) {
-        await expectFlag(dir, { ...side, ...form, ignoreSubmodules }, flag);
-      }
-    }
+    const forms = [{}, { renames: true }, { format: "numstat" }, { format: "patch" }] as const;
+    const sides = [{}, { from: INDEX }, { to: INDEX }, { from: "HEAD", to: "HEAD~1" }];
+    const asked = sides.flatMap((side) => forms.map((form) => ({ ...side, ...form, ignoreSubmodules })));
+    await Promise.all(asked.map(async (options) => expectFlag(dir, options, flag)));
     const names = await expectFlag(dir, { format: "name-status", ignoreSubmodules }, flag);
     listed.set(ignoreSubmodules, names.split("\0").join(""));
     const records = cases.repository(dir).diffRecordsSync({ ignoreSubmodules })!;
     expect(records.files.map((file) => file.status + file.path).join("")).toBe(listed.get(ignoreSubmodules));
   }
   expect(Object.fromEntries(listed)).toEqual({
-    none: "MaTbecameMdirtyTfileDgoneMmovedDremovedMuntracked",
-    untracked: "MaTbecameMdirtyTfileDgoneMmovedDremoved",
-    dirty: "MaTbecameTfileDgoneMmovedDremoved",
-    all: "MaTbecame",
+    none: "MaTbecameMdirtyTfileDgoneMmovedDremovedMuntrackedDvanished",
+    untracked: "MaTbecameMdirtyTfileDgoneMmovedDremovedDvanished",
+    dirty: "MaTbecameTfileDgoneMmovedDremovedDvanished",
+    all: "MaTbecameDvanished",
   });
   const from = "HEAD~1";
   const without = await expectFlag(dir, { from, renames: true, ignoreSubmodules: "all" }, "--ignore-submodules=all");
@@ -81,8 +83,28 @@ it("ignoreSubmodules: all keeps an unmerged submodule, as git", async () => {
     cases.gitIn(dir, `0 ${id}\ts\n160000 ${id} 1\ts\n160000 ${id} 2\ts\n`, "update-index", "--index-info");
     return dir;
   });
-  const options = { to: INDEX, format: "name-status", ignoreSubmodules: "all" } as const;
-  expect(await expectFlag(dir, options, "--ignore-submodules=all")).toBe("U\0s\0");
+  const options = { format: "name-status", ignoreSubmodules: "all" } as const;
+  expect(await expectFlag(dir, { ...options, to: INDEX }, "--ignore-submodules=all")).toBe("U\0s\0");
+  expect(await expectFlag(dir, { ...options, from: INDEX }, "--ignore-submodules=all")).toBe("U\0s\0");
+  await expectFlag(dir, options, "--ignore-submodules=all");
+});
+
+it("ignoreSubmodules: all has a removed submodule be no rename's source: git hashes no added file for it", async () => {
+  let dir = cases.kept(() => {
+    const dir = cases.repo({ a: "1\n" });
+    const id = cases.git(dir, "rev-parse", "HEAD");
+    cases.git(dir, "update-index", "--add", "--cacheinfo", `160000,${id},s`);
+    cases.git(dir, "commit", "-qm", "s");
+    cases.git(dir, "rm", "-q", "--cached", "s");
+    cases.puts(dir, { n: "new\n" });
+    return dir;
+  });
+  const options = { renames: true, ignoreSubmodules: "all" } as const;
+  const told = cases.repository(dir).diffSync({ ...options, untracked: true });
+  dir = cases.next(dir, (dir) => {
+    cases.git(dir, "add", "--intent-to-add", "n");
+  });
+  expect(told?.toString()).toBe(await expectFlag(dir, options, "--ignore-submodules=all"));
 });
 
 it("algorithm: over the config's and over a driver's own", async () => {
