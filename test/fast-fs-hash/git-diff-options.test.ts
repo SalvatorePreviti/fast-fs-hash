@@ -75,7 +75,7 @@ it("ignoreSubmodules: what git passes over of a submodule by each word, whatever
 });
 
 it("ignoreSubmodules: all keeps an unmerged submodule, as git", async () => {
-  const dir = cases.kept(() => {
+  let dir = cases.kept(() => {
     const dir = cases.repo({ a: "1\n" });
     const id = cases.git(dir, "rev-parse", "HEAD");
     cases.git(dir, "update-index", "--add", "--cacheinfo", `160000,${id},s`);
@@ -85,6 +85,12 @@ it("ignoreSubmodules: all keeps an unmerged submodule, as git", async () => {
   });
   const options = { format: "name-status", ignoreSubmodules: "all" } as const;
   expect(await expectFlag(dir, { ...options, to: INDEX }, "--ignore-submodules=all")).toBe("U\0s\0");
+  expect(await expectFlag(dir, { ...options, from: INDEX }, "--ignore-submodules=all")).toBe("U\0s\0");
+  await expectFlag(dir, options, "--ignore-submodules=all");
+  dir = cases.next(dir, (dir) => {
+    cases.git(dir, "init", "-q", `${dir}/s`);
+    cases.commit(`${dir}/s`);
+  });
   expect(await expectFlag(dir, { ...options, from: INDEX }, "--ignore-submodules=all")).toBe("U\0s\0");
   await expectFlag(dir, options, "--ignore-submodules=all");
 });

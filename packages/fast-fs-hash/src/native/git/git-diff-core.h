@@ -1355,9 +1355,8 @@ namespace fast_fs_hash {
   /** git diff's answer. */
   struct GitDiffAnswer {
     std::string bytes;  // what the format prints; of the records' formats the patch
-    // Of the records' formats, for each file: its status, both modes, what is marked of it (1 binary, 2 untracked, 4
-    // unread, added up), the patch's bytes past its last hunk, how many hunks it has, then their numbers
-    // (GitPatchFacts)
+    // Of the records' formats, for each file: its status, both modes, its marks (1 binary, 2 untracked, 4 unread), the
+    // patch's bytes past its last hunk, how many hunks it has, then their numbers (GitPatchFacts)
     std::vector<uint32_t> numbers;
     std::string names;  // two a file, the old one's empty where it has the same, each ended by a NUL
     std::string headings;  // GitPatchFacts', of every hunk

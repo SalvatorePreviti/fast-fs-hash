@@ -675,13 +675,9 @@ namespace fast_fs_hash {
      *  for. */
     void dropLinks_() {
       this->adds_ = this->deletes_ = false;
-      auto conflict = this->conflicts_.begin();  // not marked as unmerged yet
-      for (uint32_t i = 0; i < this->changes_.list.size(); ++i) {
-        GitDiffRecord & record = this->changes_.list[i];
-        if (conflict != this->conflicts_.end() && *conflict == i) {
-          ++conflict;
-        } else if (git_diff_of_links_(record)) {
-          record.status = 0;  // for settle_ to take off
+      for (GitDiffRecord & record : this->changes_.list) {
+        if (git_diff_of_links_(record)) {
+          record.status = 0;  // for settle_ to take off, but an unmerged one, which it marks first
           continue;
         }
         this->adds_ = this->adds_ || (record.fromMode == 0 && !record.apart);
