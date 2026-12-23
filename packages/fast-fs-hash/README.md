@@ -868,6 +868,22 @@ Paths given to `status`, `blobIds`, `attribute` and `isIgnored` may lead
 to the top of the work tree through a link, as git takes them; through a link beside it to a folder below the top they
 are outside. A linked folder in the work tree `blobIds` follows, as git does.
 
+#### Git why null
+
+`onNull` is told of each call that answers `null` as a whole, just before it does: the method, and the reason.
+
+```ts
+const repository = new GitRepository({
+  root: "/repo",
+  onNull: (method, reason) => console.warn(`${method}: ${reason}`), // resetWorkTree: config core.autocrlf
+});
+```
+
+The reason starts with what stands in the way (`config` and the key where one is known, `attribute`, `index`, `in the way` and the path…); the
+rest of it is for a person or a log, and may change in any release. It is `"unknown"`, never a guess, where the call cannot
+tell: for now, in every method but `writeIndex()` and `resetWorkTree()`. What `onNull` throws goes to
+`process.emitWarning`, and the answer stays `null`.
+
 #### Git filters
 
 A file under a `filter` attribute is what `filter.<name>.clean` or `filter.<name>.process` of git's config makes of it.
@@ -993,6 +1009,8 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
 | `context`   | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                 |
 | `binary`    | `false`       | `--binary`, for `"patch"`: a binary file's data too, which `git apply` takes back, forward and `-R`                                                  |
+| `srcPrefix` | `"a/"`        | `--src-prefix`, for `"patch"` and `diffRecords`: what stands before the old side's name, whatever the config has                                     |
+| `dstPrefix` | `"b/"`        | `--dst-prefix`: before the new side's                                                                                                                |
 | `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                         |
 | `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                                                         |
 | `folders`   | everything    | files and folders, literal names from the top or absolute ones in the work tree, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
@@ -1033,18 +1051,26 @@ external programs, `textconv`):
 
 ```text
 git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U<context>
-  --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --submodule=short --no-color --no-ext-diff
-  --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
+  --inter-hunk-context=0 --src-prefix=<srcPrefix> --dst-prefix=<dstPrefix> --submodule=short --no-color
+  --no-ext-diff --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
 ```
 
-A binary file is one line, `Binary files a/<name> and b/<name> differ`. With `binary: true` the command has `--binary` and
+A binary file is one line, `Binary files <srcPrefix><name> and <dstPrefix><name> differ`. With `binary: true` the command has `--binary` and
 the file's data is there in its place, both sides', so that `git apply` gives back every byte, and `git apply -R` too:
 
 ```ts
 const backup = await repository.diff({ format: "patch", binary: true });
 ```
 
-Only that data differs from git's, as another library deflates it and finds its deltas. A file past
+With `srcPrefix` and `dstPrefix` one patch holds the changes of several repositories, each with the paths it has in the
+outer one, which `git apply` takes there. It is made without `renames`, as git writes the two names of a rename with no
+prefix:
+
+```ts
+const inside = await library.diff({ format: "patch", srcPrefix: "a/lib/", dstPrefix: "b/lib/" });
+```
+
+Only a binary file's data differs from git's, as another library deflates it and finds its deltas. A file past
 `core.bigFileThreshold` is in it like any other, as in git's; `git apply` refuses a patch of about 1 GiB.
 
 From the index an unmerged file is a `U`, then the change of your side of it, where there is one, with the patch of
@@ -1136,8 +1162,8 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 - An index that is there is never replaced, nor one git is about to write: both throw an `Error` with the `code`
   `"EEXIST"`. To write another, remove the index first. The index's folder must be there: none is made (`"ENOENT"`).
 - Write the objects first: an entry whose blob is not in the repository throws a `TypeError` before anything is written,
-  as does a path git refuses. A submodule's commit need not be there. Where a tree, or one of a folder in it, is gone
-  that a partial clone may fetch, the answer is `null` and nothing is written.
+  as does a path git refuses. A submodule's commit need not be there. Where a tree, one of a folder in it or
+  an entry's blob is gone that a partial clone may fetch, the answer is `null` and nothing is written.
 - For now it is for a repository you have just made, as `writeObjects()` is: `core.sharedRepository` and a sparse
   checkout are not followed, and a file only a filter's program can tell looks changed until `git status` or
   `git update-index --refresh` has asked it.
@@ -1159,6 +1185,7 @@ if (repository.resetWorkTreeSync(commit) === null) {
   encodings, submodules, a sparse checkout, an index that is split or of version 4, a `post-index-change` hook,
   `core.ignoreStat`, replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an
   object is gone that a partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
+- [`onNull`](#git-why-null) tells which of these it was.
 - An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`, an object the tree
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an
   `Error` with its `code`: the files done so far stay, the index is the one of before, as git leaves them.

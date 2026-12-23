@@ -1237,11 +1237,16 @@ namespace fast_fs_hash {
     const bool revalidate;
     const uint64_t since;  // the least look a call takes unchecked: its making's, as clear() makes another
     const std::shared_ptr<GitProgramEnv> programs;
+    const bool tells;  // whether its calls tell why they have no answer (git_why_)
     // JS's thread alone: the sharedHeld() it was last told of as a holder (git_report_held_)
     GitSharedHeld toldShared;
 
     GitRepository(
-      std::string folder, GitEnv environment, bool checks, std::shared_ptr<GitProgramEnv> programEnv = nullptr
+      std::string folder,
+      GitEnv environment,
+      bool checks,
+      std::shared_ptr<GitProgramEnv> programEnv = nullptr,
+      bool explains = false
     ) :
       state_(GitRepositoryState::of(std::move(folder), std::move(environment))),
       asked(this->state_->asked),
@@ -1249,7 +1254,8 @@ namespace fast_fs_hash {
       xdgGit(this->state_->xdgGit),
       revalidate(checks),
       since(checks ? GitReadOrder::NONE : GitReadOrder::look()),
-      programs(std::move(programEnv)) {}
+      programs(std::move(programEnv)),
+      tells(explains) {}
 
     std::shared_ptr<const GitSettings> open(GitConfigFiles files) { return this->state_->open(files, this->since); }
     /** `asked`, here and below: the command, or what the answer rests on (GitDecides). */

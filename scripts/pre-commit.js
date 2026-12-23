@@ -34,7 +34,7 @@ const VP_EXTS = new Set([
   ".cts",
 ]);
 const NATIVE_PREFIX = `${path.relative(ROOT_DIR, NATIVE_DIR).split(path.sep).join("/")}/`;
-/** Root files whose copies each publishable package commits (build-readme.js writes them). */
+/** Root files whose copies each publishable package commits (update-versions.js writes them). */
 const LEGAL = ["LICENSE", "NOTICES.md"];
 
 /** Runs git in the root; throws on a non-zero exit. */
@@ -114,7 +114,7 @@ for (const root of LEGAL) {
   if (stale.length > 0) {
     problems.push(
       `The staged package copies of ${root} differ from the staged ${root}: ${stale.join(", ")}\n` +
-        `  Run node scripts/build-readme.js, then stage them (git add ${stale.join(" ")}).`,
+        `  Run node scripts/update-versions.js, then stage them (git add ${stale.join(" ")}).`,
     );
   }
 }
