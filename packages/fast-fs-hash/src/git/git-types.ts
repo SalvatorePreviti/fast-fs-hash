@@ -192,7 +192,9 @@ export interface GitSearchOptions {
   revision?: string | undefined;
   /** `-w`: only as whole words, with no ASCII letter, digit or `_` right before or after. Default `false`. */
   words?: boolean | undefined;
-  /** `-i`: the case of ASCII letters does not count. Default `false`. */
+  /** `-i`: the case of ASCII letters does not count and, by the locale `LC_ALL`, `LC_CTYPE` or `LANG` of the
+   *  repository's environment names, as git reads it, that of others: {@link GitRepository.search} tells which.
+   *  Default `false`. */
   ignoreCase?: boolean | undefined;
   /** `--all-match`: only the files that hold each of the texts, on one line or on several; a text of several lines
    *  is several texts. {@link GitRepository.searchLines} gives every line of theirs that holds one. Default
@@ -211,6 +213,16 @@ export interface GitSearchOptions {
 
 /** Options for {@link GitRepository.searchLines}: a binary file is always left out. */
 export type GitSearchLinesOptions = Omit<GitSearchOptions, "binary">;
+
+/** A line {@link GitRepository.searchLineRecords} gives. */
+export interface GitSearchLine {
+  /** Its file's name: from the top, `/`-separated, never quoted, U+FFFD for a byte that is no UTF-8. */
+  readonly path: string;
+  /** Its number, from 1. */
+  readonly line: number;
+  /** The line without the `\n` it ends in, a `\r` before that kept; U+FFFD for a byte that is no UTF-8. */
+  readonly text: string;
+}
 
 /** Options for {@link GitRepository.untracked}. */
 export interface GitUntrackedOptions {

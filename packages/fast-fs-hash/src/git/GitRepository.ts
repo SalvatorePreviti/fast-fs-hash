@@ -31,7 +31,7 @@ import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitVariables } from "./git-env";
 import { gitRepositoryEnv, programEnv } from "./git-env";
-import { diffRecordsOf, linesOf, logRecordsOf, refListOf, refsOf, worktreesOf } from "./git-records";
+import { diffRecordsOf, linesOf, logRecordsOf, refListOf, refsOf, searchLinesOf, worktreesOf } from "./git-records";
 import type {
   GitAheadBehind,
   GitChangesOptions,
@@ -56,6 +56,7 @@ import type {
   GitRepositoryOptions,
   GitShortIdOptions,
   GitStatusOptions,
+  GitSearchLine,
   GitSearchLinesOptions,
   GitSearchOptions,
   GitTrackedOptions,
@@ -303,6 +304,9 @@ function revisionsOf(value: string | readonly string[]): readonly string[] {
   }
   return revisions;
 }
+
+/** The methods of one search: the first names files, the others give lines. */
+type SearchMethod = "search" | "searchLines" | "searchLineRecords";
 
 const GIT_REVISION_REFUSAL = "git: a revision must be a string";
 
@@ -931,11 +935,14 @@ export class GitRepository {
    * index's, and which git does not convert, is searched in the index's blob where a pack has it, not opened.
    *
    * `null` where only git can tell: with `ignoreCase`, for a text that is not ASCII, whose case git folds by its
-   * locale (an ASCII one matches by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign for a `k` and `ſ`
-   * for an `s` too); where `submodule.recurse`, looked at only for a submodule asked for, has git search it; without
-   * `binary`, for a file whose `diff` attribute cannot be told; for `index` with `untracked`, which git refuses; with
-   * no work tree; where an object to read is missing in a partial clone, which may fetch it; and where {@link tracked},
-   * or with `untracked` {@link untracked}, has no answer. A pathspec by `attr:` has none here.
+   * locale, but in C, which knows no other letter, and in one of UTF-8 for the letters of Latin-1 other than `å`, `ß`
+   * and `ÿ` (a `k` and an `s` match by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign and `ſ` for
+   * them too), and for any on Windows, with musl, or on macOS where the environment names no locale it has; where
+   * `submodule.recurse`, looked at only for a submodule asked for, has git search it; without `binary`, for a file
+   * whose `diff` attribute cannot be told; for `index` with `untracked`, which git refuses; with no work tree, but for
+   * a `revision`; where an object to read is missing in a partial clone, which may fetch it; and where {@link tracked},
+   * or with `untracked` {@link untracked}, has no answer. A pathspec by `attr:` goes by the attributes on the disk, for
+   * a `revision` too, but `null` for one asked from outside the work tree.
    * @throws TypeError when `texts` is no string, nor an array of one or more; when both `folders` and `pathspecs` are
    *   given. The reason of `signal`, once it aborts.
    * @throws GitRepositoryDamagedError where the index, which it does not read for a `revision`, or the store of an
@@ -944,12 +951,12 @@ export class GitRepository {
    *   binary file is judged by its start alone: damage past it is not told.
    */
   public async search(texts: string | readonly string[], options?: GitSearchOptions): Promise<Buffer | null> {
-    return this.#search(texts, options, false);
+    return this.#search("search", texts, options);
   }
 
   /** {@link search} on the JS thread, where no `signal` can stop it once begun. */
   public searchSync(texts: string | readonly string[], options?: GitSearchOptions): Buffer | null {
-    return this.#searchSync(texts, options, false);
+    return this.#searchSync("search", texts, options);
   }
 
   /**
@@ -957,22 +964,40 @@ export class GitRepository {
    * name from the top, a NUL, the line's number from 1, a NUL, the line and a `\n`. A line is given once, whatever it
    * holds, with the `\r` it ends in and any NUL in it; the last one of a file gets its `\n` where it has none. The
    * files are those {@link search} names with `binary: false`, in its order, and so are `null` and what is thrown.
-   *
-   * @example
-   * ```ts
-   * const lines = await repository.searchLines("TODO", { words: true });
-   * for (const [, name, line, text] of lines?.toString().matchAll(/([^\0]*)\0(\d+)\0([^\n]*)\n/g) ?? []) {
-   *   console.log(`${name}:${line}: ${text}`);
-   * }
-   * ```
+   * {@link searchLineRecords} reads them.
    */
   public async searchLines(texts: string | readonly string[], options?: GitSearchLinesOptions): Promise<Buffer | null> {
-    return this.#search(texts, options, true);
+    return this.#search("searchLines", texts, options);
   }
 
   /** {@link searchLines} on the JS thread, where no `signal` can stop it once begun. */
   public searchLinesSync(texts: string | readonly string[], options?: GitSearchLinesOptions): Buffer | null {
-    return this.#searchSync(texts, options, true);
+    return this.#searchSync("searchLines", texts, options);
+  }
+
+  /**
+   * The lines {@link searchLines} gives, each as its file, its number and its text.
+   *
+   * @example
+   * ```ts
+   * for (const { path, line, text } of (await repository.searchLineRecords("TODO", { words: true })) ?? []) {
+   *   console.log(`${path}:${line}: ${text}`);
+   * }
+   * ```
+   */
+  public async searchLineRecords(
+    texts: string | readonly string[],
+    options?: GitSearchLinesOptions,
+  ): Promise<GitSearchLine[] | null> {
+    return searchLinesOf(await this.#search("searchLineRecords", texts, options));
+  }
+
+  /** {@link searchLineRecords} on the JS thread, where no `signal` can stop it once begun. */
+  public searchLineRecordsSync(
+    texts: string | readonly string[],
+    options?: GitSearchLinesOptions,
+  ): GitSearchLine[] | null {
+    return searchLinesOf(this.#searchSync("searchLineRecords", texts, options));
   }
 
   /**
@@ -1738,11 +1763,11 @@ export class GitRepository {
   }
 
   async #search(
+    method: SearchMethod,
     texts: string | readonly string[],
     options: GitSearchOptions | undefined,
-    lines: boolean,
   ): Promise<Buffer | null> {
-    const method = lines ? "searchLines" : "search";
+    const lines = method !== "search";
     const signal = options?.signal;
     if (!signal) {
       return this.#told(method, await gitSearch(this.#native, ...this.#searchArgs(texts, options, lines)));
@@ -1763,10 +1788,14 @@ export class GitRepository {
     }
   }
 
-  #searchSync(texts: string | readonly string[], options: GitSearchOptions | undefined, lines: boolean): Buffer | null {
-    const args = this.#searchArgs(texts, options, lines);
+  #searchSync(
+    method: SearchMethod,
+    texts: string | readonly string[],
+    options: GitSearchOptions | undefined,
+  ): Buffer | null {
+    const args = this.#searchArgs(texts, options, method !== "search");
     options?.signal?.throwIfAborted();
-    return this.#told(lines ? "searchLines" : "search", gitSearchSync(this.#native, ...args));
+    return this.#told(method, gitSearchSync(this.#native, ...args));
   }
 
   #searchArgs(

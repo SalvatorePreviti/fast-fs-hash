@@ -123,6 +123,7 @@ export type {
   GitRepositoryOptions,
   GitShortIdOptions,
   GitStatusOptions,
+  GitSearchLine,
   GitSearchLinesOptions,
   GitSearchOptions,
   GitTrackedOptions,

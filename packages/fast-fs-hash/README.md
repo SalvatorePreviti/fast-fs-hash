@@ -669,6 +669,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `untracked(options?)`          | `git ls-files -z --others --exclude-standard`        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `search(texts, options?)`      | `git grep -l -z -F`                                  | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `searchLines(texts, options?)` | `git grep -n -z -I -F`                               | a `Buffer` of [lines](#git-tracked-and-untracked-files) |
+| `searchLineRecords(texts)`     | `git grep -n -z -I -F`                               | `{ path, line, text }` per line                         |
 | `changes(options?)`            | `git status --porcelain -z --no-renames`             | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
 | `config({ local }?)`           | `git config --list`                                  | `[key, value]` pairs in git's order                     |
 | `refs(names)`                  | `git rev-parse`                                      | `{ name, oid, target }` or `null` per name              |
@@ -943,7 +944,7 @@ const left = await repository.untracked({ ignored: true, directory: true });
 | `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                                                                                                                                                                                                                                                                                                     |
 | `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                                                                                                                                                                                                                                                                                                         |
 
-`search` names the files whose text holds one of some strings, or each of them on any of its lines (`allTexts`): whole words (`words`), in any ASCII case (`ignoreCase`),
+`search` names the files whose text holds one of some strings, or each of them on any of its lines (`allTexts`): whole words (`words`), in any case (`ignoreCase`: of ASCII letters and, in a UTF-8 locale, most accented ones of Latin-1),
 without the binary files (`binary: false`), in the index's content (`index`) or with the untracked files (`untracked`), or in a commit (`revision: "HEAD"`, its files named without git's `HEAD:`),
 stopped by a `signal`. A file whose stat is the index's is searched in the blob a pack has, not opened:
 
@@ -952,12 +953,13 @@ const users = await repository.search(["useCallback", "useMemo"], { words: true,
 ```
 
 `searchLines` gives the lines that hold one, of the files that are not binary, as `git grep -n -z -I -F` prints them:
-the name, a NUL, the line's number, a NUL, the line and a `\n`. It takes the options of `search` but `binary`:
+the name, a NUL, the line's number, a NUL, the line and a `\n`. It takes the options of `search` but `binary`, as does
+`searchLineRecords`, which gives the same lines as records:
 
 ```ts
-const lines = await repository.searchLines("TODO", { words: true, untracked: true });
-for (const [, name, line, text] of lines?.toString().matchAll(/([^\0]*)\0(\d+)\0([^\n]*)\n/g) ?? []) {
-  console.log(`${name}:${line}: ${text}`);
+const lines = await repository.searchLineRecords("TODO", { words: true, untracked: true });
+for (const { path, line, text } of lines ?? []) {
+  console.log(`${path}:${line}: ${text}`);
 }
 ```
 
@@ -1244,7 +1246,7 @@ const sources = await repository.diff({
 `folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
 where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), for `attr:` of a built-in
 attribute (`builtin_`), where the system's attributes cannot be read, or in the git directory of a repository with a
-work tree, for any `attr:` in `search()` and `searchLines()`, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
+work tree, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
 untracked files, are also `null` by one with an empty part (`:(top)a//b`) where the folder before that part is there,
 as git fails there. `GIT_LITERAL_PATHSPECS`,
 `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.
