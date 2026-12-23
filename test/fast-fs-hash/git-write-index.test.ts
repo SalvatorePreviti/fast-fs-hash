@@ -165,6 +165,61 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
     }
   });
 
+  it("takes the blobs and trees of a pack, whole or a delta of another, and still no other object as a blob", () => {
+    const text = Array.from({ length: 200 }, (_line, i) => `line ${i} ${i * 7919}\n`).join("");
+    const datas = [text, `${text}more\n`].map((data) => ({ type: "blob" as const, data: Buffer.from(data) }));
+    const ids = repository.writeObjectsSync(datas)!;
+    const files = (last: string): GitNewIndexEntry[] =>
+      Array.from({ length: 40 }, (_file, i) => ({ path: `in/${i + 10}`, mode: FILE, id: i === 39 ? last : ids[0]! }));
+    const trees = ids.map((id) => {
+      rmSync(index, { force: true });
+      expect(repository.writeIndexSync(files(id))).toBe(true);
+      return commit(id);
+    });
+    const inner = trees.map((tree) => git("rev-parse", `${tree}:in`).trim());
+    runGit(root, ["update-ref", "refs/heads/first", git("commit-tree", trees[0]!, "-m", "first").trim()]);
+    for (const byOffset of ["true", "false"]) {
+      runGit(root, ["-c", `repack.useDeltaBaseOffset=${byOffset}`, "repack", "-adfq"]);
+      const packs = join(root, ".git", "objects", "pack");
+      const pack = readdirSync(packs).find((name) => name.endsWith(".idx"))!;
+      const deltas =
+        git("verify-pack", "-v", join(packs, pack)).match(/^\w+ (blob|tree) +\d+ \d+ \d+ \d+ \w+$/gm) ?? [];
+      expect(deltas.map((line) => line.split(" ")[1]).sort()).toEqual(["blob", "tree"]);
+      const packed = new GitRepository({ root });
+      for (const [at, id] of ids.entries()) {
+        for (const from of [files(id), trees[at]!]) {
+          rmSync(index, { force: true });
+          expect(packed.writeIndexSync(from)).toBe(true);
+          expect(git("write-tree").trim()).toBe(trees[at]);
+        }
+      }
+      rmSync(index);
+      for (const id of [...inner, git("rev-parse", "first").trim()]) {
+        expect(() => packed.writeIndexSync([{ path: "a", mode: FILE, id }])).toThrow("whose blob is not in");
+      }
+    }
+    // Of a replaced blob, what git reads in its place tells, once the packs are listed for the entry before it
+    const other = blob("replaced\n");
+    for (const [id, by, taken] of [
+      [other, ids[0]!, true],
+      [other, ids[1]!, true],
+      [ids[0]!, inner[0]!, false],
+    ] as const) {
+      runGit(root, ["replace", "-f", id, by]);
+      const entries = [
+        { path: "a", mode: FILE, id: ids[1]! },
+        { path: "z", mode: FILE, id },
+      ];
+      const write = () => new GitRepository({ root }).writeIndexSync(entries);
+      if (taken) {
+        expect(write()).toBe(true);
+        rmSync(index);
+      } else {
+        expect(write).toThrow("whose blob is not in the repository: 'z'");
+      }
+    }
+  });
+
   it("never replaces an index, nor one git is writing", () => {
     const entries = [put("a", "a\n")];
     writeFileSync(`${index}.lock`, "git's");
