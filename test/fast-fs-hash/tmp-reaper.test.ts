@@ -6,11 +6,12 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { expect, it } from "vite-plus/test";
 
-import setup, { reapDeadTmpRoots } from "../_reap-tmp";
+import setup, { reapDeadTmpRoots, reapUnused } from "../_reap-tmp";
+import { KeptFixtures, madeIn } from "./_kept";
 import { KEPT, TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
 it("removes what no pid names once it is a day old, and a dead process's file, but not what all runs share", () => {
@@ -84,6 +85,44 @@ it("reaps from the global setup the kept fixtures no test file began with for tw
   }
 });
 
+it("reaps from a set in use the fixtures no row took for two hours, and what git said in them", () => {
+  const file = join(tmpRoot("reaper-row"), "a.test.ts");
+  const store = join(TMP_ROOTS, `reaper.${process.pid}`);
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "");
+    const run = new KeptFixtures(file, store);
+    const [, used] = ["unused", "used"].map((name) => {
+      const made = run.take(name, false, () => {
+        mkdirSync(join(madeIn(""), "closed"), { mode: 0o000 });
+        return madeIn("");
+      });
+      run.answers(made)!.set("q", { code: 0, out: Buffer.from(""), said: "" });
+      run.check();
+      return made;
+    });
+    const set = dirname(used!);
+    const time = Date.now() / 1000 - 2.1 * 60 * 60;
+    readdirSync(set)
+      .filter((name) => /\.(json|kept)$/.test(name))
+      .forEach((name) => utimesSync(join(set, name), time, time));
+    new KeptFixtures(file, store).take("used", false, () => "built again");
+    reapUnused(set);
+    const own = basename(used!);
+    const record = expect.stringMatching(/^[0-9a-f]{20}\.json$/);
+    expect(readdirSync(set).sort((a, b) => a.length - b.length)).toEqual([
+      own,
+      `${own}.kept`,
+      `${own}.answers`,
+      record,
+    ]);
+    expect(new KeptFixtures(file, store).take("used", false, () => "built again")).toBe(used);
+  } finally {
+    reapDeadTmpRoots(store, -1);
+    [dirname(file), store].forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+  }
+});
+
 it("gives a test and its child processes a temp folder Spotlight skips", () => {
   const child = spawnSync(process.execPath, ["-p", "os.tmpdir()"], { encoding: "utf8" }).stdout.trim();
   const skipped = /^ffh(-\d+)?\.noindex$/;
@@ -91,6 +130,20 @@ it("gives a test and its child processes a temp folder Spotlight skips", () => {
     expect.stringMatching(skipped),
     expect.stringMatching(skipped),
   ]);
+});
+
+it("throws nothing at a file among the sets, or at a set another run removed", () => {
+  const root = tmpRoot("reaper-sets");
+  const file = join(root, "counts");
+  try {
+    mkdirSync(root, { recursive: true });
+    writeFileSync(file, "");
+    reapUnused(file);
+    reapUnused(join(root, "gone"));
+    expect(readdirSync(root)).toEqual(["counts"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it("reaps nothing, and throws nothing, before any run has made a fixture root", () => {

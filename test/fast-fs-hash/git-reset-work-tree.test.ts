@@ -37,11 +37,7 @@ const env = {
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_OPTIONAL_LOCKS: "0",
-  GIT_AUTHOR_NAME: "a",
-  GIT_AUTHOR_EMAIL: "a@b.c",
   GIT_AUTHOR_DATE: "1700000000 +0000",
-  GIT_COMMITTER_NAME: "a",
-  GIT_COMMITTER_EMAIL: "a@b.c",
   GIT_COMMITTER_DATE: "1700000000 +0000",
 };
 const RESET = ["read-tree", "--reset", "-u", "--no-recurse-submodules", "--no-sparse-checkout"];

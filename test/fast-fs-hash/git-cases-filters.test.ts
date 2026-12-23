@@ -208,7 +208,8 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       chmodSync(`${root}/.git/bin/upper`, 0o755);
       return root;
     });
-    const given = { ...logging, EXTRA: "a=b c", PATH: `${root}/.git/bin:${env["PATH"]}` };
+    const who = { GIT_AUTHOR_NAME: "b", GIT_AUTHOR_EMAIL: "b@c", GIT_COMMITTER_NAME: "b", GIT_COMMITTER_EMAIL: "b@c" };
+    const given = { ...logging, ...who, EXTRA: "a=b c", PATH: `${root}/.git/bin:${env["PATH"]}` }; // all git is told
     for (const folder of [root, `${root}/s`]) {
       writeFileSync(log, "");
       expect(cases.repository(folder, given).changesSync({ untracked: "no" })?.toString()).toBe("");
