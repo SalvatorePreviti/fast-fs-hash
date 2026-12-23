@@ -588,12 +588,12 @@ export interface BindingExportNative {
   /** Whether the start task has ended, its end not yet taken in by the loop thread (internal: tests); false for an
    *  unknown handle. */
   watchStartTaskDone(this: void, handle: number): boolean;
-  /** Tests alone: the events macOS flagged as lost, by flag, to every watcher of the process so far, its walks of
-   *  every root and the longest of them, the events copied while a watcher was busy and how often they were more than
-   *  it holds; null on another OS. */
+  /** Tests alone, null but on macOS: the events flagged as lost to every watcher of the process so far, its rescans of
+   *  every root (a drop's, a stall's, an unanswered barrier's) and the longest, the events copied while a watcher was
+   *  busy, those of them classified since, and how often they were more than it holds. */
   watchDropsForTests(
     this: void,
-  ): Record<"user" | "kernel" | "mustScan" | "rescans" | "longestNs" | "copied" | "capped", number> | null;
+  ): Record<"user" | "kernel" | "mustScan" | "rescans" | "longestNs" | "copied" | "taken" | "capped", number> | null;
   watchWriteSnapshot(
     this: void,
     root: string,

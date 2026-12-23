@@ -2386,11 +2386,34 @@ describe.runIf(FSEVENTS)("Watcher [default] — changes that come while its queu
   it("closes without telling them", async () => {
     const { dir, w, batches } = await standing();
     await make(dir, 200);
+    const before = binding.watchDropsForTests()!.taken;
 
     await w.close();
     await pause(50);
 
     expect(batches).toEqual([]);
+    expect(binding.watchDropsForTests()!.taken - before, "copies classified for nobody").toBe(0);
+  });
+
+  it("tells each once where setPaths() adds a root while they wait", async () => {
+    const { dir, w, batches, release } = await standing();
+    const added = freshDir();
+    const made = await make(dir, 2_000);
+    await pause(100);
+    const before = binding.watchDropsForTests()!;
+
+    release();
+    await waitUntil(() => {
+      const { taken, rescans } = binding.watchDropsForTests()!;
+      return taken > before.taken || rescans > before.rescans; // rescans: macOS itself dropped some of them
+    });
+    // Its copy waits behind the switch, by when the stream that saw it is the older one.
+    writeFileSync(join(dir, "last.txt"), "1");
+    w.setPaths([dir, added]);
+    writeFileSync(join(added, "new.txt"), "1");
+    await w.flush();
+
+    expect(names(batches).sort()).toEqual([...made, "create last.txt", "create new.txt"].sort());
   });
 
   it("tells them by a rescan where they are more than it holds", async () => {

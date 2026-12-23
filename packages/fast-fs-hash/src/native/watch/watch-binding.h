@@ -555,6 +555,7 @@ namespace fast_fs_hash {
     drops.Set("rescans", count(fsevents_drops_.rescans));
     drops.Set("longestNs", count(fsevents_drops_.longestNs));
     drops.Set("copied", count(fsevents_drops_.copied));
+    drops.Set("taken", count(fsevents_drops_.taken));
     drops.Set("capped", count(fsevents_drops_.capped));
     return drops;
 #else

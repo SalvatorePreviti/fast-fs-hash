@@ -5,8 +5,7 @@
  * macOS FSEvents backend: a stream of file events on a serial GCD queue, whose thread is GCD's.
  *
  * The stream's callback classifies each changed file against known_, applies the ignore filter and hands the batch to
- * the core. What may walk (a folder's event, a rule file's, a dropped one) or finds the state busy is copied to a
- * second queue, `queue_`, as macOS drops the events of a client that a walk holds.
+ * the core. What may walk (a folder's event, a rule file's, a drop) or finds the state busy is copied for `queue_`.
  *
  * Start and every target or presence change is one block on queue_: a new stream starts beside the running one, which
  * retires at the removal of a cookie written after that start; then only what changed is scanned (an added or moved
@@ -46,14 +45,15 @@
 
 namespace fast_fs_hash {
 
-  /** What FSEvents told every backend of the process it lost, and the walks of every root, for watchDropsForTests. */
+  /** What FSEvents told every backend of the process it lost, and the rescans of every root, for watchDropsForTests. */
   struct FSEventsDrops {
     std::atomic<uint64_t> user{0};  // events flagged UserDropped: this process read its queue too late
     std::atomic<uint64_t> kernel{0};  // KernelDropped: fseventsd read the kernel's too late
     std::atomic<uint64_t> mustScan{0};  // MustScanSubDirs, which comes with either or alone
-    std::atomic<uint64_t> rescans{0};  // whole rescans, a drop's and any other
+    std::atomic<uint64_t> rescans{0};  // of every root: a drop's, a stall's, an unanswered barrier's; no switch's
     std::atomic<uint64_t> longestNs{0};  // the longest of them
     std::atomic<uint64_t> copied{0};  // events a callback left to queue_
+    std::atomic<uint64_t> taken{0};  // those of them queue_ classified
     std::atomic<uint64_t> capped{0};  // times those waiting were more than a watcher holds
 
     void told(FSEventStreamEventFlags flags) noexcept {
@@ -248,7 +248,7 @@ namespace fast_fs_hash {
         const size_t before = pending.events.size();
         for (size_t i = 0; i < numEvents; ++i) {
           if ((flags[i] & DROP_FLAGS) != 0) [[unlikely]] {
-            pending.dropped = true;
+            pending.dropped = true;  // a stream stopped before the take too: one spare rescan, seldom
             fsevents_drops_.told(flags[i]);
           }
           if (pending.dropped && !self->inCookieDir_(paths[i])) [[unlikely]] {
@@ -321,6 +321,10 @@ namespace fast_fs_hash {
       } else {
         size_t first = 0;
         for (const Pending::Batch & batch : taken.batches) {
+          if (self->walksStopped_.load(std::memory_order_relaxed)) [[unlikely]] {
+            break;  // the watcher is closing (cancelWalks): nothing it gathers is delivered
+          }
+          fsevents_drops_.taken.fetch_add(batch.end - first, std::memory_order_relaxed);
           self->classify_(batch.stream, batch.end - first, [&](size_t i) {
             const Pending::Event & event = taken.events[first + i];
             return Told{.path = taken.paths.c_str() + event.path, .flags = event.flags};
@@ -515,7 +519,7 @@ namespace fast_fs_hash {
       self->askBarrier_();
     }
 
-    /** Barrier `seq` met (on the queue): the stall clock stops once no barrier waits on a cookie, else restarts when
+    /** Barrier `seq` met (under work_): the stall clock stops once no barrier waits on a cookie, else restarts when
      *  this met a newer barrier (a cookie reported again is no progress). */
     void meet_(uint64_t seq) {
       const bool progress = seq > this->metSeq_;
@@ -533,8 +537,9 @@ namespace fast_fs_hash {
 
     void armStall_() {
       this->stallArmed_ = true;
+      const auto ns = static_cast<int64_t>(this->stallMs_ * NSEC_PER_MSEC);
+      this->stallAt_ = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + static_cast<uint64_t>(ns);
       if (this->stallTimer_ != nullptr) {
-        const auto ns = static_cast<int64_t>(this->stallMs_ * NSEC_PER_MSEC);
         dispatch_source_set_timer(
           this->stallTimer_, dispatch_time(DISPATCH_TIME_NOW, ns), DISPATCH_TIME_FOREVER, NSEC_PER_MSEC
         );
@@ -547,6 +552,10 @@ namespace fast_fs_hash {
     static void stall_cb_(void * ctx) {
       auto * self = static_cast<FSEventsBackend *>(ctx);
       const QueueWork work(self);
+      // Fired, then armed anew by a callback that held work_: that clock fires again. 1 ms: the timer's own rounding.
+      if (self->stallArmed_ && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + NSEC_PER_MSEC < self->stallAt_) [[unlikely]] {
+        return;
+      }
       const bool armed = self->stallArmed_;
       self->stallArmed_ = false;  // a fire ends the clock: the next cookie a barrier waits on starts it again
       if (!armed || self->stopped_ || self->metSeq_ >= self->cookieSeq_) {
@@ -863,7 +872,7 @@ namespace fast_fs_hash {
     }
 
     /** No watcher's cookies are reported: a root containing `$TMPDIR` ignores the cookie base, in both spellings;
-     *  a walk following links never enters it (an event there is dropped before its spellings, in callback_). */
+     *  a walk following links never enters it (an event there is dropped before its spellings, in classify_). */
     void excludeCookieBase_() {
       if (this->cookieBase_.empty() || !this->roots_) {
         return;
@@ -1349,7 +1358,7 @@ namespace fast_fs_hash {
      *  once with nothing watched). */
     void switch_(const std::vector<std::string> * moved) {
       SwitchCall call{.self = this, .moved = moved, .newStream = false, .retiring = false};
-      dispatch_sync_f(this->queue_, &call, &switchAlone_cb_);
+      dispatch_sync_f(this->queue_, &call, &switchAlone_cb_);  // after the copies waiting: they are still told
       if (call.newStream && (call.retiring || this->w_->barrierOutstanding() != 0)) {
         this->requestBarrier(this->w_->barrierAsked());
       }
@@ -1547,45 +1556,46 @@ namespace fast_fs_hash {
     static constexpr size_t KEPT_BYTES = size_t{64} << 10;  // of a Pending between bursts
     dispatch_queue_t queue_ = nullptr;
     static constexpr size_t INLINE_MAX = 1024;  // events classified on delivery_ at once: some 10 ms
-    dispatch_queue_t delivery_ = nullptr;  // the streams': waits on nothing but pendingMutex_
+    dispatch_queue_t delivery_ = nullptr;  // the streams': only tries work_, so no walk holds it
     std::mutex work_;  // the backend's state but pending_: each block of queue_, or a callback that found it free
     std::atomic<int> workWaits_{0};  // blocks of queue_ waiting for work_
     bool inline_ = false;  // work_ is a callback's, on delivery_
     std::mutex pendingMutex_;  // the two below; taken under work_ or alone
     Pending pending_;
     bool takeAsked_ = false;  // a take_cb_ is queued, for the copies in pending_; cleared under work_ too
-    Pending taken_;  // the copies being classified, empty between takes (queue)
+    Pending taken_;  // the copies being classified, empty between takes (work_)
     size_t pendingMax_ = PENDING_MAX;  // bytes, past which the copies count as dropped
-    std::unique_ptr<StreamTag> tag_;  // stream_'s (queue)
-    uint64_t streams_ = 0;  // made so far (queue)
-    FSEventStreamRef stream_ = nullptr;  // the current stream: written on the queue
-    bool stopped_ = false;  // the teardown ran (on the queue, which alone reads it: serial, so no atomic)
-    std::vector<RetiringStream> retiring_;  // older streams still delivering (queue only)
-    uint64_t seenSeq_ = 0;  // the highest cookie the current stream reported removed, met once none retires (queue)
+    std::unique_ptr<StreamTag> tag_;  // stream_'s (work_)
+    uint64_t streams_ = 0;  // made so far (work_)
+    FSEventStreamRef stream_ = nullptr;  // the current stream (work_)
+    bool stopped_ = false;  // the teardown ran (work_)
+    std::vector<RetiringStream> retiring_;  // older streams still delivering (work_)
+    uint64_t seenSeq_ = 0;  // the highest cookie the current stream reported removed, met once none retires (work_)
     static constexpr size_t MAX_EXCLUSIONS = 8;  // FSEventStreamSetExclusionPaths refuses more
-    std::vector<std::string> excluded_;  // the current stream's exclusion paths (queue)
+    std::vector<std::string> excluded_;  // the current stream's exclusion paths (work_)
     std::vector<std::pair<std::string, std::string>> pathRemap_;  // physical prefix → caller's root
     WatchWalkedIds walkedRoots_;  // each root's identity as last walked, else its rootReal_'s lstat at the resolve
-    std::unordered_map<std::string, WatchPlace> foldersAbove_;  // by real path, as of the last root check (queue)
-    std::vector<std::string> replacedRoots_;  // replaced at their real path, for walkReplaced_ (queue)
-    std::vector<std::string> renamedRoots_;  // roots a stream saw renamed at their real path, case included (queue)
-    bool checkEveryRoot_ = false;  // a dropped batch may have held a root's rename: the next check takes all (queue)
+    std::unordered_map<std::string, WatchPlace> foldersAbove_;  // by real path, as of the last root check (work_)
+    std::vector<std::string> replacedRoots_;  // replaced at their real path, for walkReplaced_ (work_)
+    std::vector<std::string> renamedRoots_;  // roots a stream saw renamed at their real path, case included (work_)
+    bool checkEveryRoot_ = false;  // a dropped batch may have held a root's rename: the next check takes all (work_)
     std::string cookieDir_;  // this backend's barrier directory, physical; empty when none
     std::string cookieBase_;  // its parent as $TMPDIR spells it, and physical
     std::string cookieBasePhys_;
     dev_t cookieDev_ = 0;  // the cookie directory's volume
     bool crossVolume_ = false;  // a streamed path (root or followed target) lies on another volume than the cookie dir
     static constexpr uint64_t UNANSWERED = UINT64_MAX;  // barriers count from 1; 0 is none asked yet
-    uint64_t answeredSeq_ = UNANSWERED;  // the last barrier answered for this stream, by cookie or rescan (queue)
+    uint64_t answeredSeq_ = UNANSWERED;  // the last barrier answered for this stream, by cookie or rescan (work_)
     std::atomic<uint64_t> cookieNames_{0};  // the `-<n>` suffix of a cookie name (loop thread and queue)
-    uint64_t cookieSeq_ = 0;  // the highest barrier a cookie was written for (queue)
-    uint64_t metSeq_ = 0;  // the highest barrier this backend met (queue)
+    uint64_t cookieSeq_ = 0;  // the highest barrier a cookie was written for (work_)
+    uint64_t metSeq_ = 0;  // the highest barrier this backend met (work_)
     uint64_t stallMs_ = 10000;  // a cookie normally arrives in milliseconds; FAST_FS_HASH_FSEVENTS_STALL_MS sets it
-    bool stallArmed_ = false;  // stallTimer_ runs: a barrier waits on a cookie (queue)
-    bool stalled_ = false;  // a stall fired and no cookie came since: barriers are answered by rescan (queue)
+    uint64_t stallAt_ = 0;  // CLOCK_UPTIME_RAW ns the armed stall is due (work_)
+    bool stallArmed_ = false;  // stallTimer_ runs: a barrier waits on a cookie (work_)
+    bool stalled_ = false;  // a stall fired and no cookie came since: barriers are answered by rescan (work_)
     static constexpr uint64_t MAX_RESTREAM_BACKOFF_MS = 300000;
-    uint64_t restreamBackoffMs_ = 0;  // the wait after the last stall's restream; 0 once a cookie arrives (queue)
-    uint64_t nextRestreamMs_ = 0;  // CLOCK_UPTIME_RAW ms before which a stall keeps the stream (queue)
+    uint64_t restreamBackoffMs_ = 0;  // the wait after the last stall's restream; 0 once a cookie arrives (work_)
+    uint64_t nextRestreamMs_ = 0;  // CLOCK_UPTIME_RAW ms before which a stall keeps the stream (work_)
     dispatch_source_t stallTimer_ = nullptr;
     // `known_` (from SnapshotBackendBase) is written under work_, or on the loop
     // thread once the stream is stopped (the swap to poll).
