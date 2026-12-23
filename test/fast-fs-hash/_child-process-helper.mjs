@@ -96,15 +96,16 @@ if (args.mode === "lock-and-hang") {
 if (args.mode === "lock-file") {
   process.channel.unref();
   const onWait = (pid) => process.send({ pid });
-  const lock = await new LockFile(args.path).lock(args.key, { onWait, maxHeldMs: args.maxHeldMs });
+  const { path, key, maxHeldMs, tellWaits } = args;
+  const lock = await new LockFile(path, { tellWaits }).lock(key, { onWait, maxHeldMs });
   process.send({ state: lock.state });
 }
 
-// Holds the lock `key` and sends the pid of a child that lives as long as the stdin it shares with us.
+// Holds the lock `key` and sends the pid of a child that lives as long as the pipe its maker gave us as descriptor 4.
 if (args.mode === "lock-file-parent") {
   const childProcess = await import("node:child_process");
   const lock = new LockFile(args.path).tryLock(args.key);
-  const started = childProcess.spawn("cat", { stdio: ["inherit", "ignore", "ignore"] });
+  const started = childProcess.spawn("cat", { stdio: [4, "ignore", "ignore"] });
   if (lock.state === "held") {
     process.send(started.pid);
   }

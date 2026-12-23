@@ -565,7 +565,9 @@ namespace fast_fs_hash {
     static void close_fd(int fdToClose) noexcept { ::close(fdToClose); }
 
     /** Makes the folder `path` and its missing parents; one already there is the wanted state. */
-    static bool make_dirs(const char * path) noexcept { return mkdir_p(path, strlen(path)) == 0; }
+    static bool make_dirs(const char * path, mode_t mode = 0777) noexcept {
+      return mkdir_p(path, strlen(path), mode) == 0;
+    }
 
     /** Atomic replace. Only atomic within a filesystem — a temp file beside its target always is. */
     static bool rename_file(const char * from, const char * toPath) noexcept { return ::rename(from, toPath) == 0; }
@@ -1023,7 +1025,7 @@ namespace fast_fs_hash {
       return open_eintr_(path, O_RDWR | O_CREAT | O_CLOEXEC | extra, static_cast<mode_t>(mode));
     }
 
-    static int mkdir_p(const char * path, size_t len) noexcept {
+    static int mkdir_p(const char * path, size_t len, mode_t mode = 0777) noexcept {
       char buf[FSH_MAX_PATH];
       if (len >= sizeof(buf)) {
         return -1;
@@ -1033,13 +1035,13 @@ namespace fast_fs_hash {
       for (size_t i = 1; i < len; ++i) {
         if (buf[i] == '/') {
           buf[i] = '\0';
-          if (::mkdir(buf, 0777) != 0 && errno != EEXIST) {
+          if (::mkdir(buf, mode) != 0 && errno != EEXIST) {
             return -1;
           }
           buf[i] = '/';
         }
       }
-      return (::mkdir(buf, 0777) == 0 || errno == EEXIST) ? 0 : -1;
+      return (::mkdir(buf, mode) == 0 || errno == EEXIST) ? 0 : -1;
     }
 
     static int open_rw_mkdir_fd_(const char * path, int extra = 0, int mode = 0666) noexcept {

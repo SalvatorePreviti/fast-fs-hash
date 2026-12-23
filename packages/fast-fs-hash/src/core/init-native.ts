@@ -859,19 +859,34 @@ export interface BindingExportNative {
   fileLockTake(this: void, path: number, key: string, shared: boolean): number;
   /** A number for one fileLockWait, no other's in this process. */
   fileLockWaitId(this: void): number;
-  /** As fileLockTake, once the lock is had or cannot be, and after one that answered 0; `id`: for fileLockCancel. */
-  fileLockWait(this: void, path: number, key: string, shared: boolean, id: number): Promise<number>;
+  /**
+   * As fileLockTake, once the lock is had or cannot be, and after one that answered 0; `id`: for fileLockCancel.
+   * `mark`: a slot held, shared, while it waits, in whichever file that is; under 0: none.
+   */
+  fileLockWait(this: void, path: number, key: string, shared: boolean, id: number, mark: number): Promise<number>;
   /** The wait resolves to 0, unless it was settled before. */
   fileLockCancel(this: void, key: string, id: number): void;
   /**
    * As fileLockWait, blocking `ms` at most (under 0: no limit). `nothing`, called now and then, does nothing: a call
    * that fails tells that this code was cut (a worker ended, a vm's timeout), and then nothing is held.
+   * `-EDEADLK` at once for a lock this thread has itself.
    */
-  fileLockBlock(this: void, path: number, key: string, shared: boolean, ms: number, nothing: () => void): number;
+  fileLockBlock(
+    this: void,
+    path: number,
+    key: string,
+    shared: boolean,
+    ms: number,
+    nothing: () => void,
+    mark: number,
+  ): number;
   /** Two keys of one slot are one lock. */
   fileLockSlot(this: void, key: string): number;
-  /** The holder's pid, its negative when this thread is the holder; 0 when none is or the system cannot tell. */
-  fileLockHolder(this: void, path: number, key: string): number;
+  /**
+   * The holder's pid, its negative when this thread is the holder; 0 when none is or the system cannot tell. `anew`:
+   * the file its path names now is opened first where it is not open yet, never made; without, after a take.
+   */
+  fileLockHolder(this: void, path: number, key: string, anew: boolean): number;
   fileLockRelease(this: void, token: number): void;
   poolTrim(this: void): void;
   lz4CompressBlock(this: void, input: Uint8Array, offset?: number, length?: number): Buffer;
