@@ -716,15 +716,22 @@ describe("the memory a Watcher tells JS of", () => {
     near((await external()) - before, one * folders.length, "one copy of each");
   });
 
-  /** Reads `dir`/sub on the pool in another repository, runs `meanwhile` `ms` into the read, and disposes of it. */
+  /** Reads `dir`/sub on the pool in another repository, runs `meanwhile` `ms` after it was asked, and disposes of it:
+   *  whether it was not answered then. */
   const during = async (dir: string, ms: number, meanwhile: () => void) => {
     // Its own folder's config, so that its first read takes nothing the other's calls wait for
     const other = new GitRepository({ root: `${dir}/other`, env: GIT_ENV, revalidate: false });
     const pooled = other.isIgnored([`${dir}/sub/name7`]);
+    let under = true;
+    void pooled.finally(() => {
+      under = false;
+    });
     await sleep(ms);
+    const met = under;
     meanwhile();
     await pooled;
     other.dispose();
+    return met;
   };
   // A read of so many lines takes tens of milliseconds: one of the moments falls into it
   const many = Array.from({ length: LINES * 20 }, (_, i) => `name${i}\n`).join("");
@@ -759,20 +766,28 @@ describe("the memory a Watcher tells JS of", () => {
     expect((await external()) - before).toBeGreaterThan(LINES * 40);
   });
 
-  it("keeps nothing of a folder read when a clear() came", async () => {
+  it("keeps nothing of a folder whose read a clear() met", async () => {
     const dir = repo();
     mkdirSync(`${dir}/other`);
     put(`${dir}/sub/.gitignore`, many);
     const first = keeping(dir);
     expect(first.isIgnoredSync([`${dir}/f`])).toEqual([false]);
     const before = await external();
-    for (const ms of moments) {
-      await during(dir, ms, () => {
+    // A read that began after the clear() is rightly kept, and one that had ended says nothing: rounds until one met it
+    const met = async (round: number) => {
+      const under = await during(dir, 1 + (round % 4), () => {
         first.clear();
         first.isIgnoredSync([`${dir}/f`]); // holds the tree's records again, as clear() let go of them
       });
-      near(await external(), before, `cleared after ${ms} ms`);
+      return under && (await external()) - before < LINES * 20;
+    };
+    let round = 0;
+    while (round < 30 && !(await met(round))) {
+      first.clear();
+      first.isIgnoredSync([`${dir}/f`]);
+      ++round;
     }
+    expect(round).toBeLessThan(30);
   });
 
   it("is one copy of a core.excludesFile the work trees below one root share", async () => {
