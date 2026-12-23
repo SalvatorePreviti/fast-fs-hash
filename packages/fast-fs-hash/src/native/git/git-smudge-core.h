@@ -29,7 +29,7 @@ namespace fast_fs_hash {
     keyword = keyword.substr(0, keyword.find('\0'));
     for (size_t at = OPENS.size(); at < keyword.size(); ++at) {
       const char c = keyword[at];
-      if ((c == ' ' || c == '\t' || c == '\n' || c == '\r') && at + 1 < keyword.size() && keyword[at + 1] != '$') {
+      if ((c == ' ' || c == '\t' || c == '\n' || c == '\r') && (at + 1 == keyword.size() || keyword[at + 1] != '$')) {
         return true;
       }
     }
@@ -141,15 +141,12 @@ namespace fast_fs_hash {
     }
     std::unique_ptr<char[]> bytes;
     size_t size = 0;
-    const GitDecoded done = GitConverter(how.encoding, "UTF-8").convert(text, bytes, size);
+    GitConverter converter(how.encoding, "UTF-8");
+    const GitDecoded done = converter.convert(text, bytes, size);
     if (done == GitDecoded::TEXT) {
-      // the mark GitConverter leaves out
-      std::string marked(
-        git_is_utf_(how.encoding, "16le-bom")     ? "\xFF\xFE"
-          : git_is_utf_(how.encoding, "16be-bom") ? "\xFE\xFF"
-                                                  : ""
-      );
-      take(std::move(marked.append(bytes.get(), size)));
+      std::string marked(converter.mark());
+      marked.append(bytes.get(), size);
+      take(std::move(marked));
     }
     return done != GitDecoded::UNKNOWN;  // one that does not encode stays as it is
   }

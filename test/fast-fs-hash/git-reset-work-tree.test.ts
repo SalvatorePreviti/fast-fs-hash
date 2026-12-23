@@ -420,6 +420,15 @@ const AS_GIT: Case[] = [
     { a: "b\n", n: "n\n", ".gitattributes": "n text\n" },
     (root) => configure(root, "core.eol", "crlf"),
   ],
+  [
+    "core.autocrlf input, over a core.eol of crlf",
+    { a: "a\n" },
+    { a: "b\n", n: "n\n", ".gitattributes": "n text\n" },
+    (root) => {
+      configure(root, "core.eol", "crlf");
+      configure(root, "core.autocrlf", "input");
+    },
+  ],
   ["a filter no config has", { a: "a\n" }, { a: "b\n", n: "n\n", ".gitattributes": "* filter=x\n" }],
   ["core.splitIndex", ALL, { a: "b\n" }, (root) => configure(root, "core.splitIndex", "true")],
   [
@@ -1214,23 +1223,54 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   });
 
   it("writes what git does of texts its own add would change", () => {
+    const foreign = "$Id: x y$\n$Id: x$\n$Id: a\n$\n";
+    const held = "$$Id$ $Ida$Id:b$ $Id$Id$\n";
     const wanted = {
-      foreign: "$Id: x y$\n$Id: x$\n$Id: a\n$\n",
-      held: "$$Id$ $Ida$Id:b$ $Id$Id$\n",
-      "foreign.auto": "$Id: x y$\n$Id: x$\n$Id: a\n$\n",
-      "held.auto": "$$Id$ $Ida$Id:b$ $Id$Id$\n",
+      foreign,
+      held,
+      "foreign.auto": foreign,
+      "held.auto": held,
+      "held.lf": held,
+      nul: "$Id: a\0 b c$ $Id\0$Id$ $Id: a \0b$\n",
       mixed: "a\r\nb\n",
+      lf: "a\n",
+      input: "a\n",
+      old: "a\n",
       latin: "\u{20ac}\n", // no ISO-8859-1 holds it: git writes it as it is
-      ".gitattributes": "* ident text eol=crlf\n*.auto text=auto\nlatin working-tree-encoding=ISO-8859-1\n",
+      utf16: "\xe9\n",
+      utf32: "\xe9\n",
+      be: "\xe9\n",
+      ".gitattributes": [
+        "* ident text eol=crlf",
+        "*.auto text=auto",
+        "*.lf text=auto eol=lf",
+        "lf eol=lf",
+        "input text=input !eol",
+        "old !text crlf=input !eol",
+        "latin working-tree-encoding=ISO-8859-1",
+        "utf16 working-tree-encoding=UTF-16",
+        "utf32 working-tree-encoding=UTF-32",
+        "be working-tree-encoding=UTF-16BE-BOM",
+        "",
+      ].join("\n"),
     };
-    const ours = make(init, { a: "a" }, wanted);
+    const change = config("core.autocrlf", "true");
+    const ours = make(init, { a: "a" }, wanted, change);
     expect(open(ours.root).resetWorkTreeSync(ours.tree)).toBe(true);
     const gits = nextOf(built(init, { a: "a" }, wanted), ({ root, tree }) => {
+      change(root);
       git(root, ...RESET, tree);
       return onDisk(root);
     });
     expect(onDisk(ours.root)).toEqual(gits);
     expect(gits.join()).toContain("$Id: x y$\r\n");
+  });
+
+  // git reads past the end of a file it holds whole for this one, and may die of it (convert.c, a memchr of -1 bytes)
+  it("gives the id in place of an empty one, in a file git holds whole", () => {
+    const { root, tree } = make(init, { a: "a" }, { a: "$Id:$ a\n", ".gitattributes": "a ident text=auto\n" });
+    expect(open(root).resetWorkTreeSync(tree)).toBe(true);
+    expect(readFileSync(join(root, "a"), "utf8")).toBe(`$Id: ${idIn(root, "a")} $ a\n`);
   });
 
   it("leaves what git does where a packed blob to convert is damaged: the files before it, and the old index", () => {
