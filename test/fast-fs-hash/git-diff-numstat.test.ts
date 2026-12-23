@@ -64,6 +64,12 @@ async function countedAwaited(dir: string, options: GitDiffOptions): Promise<str
   return rowsOf(texts);
 }
 
+/** As {@link counted}, a git for each form: one asked for the counts and a patch at once begins the patch by the
+ *  algorithm of the last file it counted. */
+async function countedApart(dir: string, options: GitDiffOptions): Promise<string[]> {
+  return rowsOf(await Promise.all(COUNTED.map((form) => cases.expectDiff(dir, { ...options, ...form }))));
+}
+
 /** The rows of {@link COUNTED}'s first two answers. */
 function rowsOf([numstat, renamed]: readonly (string | null)[]): string[] {
   const rows: string[] = [];
@@ -427,13 +433,14 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     });
     const renamed = { from: first, to: second, renames: true, format: "numstat" } as const;
     expect(await cases.diff(dir, renamed), "git counts x to z by x's patience").toContain("12\t20\t\x00x\x00z\x00");
-    uncounted(dir, renamed);
+    const rows = ["1\t9\tw w2", "12\t20\tx z"];
+    expect(await countedApart(dir, { from: first, to: second, filter: "R" })).toEqual(rows);
     const other = cases.next(dir, (now) => cases.puts(now, { ".gitattributes": "w2 diff=alg\n" }));
     // w2's patience is a new path's: git counts with myers
     expect(await counted(other, { from: first, to: second, filter: "R" })).toEqual(["1\t9\tw w2", "1\t9\tx z"]);
   });
 
-  it("gives null where an unmerged file's driver names another algorithm, as git counts the files after it with it", async () => {
+  it("counts the files after an unmerged one by its driver's algorithm, where git diff -U0 takes none of it", async () => {
     const text = `${"a\n".repeat(23)}b\n${"a\n".repeat(10)}`;
     const moved = `${"a\n".repeat(3)}b\n${"a\n".repeat(22)}`;
     const dir = cases.kept(() => {
@@ -454,7 +461,9 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     });
     const staged = { to: INDEX, format: "numstat" } as const;
     expect(await cases.diff(dir, staged)).toBe("0\t0\tu\x0012\t20\ty\x00");
-    uncounted(dir, staged);
+    expect(await countedApart(dir, { to: INDEX })).toEqual(["0\t0\tu", "12\t20\ty", "0\t0\tu", "12\t20\ty"]);
+    // by myers: patience takes out lines 4 to 23
+    expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toContain("y\0@@ -3,0 +4 @@\n");
   });
 
   it("lists an unmerged file with no hunks in the index, as git diff -U0 heads none, and its markers against HEAD", async () => {
@@ -484,7 +493,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     );
   });
 
-  it("gives null where a path's diff driver names an algorithm other than git's default", async () => {
+  it("counts by the algorithm of a path's diff driver, then the files after it too, as git does", async () => {
     const text = `${"a\n".repeat(23)}b\n${"a\n".repeat(10)}`;
     const moved = `${"a\n".repeat(3)}b\n${"a\n".repeat(22)}`;
     const made = cases.kept(() => {
@@ -499,26 +508,30 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     const configured = configuring(dir);
     const alone = ["1\t9\tx", "1\t9\ty", "1\t9\tx", "1\t9\ty"];
 
-    for (const [value, told] of [
-      ["patience", false],
-      ["histogram", false],
-      ["Myers", true],
-      ["default", true],
+    const cut = ["12\t20\tx", "12\t20\ty", "12\t20\tx", "12\t20\ty"];
+    for (const [own, driver, rows] of [
+      ["", "patience", cut],
+      ["", "Histogram", cut],
+      ["", "minimal", alone],
+      ["", "Myers", alone],
+      ["", "default", alone],
+      ["", "none such", alone], // git keeps the one it has
+      ["patience", "none such", cut],
+      ["patience", "default", alone],
+      ["histogram", "minimal", alone],
     ] as const) {
-      configured(`[diff "alg"]\n\talgorithm = ${value}\n`);
-      await cases.keepAnswers(async () => {
-        await cases.expectDiff(dir, two);
-        if (told) {
-          expect(await counted(dir, two), value).toEqual(alone);
-        } else {
-          uncounted(dir, two, value);
-        }
-      });
+      const config = own === "" ? "" : `[diff]\n\talgorithm = ${own}\n`;
+      configured(`${config}[diff "alg"]\n\talgorithm = ${driver}\n`);
+      expect(await cases.keepAnswers(() => counted(dir, two)), `${own} ${driver}`).toEqual(rows);
     }
-    configured('[diff "alg"]\n\talgorithm = patience\n');
-    // git counts x with its driver's patience, then y with it too
-    const said = await cases.keepAnswers(() => cases.diff(dir, { ...two, format: "numstat" }));
-    expect(said).toBe("12\t20\tx\x0012\t20\ty\x00");
+    configured('[diff "alg"]\n\talgorithm\n');
+    expect(await cases.keepAnswers(() => cases.diff(dir, { ...two, format: "numstat" })), "git fails").toBeNull();
+    uncounted(dir, two, "a driver's bare algorithm");
+    // "after" is by git's order of the files: y first here
+    cases.puts(dir, { ".git/order": "y\n" });
+    configured('[diff]\n\torderFile = .git/order\n[diff "alg"]\n\talgorithm = patience\n');
+    const ordered = ["1\t9\ty", "12\t20\tx"];
+    expect(await cases.keepAnswers(() => countedApart(dir, two))).toEqual([...ordered, ...ordered]);
     // a driver no file counted names: git's default
     const unused = '[diff "unused"]\n\talgorithm = patience\n';
     configured(unused);
@@ -627,8 +640,9 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     ).toBe("0\t0\t\0moved-from\0moved-to\0");
     // a `*` listing none: git writes and counts nothing, where counting would have no answer
     const configured = cases.next(dir, (now) => {
-      cases.git(now, "config", "diff.algorithm", "histogram");
+      cases.git(now, "config", "diff.default.binary", "false");
     });
+    uncounted(configured, { from: first, to: second });
     expect(await counted(configured, { from: first, to: second, filter: "X*" })).toEqual([]);
   });
 
@@ -643,13 +657,12 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
       }),
     );
     const configured = configuring(dir);
-    const repository = cases.repository(dir);
     const two = { from: first, to: second } as const;
 
     for (const [key, value, told] of [
-      ["diff.algorithm", "histogram", false],
-      ["diff.algorithm", "patience", false],
-      ["diff.algorithm", "minimal", false],
+      ["diff.algorithm", "histogram", true],
+      ["diff.algorithm", "patience", true],
+      ["diff.algorithm", "minimal", true],
       ["diff.algorithm", "myers", true],
       ["diff.algorithm", "MYERS", true],
       ["diff.algorithm", "default", true],
@@ -673,8 +686,9 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     expect(await cases.keepAnswers(() => counted(dir, two))).toEqual(["1\t0\ta", "1\t0\ta"]);
     // the patch's own config: where a hunk slides, which leaves the counts alone; a submodule's, with none here
     configured("[diff]\n\tindentHeuristic = false\n");
-    await cases.keepAnswers(() => cases.expectDiff(dir, { ...two, format: "numstat" }));
-    expect(repository.diffSync({ ...two, format: "hunks" }), "diff.indentHeuristic=false").toBeNull();
+    expect(await cases.keepAnswers(() => counted(dir, two))).toEqual(["1\t0\ta", "1\t0\ta"]);
+    configured("[diff]\n\tindentHeuristic = maybe\n"); // git fails at it
+    uncounted(dir, two, "diff.indentHeuristic=maybe");
     configured("[diff]\n\tindentHeuristic = true\n\tsubmodule = log\n");
     expect(await cases.keepAnswers(() => cases.expectDiff(dir, { ...two, format: "hunks" }))).toBe(
       "M\0a\0@@ -1,0 +2 @@\n",
