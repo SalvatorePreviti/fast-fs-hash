@@ -429,6 +429,12 @@ it("shares a fixture among checkouts: none is known by the path of one, and one 
   expect(() => run.take("in", false, () => writeFileSync(join(madeIn(""), "file"), `path = ${checkout}/x`))).toThrow(
     "names this checkout",
   );
+  expect(() => run.take("url", false, () => writeFileSync(join(madeIn(""), "file"), `file://${checkout}`))).toThrow(
+    "names this checkout",
+  );
+  // its path in another's, as /work in /worktrees
+  const others = `/elsewhere${checkout}/x ${checkout}trees/x ${checkout}.git`;
+  expect(run.take("others", false, () => (writeFileSync(join(madeIn(""), "file"), others), 1))).toBe(1);
 });
 
 it("refuses a fixture that names a folder only this process has", () => {

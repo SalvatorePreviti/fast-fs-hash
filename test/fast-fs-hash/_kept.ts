@@ -221,6 +221,13 @@ function copyAll(from: string, to: string): void {
 
 const CHECKOUT = resolve(import.meta.dirname, "../..");
 const PRODUCT = join(CHECKOUT, "packages") + sep;
+/** The checkout's path as a whole one or the start of one, in a text or in a file's bytes as latin1. */
+const NAMES_CHECKOUT = new RegExp(
+  `(?<![\\w.-])${Buffer.from(CHECKOUT)
+    .toString("latin1")
+    .replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}(?![\\w.-])`,
+  "g",
+);
 
 /** The file `path` and all it reaches by its relative imports, but for the product: what a build may be made by. */
 function sourcesOf(path: string): Set<string> {
@@ -286,7 +293,7 @@ export const surroundings = (): string =>
     Intl.DateTimeFormat().resolvedOptions().timeZone,
     Object.entries(process.env)
       .filter(([name]) => name.startsWith("GIT_"))
-      .map(([name, value]) => [name, value?.replaceAll(CHECKOUT, "")]) // no fixture names it: see #built
+      .map(([name, value]) => [name, value?.replace(NAMES_CHECKOUT, "")]) // no fixture names it: see #built
       .sort(([a], [b]) => (a! < b! ? -1 : 1)),
   ]);
 
@@ -509,7 +516,7 @@ export class KeptFixtures {
     if (path && text.includes(JSON.stringify(path))) {
       throw new Error(`The record of a kept fixture holds the environment of this process: ${root}`);
     }
-    if (texts.some((each) => each.includes(CHECKOUT))) {
+    if (texts.some((each) => each.toString("latin1").search(NAMES_CHECKOUT) >= 0)) {
       throw new Error(`A kept fixture names this checkout, as no other's would: ${root}`);
     }
     writeFileSync(kept, text);
