@@ -724,6 +724,8 @@ namespace fast_fs_hash {
 
   /** (handle, tree) */
   struct GitResetCall : GitWriteCall {
+    static constexpr bool RETRIES = true;  // git_retries_
+
     explicit GitResetCall(const Napi::CallbackInfo & info) : id(info[1].As<Napi::String>().Utf8Value()) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {

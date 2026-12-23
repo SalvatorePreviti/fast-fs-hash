@@ -1,6 +1,7 @@
 /**
- * git-filter-core.h — the programs a filter of git's config names (filter.X.clean, filter.X.process), run on a file as
- * git's add runs them (gitattributes(5), "filter"): no other program is started by this library.
+ * git-filter-core.h — the programs a filter of git's config names (gitattributes(5), "filter"), run as git runs them:
+ * filter.X.clean on a file as its add does, filter.X.smudge on a blob as its checkout does, filter.X.process for both.
+ * No other program is started by this library.
  */
 
 #ifndef _FAST_FS_HASH_GIT_FILTER_CORE_H
@@ -41,7 +42,7 @@
 
 namespace fast_fs_hash {
 
-  /** A filter of the config. */
+  /** A filter of the config, one way: to the repository, or out of it. */
   struct GitFilter {
     std::string command;  // empty: none, and it fails at every file
     bool process = false;  // filter.X.process: one run serves many files
@@ -211,7 +212,7 @@ namespace fast_fs_hash {
     return out;
   }
 
-  /** A file's bytes for a program, a piece at a time, each after `head` bytes left free. */
+  /** The bytes of a file or a text for a program, a piece at a time, each after `head` bytes left free. */
   class GitFilterSource : NonCopyable {
    public:
     static constexpr size_t MOST = 65516;  // of a packet
@@ -221,13 +222,17 @@ namespace fast_fs_hash {
       this->failed_ = !this->file_ || !this->buffer_;
     }
 
+    /** Of `text`, which outlives this. */
+    GitFilterSource(std::string_view text, size_t head) :
+      text_(text), head_(head), buffer_(new (std::nothrow) char[head + MOST]) {
+      this->failed_ = !this->buffer_;
+    }
+
     bool failed() const noexcept { return this->failed_; }
 
     /** The next piece, the bytes left free before it in front; empty at the end, or where it cannot be read. */
     std::string_view next() {
-      const int64_t got = this->failed_ || this->ended_
-        ? 0
-        : this->file_.pread_at_most(this->buffer_.get() + this->head_, MOST, static_cast<size_t>(this->at_));
+      const int64_t got = this->failed_ || this->ended_ ? 0 : this->read_(this->buffer_.get() + this->head_);
       this->failed_ = this->failed_ || got < 0;
       this->ended_ = this->ended_ || got <= 0;
       if (got <= 0) {
@@ -239,13 +244,25 @@ namespace fast_fs_hash {
 
     char * head() noexcept { return this->buffer_.get(); }
 
-    /** Whether the file has `bytes` bytes: as read to its end or, where the program wanted no more, as it is now. */
+    /** Whether it has `bytes` bytes: as read to its end or, where the program wanted no more, as it is now. */
     bool is(uint64_t bytes) const {
-      return !this->failed_ && (this->ended_ ? this->at_ == bytes : this->file_.fsize() == static_cast<int64_t>(bytes));
+      return !this->failed_ &&
+        (this->ended_    ? this->at_ == bytes
+           : this->text_ ? this->text_->size() == bytes
+                         : this->file_.fsize() == static_cast<int64_t>(bytes));
     }
 
    private:
+    /** The bytes from at_ on into `to`, at most MOST: how many, or an error below 0. */
+    int64_t read_(char * to) {
+      if (!this->text_) {
+        return this->file_.pread_at_most(to, MOST, static_cast<size_t>(this->at_));
+      }
+      return static_cast<int64_t>(this->text_->copy(to, MOST, static_cast<size_t>(this->at_)));
+    }
+
     FfshFile file_;
+    const std::optional<std::string_view> text_;  // in place of file_
     const size_t head_;
     std::unique_ptr<char[]> buffer_;
     uint64_t at_ = 0;
@@ -350,7 +367,7 @@ namespace fast_fs_hash {
     bool gaveUp() {
       const std::scoped_lock lock(this->mutex_);
       return std::ranges::any_of(this->running_, [](const auto & each) {
-        return !each.second->cleans;
+        return (each.second->can & CLEAN) == 0;
       });
     }
 
@@ -377,6 +394,21 @@ namespace fast_fs_hash {
         };
       }
       return filtered;
+    }
+
+    /** What `filter`, a checkout's, makes of `bytes`, those of the blob `id` (in hex), for the file `name`, into `text`
+     *  where it is one. Asked each time. */
+    GitFiltered smudge(
+      const GitFilter & filter, const std::string & name, std::string_view id, std::string_view bytes, Text & text
+    ) {
+      const std::scoped_lock lock(this->mutex_);
+      if (filter.command.empty()) {
+        return GitFiltered::FAILED;
+      }
+      return this->work_(bytes.size(), text, [&](GitFilterText & out) {
+        GitFilterSource source(bytes, headOf_(filter));
+        return this->convert_({.filter = filter, .name = name, .source = source, .bytes = bytes.size(), .id = id}, out);
+      });
     }
 
     /** Whether the program that gave a text of the file `name` gave up since: git, where it reads that again, reads it
@@ -422,12 +454,43 @@ namespace fast_fs_hash {
     /** Whether `filter`'s program has told it converts no more. */
     bool gaveUp_(const GitFilter & filter) const {
       const auto at = this->running_.find(filter.command);
-      return filter.process && at != this->running_.end() && !at->second->cleans;
+      return filter.process && at != this->running_.end() && (at->second->can & CLEAN) == 0;
     }
 
+    /** What a process says it can do, and is asked for. */
+    enum Can : uint8_t { CLEAN = 1, SMUDGE = 2 };
+
+    /** One text for a program. */
+    struct Job {
+      const GitFilter & filter;
+      const std::string & name;  // the file's, in the index
+      GitFilterSource & source;
+      uint64_t bytes;  // how many it has to give
+      std::string_view id;  // of the blob a checkout converts, in hex; empty: a file's text, to clean
+    };
+
+    /** The bytes a source leaves free for `filter`. */
+    static size_t headOf_(const GitFilter & filter) noexcept { return filter.process ? 4 : 0; }
+
+    /** What `filter` cleans the file `path` of `bytes` bytes to. */
     GitFiltered run_(
       const GitFilter & filter, const std::string & name, const std::string & path, uint64_t bytes, Text & text
     ) {
+      return this->work_(bytes, text, [&](GitFilterText & out) {
+        GitFilterSource source(path, headOf_(filter));
+        return this->convert_({.filter = filter, .name = name, .source = source, .bytes = bytes, .id = {}}, out);
+      });
+    }
+
+    GitFiltered convert_(const Job & job, GitFilterText & out) {
+      return job.source.failed() ? GitFiltered::UNKNOWN
+        : job.filter.process     ? this->process_(job, out)
+                                 : this->single_(job, out);
+    }
+
+    /** What `convert(out)` answers, its text, of about `bytes` bytes, into `text`. */
+    template <typename Convert>
+    GitFiltered work_(uint64_t bytes, Text & text, const Convert & convert) {
       if (const ThreadPool * const pool = ThreadPool::current(); pool != nullptr && pool->is_shutdown()) {
         return GitFiltered::UNKNOWN;  // it would be started to be ended
       }
@@ -437,8 +500,7 @@ namespace fast_fs_hash {
       }
       const auto made = std::make_shared<GitFilterText>();
       made->reserve(bytes);
-      const GitFiltered filtered = filter.process ? this->process_(filter, name, path, bytes, *made)
-                                                  : this->clean_(filter, name, path, bytes, *made);
+      const GitFiltered filtered = convert(*made);
       text = filtered == GitFiltered::TEXT ? made : nullptr;
       return filtered;
     }
@@ -446,21 +508,16 @@ namespace fast_fs_hash {
     struct Running {
       ChildProcess child;
       GitPackets packets;
-      bool cleans = false;
+      unsigned can = 0;  // Can's
     };
 
-    GitFiltered clean_(
-      const GitFilter & filter, const std::string & name, const std::string & path, uint64_t bytes, GitFilterText & out
-    ) {
-      GitFilterSource source(path, 0);
-      if (source.failed()) {
-        return GitFiltered::UNKNOWN;
-      }
+    GitFiltered single_(const Job & job, GitFilterText & out) {
+      GitFilterSource & source = job.source;
       std::string command;
-      for (size_t i = 0; i < filter.command.size(); ++i) {
-        const std::string_view two = std::string_view(filter.command).substr(i, 2);
+      for (size_t i = 0; i < job.filter.command.size(); ++i) {
+        const std::string_view two = std::string_view(job.filter.command).substr(i, 2);
         if (two == "%f") {
-          quote_(name, command);
+          quote_(job.name, command);
         } else if (two == "%%") {
           command += '%';
         } else {
@@ -484,23 +541,20 @@ namespace fast_fs_hash {
         true
       );
       const std::optional<bool> well = child.wait();
-      if (ended != ChildProcess::Ended::DONE || !well || !source.is(bytes)) {
+      if (ended != ChildProcess::Ended::DONE || !well || !source.is(job.bytes)) {
         return GitFiltered::UNKNOWN;
       }
       return !*well ? GitFiltered::FAILED : out.full() ? GitFiltered::UNKNOWN : GitFiltered::TEXT;
     }
 
-    GitFiltered process_(
-      const GitFilter & filter, const std::string & name, const std::string & path, uint64_t bytes, GitFilterText & out
-    ) {
-      GitFilterSource source(path, 4);
-      if (source.failed()) {
-        return GitFiltered::UNKNOWN;
-      }
-      auto at = this->running_.find(filter.command);
+    GitFiltered process_(const Job & job, GitFilterText & out) {
+      GitFilterSource & source = job.source;
+      const std::string & command = job.filter.command;
+      const Can wanted = job.id.empty() ? CLEAN : SMUDGE;
+      auto at = this->running_.find(command);
       if (at == this->running_.end()) {
         auto running = std::make_unique<Running>();
-        GitFiltered started = this->start_(running->child, filter.command);
+        GitFiltered started = this->start_(running->child, command);
         if (started == GitFiltered::TEXT) {
           started = greet_(*running);
           if (started != GitFiltered::TEXT) {
@@ -510,15 +564,18 @@ namespace fast_fs_hash {
         if (started != GitFiltered::TEXT) {
           return started;
         }
-        at = this->running_.emplace(filter.command, std::move(running)).first;
+        at = this->running_.emplace(command, std::move(running)).first;
       }
       Running & running = *at->second;
-      if (!running.cleans) {
+      if ((running.can & wanted) == 0) {
         return GitFiltered::FAILED;
       }
       std::string head;
-      GitPackets::put(head, "command=clean\n");
-      GitPackets::put(head, "pathname=" + name + "\n");
+      GitPackets::put(head, wanted == CLEAN ? "command=clean\n" : "command=smudge\n");
+      GitPackets::put(head, "pathname=" + job.name + "\n");
+      if (wanted == SMUDGE) {  // git lets one that can put it off do so (can-delay): asked in turn, each answers here
+        GitPackets::put(head, "blob=" + std::string(job.id) + "\n");
+      }
       head += END;
       enum : uint8_t { HEAD, CONTENT, LAST } asks = HEAD;
       const auto next = [&]() -> std::string_view {
@@ -573,10 +630,10 @@ namespace fast_fs_hash {
         if (this->alone_) {
           this->running_.erase(at);
         } else {
-          running.cleans = false;
+          running.can &= ~static_cast<unsigned>(wanted);
         }
       }
-      if (!source.is(bytes)) {
+      if (!source.is(job.bytes)) {
         return GitFiltered::UNKNOWN;
       }
       return status != "success" ? GitFiltered::FAILED : out.full() ? GitFiltered::UNKNOWN : GitFiltered::TEXT;
@@ -619,7 +676,7 @@ namespace fast_fs_hash {
       const GitFiltered told = say_(running, asked, [&](GitPackets::Kind kind, std::string_view line) {
         if (kind == GitPackets::Kind::BYTES && line.starts_with(CAPABILITY_IS)) {
           const std::string_view can = line.substr(CAPABILITY_IS.size());
-          running.cleans = running.cleans || can == "clean";
+          running.can |= can == "clean" ? CLEAN : can == "smudge" ? SMUDGE : 0U;
           right = right && (can == "clean" || can == "smudge" || can == "delay");
         }
         return right && kind != GitPackets::Kind::END;

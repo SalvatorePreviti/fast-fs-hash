@@ -154,7 +154,8 @@ namespace fast_fs_hash {
       opened_(opened),
       settings_(*opened.settings),
       answer_(answer),
-      wanted_(repository, opened, answer, METHOD) {}
+      wanted_(repository, opened, answer, METHOD),
+      filters_(repository, *opened.settings, false) {}
 
     /** Brings the work tree and the index `path` to the tree `id` is or leads to; false, with nothing changed, where
      *  that is for git to do. */
@@ -354,7 +355,6 @@ namespace fast_fs_hash {
         return git_why_("index sparse");
       }
       GitIndexObjects & objects = this->objects_.emplace(this->opened_);
-      GitFilterPrograms programs(this->repository_, this->settings_, true);
       GitEntryJudge judge(
         this->repository_,
         this->settings_,
@@ -363,7 +363,7 @@ namespace fast_fs_hash {
         [&](const std::string & name, std::string & text) {
           return objects.copy(this->index_().copyOf(name), name, text);
         },
-        programs,
+        this->filters_,
         objects,
         GitEntryJudge::As::INDEX
       );
@@ -381,7 +381,7 @@ namespace fast_fs_hash {
           }
           return this->objects_->copy(found == nullptr ? nullptr : &entry, name, text);
         },
-        false
+        true
       );
       GitFolderWay way(this->settings_.top, [this](int folder, const std::string & path) {
         return this->enters_(folder, path);
@@ -389,6 +389,9 @@ namespace fast_fs_hash {
       this->stats_.resize(this->entries_().size());
       this->acts_.reserve(this->entries_().size());
       const std::vector<GitIndexTable::Entry> & listed = this->index_().entries();
+      // Unchanged by all but the content a filter's program is to tell: written unless it does, which it is asked only
+      // once nothing is left to git, as no program starts for an answer of null
+      std::vector<std::pair<size_t, GitIndexEntry>> asked;
       auto was = listed.begin();
       std::string_view last;
       // git looks at the file of a marked entry it replaces or deletes, as the mark may hide a change, and stops at one
@@ -480,11 +483,13 @@ namespace fast_fs_hash {
             this->acts_.push_back(act);
             continue;
           }
-          if (
+          if (judge.deferred) {
+            asked.emplace_back(this->acts_.size(), fields);
+          } else if (
             is != GIT_STATUS_CLEAN && is != GIT_STATUS_MODIFIED && is != GIT_STATUS_RETYPED && is != GIT_STATUS_DELETED
           ) {
             // a filter's program alone may tell it: then that is why
-            const bool filtered = entry.mode != GIT_MODE_LINK && filtered_(this->conversion_(entry));
+            const bool filtered = entry.mode != GIT_MODE_LINK && this->conversion_(entry).driven;
             return git_why_(filtered ? "attribute filter " : "file ", entry.name);
           }
         }
@@ -493,7 +498,18 @@ namespace fast_fs_hash {
         }
         this->acts_.push_back(act);
       }
-      return passed({});
+      if (!passed({})) {
+        return false;
+      }
+      judge.asks = true;
+      for (const auto & [i, fields] : asked) {
+        const uint8_t is = judge.of(watch_child_path(this->settings_.spelled, this->entries_()[i].name), fields);
+        if (is == GIT_STATUS_CLEAN && !judge.touched) {
+          this->acts_[i] = Act::KEEP;
+          this->stats_[i] = statOf_(fields);
+        }
+      }
+      return true;
     }
 
     const GitIndexTable & index_() const noexcept { return this->opened_.index; }
@@ -684,7 +700,8 @@ namespace fast_fs_hash {
         return true;
       }
       const GitConversion how = this->conversion_(entry);
-      if (filtered_(how)) {
+      // No program is to be run, or a filter that git does not go on without has none
+      if (how.filter != nullptr ? how.filter->command.empty() : how.driven && !how.told) {
         return git_why_("attribute filter ", entry.name);
       }
       if (!how.told) {
@@ -699,11 +716,6 @@ namespace fast_fs_hash {
     /** How git makes the file of `entry` of its blob. */
     GitConversion conversion_(const GitNewEntry & entry) {
       return this->conversions_->of(watch_child_path(this->settings_.spelled, entry.name));
-    }
-
-    /** Whether a filter has a say in it. */
-    static bool filtered_(const GitConversion & how) noexcept {
-      return how.driven || how.pointer || how.filter != nullptr;
     }
 
     static GitWorkStat statOf_(const GitIndexEntry & entry) noexcept {
@@ -771,12 +783,22 @@ namespace fast_fs_hash {
       }
       std::string_view text = blob.text();
       std::string made;
+      GitFilterPrograms::Text filtered;
       if (const auto how = this->converted_.find(i); how != this->converted_.end()) {
         std::string id;
         git_append_hex_(id, entry.oid.data(), this->opened_.oidSize);
         if (!git_smudge_(how->second, id, text, made)) [[unlikely]] {
           errno = ENOMEM;
           return this->failed_("convert", entry.name);
+        }
+        if (const GitFilter * const filter = how->second.filter; filter != nullptr) {
+          const GitFiltered done = this->filters_.smudge(*filter, entry.name, id, text, filtered);
+          if (done == GitFiltered::TEXT) {
+            text = filtered->view();
+          } else if (done != GitFiltered::FAILED || filter->required) {  // else git writes it as it is
+            errno = EIO;
+            return this->failed_("filter", entry.name);
+          }
         }
       }
       const char * const leaf = leafOf_(entry.name);
@@ -831,6 +853,7 @@ namespace fast_fs_hash {
     std::vector<Gone> gone_;  // what to unlink
     std::optional<GitIndexObjects> objects_;  // conversions_ reads them
     std::optional<GitConversions> conversions_;  // of the tree wanted; converted_'s hold its strings
+    GitFilterPrograms filters_;  // those that tell and make files, as in one run of git
     std::unordered_map<size_t, GitConversion> converted_;  // by entry, each git writes other bytes for than its blob's
   };
 
@@ -853,6 +876,13 @@ namespace fast_fs_hash {
     }
     if (!opened.settings->opens(GIT_FOR_EACH_REF)) {
       return git_why_("config of a value git refuses");
+    }
+    if (
+      const auto & programs = repository.programs;
+      programs != nullptr && programs->lacked() && git_names_program_(opened.settings->entries)
+    ) {
+      git_lacked_program_env_();  // before anything is changed: the call is asked again whole
+      return false;
     }
     return GitWorkTreeReset(repository, opened, answer).run(id, path);
 #endif
