@@ -490,6 +490,21 @@ describe.each(BOTH_FORMATS)("GitRepository: how a repository is set up, %s", (_n
 });
 
 describe("GitRepository: the folders it goes by", () => {
+  it("refuses a path in place of the options, or an option it does not know in place of root", () => {
+    const refused =
+      (options: unknown): (() => unknown) =>
+      () =>
+        Reflect.construct(GitRepository, [options]);
+    expect(refused("/repo")).toThrow(new TypeError("expected options, got a string: give a path as { root: path }"));
+    expect(refused({ path: "/repo" })).toThrow(new TypeError("no root given, and no such option: path"));
+    expect(refused({ root: undefined, env: {}, dir: "/repo" })).toThrow(
+      new TypeError("no root given, and no such option: dir"),
+    );
+    const shared = { root: "/repo", from: "HEAD" }; // one object for the constructor and a method's options
+    expect(new GitRepository(shared).root).toMatch(/\/repo$/);
+    expect(new GitRepository({ env: {}, revalidate: false, filters: false }).root).toBe(new GitRepository().root);
+  });
+
   it("reads the folder a .git file or a commondir names as git does, a blank before the line end included", async () => {
     const blank = isWindows ? "-git" : "-blank "; // no name ends in a blank on Windows
     const { main, linked, entry } = copied(
