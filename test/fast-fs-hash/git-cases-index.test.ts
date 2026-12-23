@@ -1579,7 +1579,8 @@ it.skipIf(isWindows)("judges each index read by its own time while it is replace
   );
   const kept = cases.repository(dir);
   const seen = new Set<string>();
-  for (let i = 0; i < 5000; ++i) {
+  // A busy machine starts the other thread late: on until both were read
+  for (let i = 0, end = Date.now() + 10_000; i < 5000 || (seen.size < 2 && Date.now() < end); ++i) {
     const repository = i % 2 === 0 ? kept : cases.repository(dir);
     seen.add(repository.statusSync([`${dir}/f`, `${dir}/g`]).join());
   }

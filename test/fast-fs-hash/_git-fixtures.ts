@@ -64,6 +64,8 @@ export class GitFixtures {
   readonly #dir: string;
   readonly #run: GitRun;
   #made = 0;
+  /** The time of the home when it was last found empty. */
+  #emptyHome = 0;
   /** Index copies no git reads now, each with its lock: written again rather than made anew. */
   readonly #copies: string[] = [];
 
@@ -144,7 +146,12 @@ export class GitFixtures {
     const own = Object.entries(env).filter(([name, value]) => value !== undefined && value !== this.env[name]);
     const gone = Object.keys(this.env).filter((name) => env[name] === undefined);
     const home = `${this.#dir}/home`;
-    const isEmpty = readdirSync(home).length === 0; // as nearly always, and a tenth of the cost of the look below it
+    // Empty as nearly always: told by its time, a look at which costs a twentieth of a listing
+    const time = statSync(home).mtimeMs;
+    const isEmpty = time === this.#emptyHome || readdirSync(home).length === 0;
+    if (isEmpty && Date.now() - time > 50) {
+      this.#emptyHome = time; // one changed at this moment may change again at the same time by the volume's clock
+    }
     const config = (isEmpty ? [] : readdirSync(home, { recursive: true, withFileTypes: true })).map((entry) => {
       const path = join(entry.parentPath, entry.name);
       return [path, entry.isFile() ? readFileSync(path, "latin1") : entry.isSymbolicLink() && readlinkSync(path)];

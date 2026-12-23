@@ -24,9 +24,11 @@ const fastFsHashAlias = {
 const FFH = "test/fast-fs-hash";
 
 // The suite reaches the native addon through the source alias above; the reaper removes the fixture roots of dead runs.
-const globalSetup = ["_ensure-native.js", "_reap-tmp.ts", "_say-git.ts"].map((name) =>
-  path.resolve(root, "test", name),
-);
+const dropGitEnv = path.resolve(root, "test/_drop-git-env.ts");
+const globalSetup = [
+  dropGitEnv,
+  ...["_ensure-native.js", "_reap-tmp.ts", "_say-git.ts"].map((name) => path.resolve(root, "test", name)),
+];
 
 // Standalone npm projects that install the published package — never run here.
 const smokeTests = [`${FFH}/smoke-test/**`];
@@ -88,6 +90,7 @@ export default defineConfig({
         // The repository's own scripts (scripts/), each in a scratch repository: no addon.
         test: {
           name: "scripts",
+          globalSetup: [dropGitEnv],
           include: ["test/scripts/**/*.test.ts"],
           pool: "forks",
           testTimeout: process.platform === "win32" ? 300_000 : 120_000,

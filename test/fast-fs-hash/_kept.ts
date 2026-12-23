@@ -32,12 +32,18 @@ import type { GitEnd } from "./_run-git";
 import { gitProgram } from "./_run-git";
 import { KEPT, TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
-type Entry = readonly [name: string, state: string];
+/** `time` and `changed`: a folder's, null for what is none. No call puts `changed` back. */
+type Entry = readonly [name: string, state: string, time: number | null, changed: number | null];
 
-interface Fixture<T = unknown> {
-  /** Its own folder, never another's: what git wrote in it may name it. */
+/** What was below `root` at the time `at`. */
+interface Listed {
   readonly root: string;
+  readonly at: number;
   readonly entries: readonly Entry[];
+}
+
+/** Its root is its own, never another's: what git wrote in it may name it. */
+interface Fixture<T = unknown> extends Listed {
   readonly value: T;
 }
 
@@ -51,63 +57,88 @@ const sha = (parts: readonly (string | Buffer)[]): string => {
  *  object it would write but finds there, as the trees of a sparse index, and a shared index it reads. */
 const DATED = /(^|[\\/])(objects([\\/].*)?|sharedindex\.[0-9a-f]+)$/;
 
-/** All below `root`, itself too, by what changes with it: a folder's time tells a file made there and removed. */
-function entriesOf(root: string): Entry[] {
+/** What the file or folder `name` below `root` is, by what changes with it: a folder's time tells a file made there and
+ *  removed. Throws where it is gone. */
+function entryOf(root: string, name: string): Entry {
+  let stat: Stats;
+  try {
+    stat = lstatSync(join(root, name));
+  } catch (e) {
+    // A name that is no UTF-8 was listed with U+FFFD in it, and no string asks for that one
+    if (!(e instanceof Error && "code" in e && (e.code === "EACCES" || name.includes(String.fromCharCode(0xfffd))))) {
+      throw e;
+    }
+    return [name, "in a folder that tells its names alone", null, null];
+  }
+  const isFolder = stat.isDirectory();
+  const time = DATED.test(name) ? "" : stat.mtimeMs;
+  const state = `${stat.mode} ${isFolder ? "" : stat.size} ${time}`;
+  return isFolder ? [name, state, stat.mtimeMs, stat.ctimeMs] : [name, state, null, null];
+}
+
+/** The names in the folder `path`, none of one a fixture closed. */
+function namesIn(path: string): string[] {
+  try {
+    return readdirSync(path).filter((child) => !child.startsWith("tmp_objdir-"));
+  } catch {
+    return [];
+  }
+}
+
+/** All below `root`, itself too. */
+function listed(root: string): Listed {
+  const at = Date.now();
   const entries: Entry[] = [];
   const names = [""]; // by a list, as folders may be nested deeper than the stack
   for (let name = names.pop(); name !== undefined; name = names.pop()) {
+    const entry = entryOf(root, name);
+    entries.push(entry);
+    if (entry[2] !== null) {
+      names.push(...namesIn(join(root, name)).map((child) => join(name, child)));
+    }
+  }
+  return { root, at, entries };
+}
+
+/** What the names of a copy start with, and where. */
+const namesOfCopy = (copy: string): string[] =>
+  readdirSync(dirname(copy)).filter((name) => name.startsWith(basename(copy)));
+
+/** {@link listed} of all whose names start with `copy`. */
+function listedCopy(copy: string): Listed {
+  const [root, at] = [dirname(copy), Date.now()];
+  const entries = namesOfCopy(copy).flatMap((name) =>
+    listed(join(root, name)).entries.map(([of, ...rest]): Entry => [join(name, of), ...rest]),
+  );
+  return { root, at, entries };
+}
+
+/** A folder changed this near to when it was listed may have changed again at the same time by the volume's clock. */
+const TICK = 50;
+
+/** The first entry that is not as it was listed, null for none. A folder is listed again, at 20 times the cost of a
+ *  look at an entry, only where its time does not tell that it holds the same names. */
+function changeOf({ root, at, entries }: Listed): string | null {
+  const names = new Set(entries.map(([name]) => name));
+  for (const [name, was, time, changed] of entries) {
     const path = join(root, name);
-    let stat: Stats;
+    let now: Entry;
     try {
-      stat = lstatSync(path);
-    } catch (e) {
-      // A name that is no UTF-8 was listed with U+FFFD in it, and no string asks for that one
-      if (!(e instanceof Error && "code" in e && (e.code === "EACCES" || name.includes(String.fromCharCode(0xfffd))))) {
-        throw e;
-      }
-      entries.push([name, "in a folder that tells its names alone"]);
-      continue;
+      now = entryOf(root, name);
+    } catch {
+      return `${path}: ${was} -> gone`;
     }
-    const isFolder = stat.isDirectory();
-    const time = DATED.test(name) ? "" : stat.mtimeMs;
-    entries.push([name, `${stat.mode} ${isFolder ? "" : stat.size} ${time}`]);
-    if (isFolder) {
-      try {
-        names.push(
-          ...readdirSync(path)
-            .filter((child) => !child.startsWith("tmp_objdir-"))
-            .map((child) => join(name, child)),
-        );
-      } catch {
-        // one a fixture closed
+    if (now[1] !== was) {
+      return `${path}: ${was} -> ${now[1]}`;
+    }
+    if (time !== null && (now[2] !== time || now[3] !== changed || time > at - TICK)) {
+      const added = namesIn(path).find((child) => !names.has(join(name, child)));
+      if (added !== undefined) {
+        return `${join(path, added)}: new`;
       }
     }
   }
-  return entries;
-}
-
-/** {@link entriesOf} all whose names start with `copy`. */
-function entriesOfCopy(copy: string): Entry[] {
-  const [dir, start] = [dirname(copy), basename(copy)];
-  const names = readdirSync(dir).filter((name) => name.startsWith(start));
-  return names.flatMap((name) => entriesOf(join(dir, name)).map(([of, is]): Entry => [join(name, of), is]));
-}
-
-/** What of a fixture is there now. */
-function entriesNow(root: string): readonly Entry[] {
-  try {
-    return entriesOf(root);
-  } catch {
-    return []; // gone, or going
-  }
-}
-
-/** The first entry of `fixture` that is not as it was built, null for none. */
-function changeOf({ root, entries }: Fixture, now = entriesNow(root)): string | null {
-  const built = new Map(entries);
-  const states = new Map(now);
-  const name = [...built.keys(), ...states.keys()].find((name) => built.get(name) !== states.get(name));
-  return name === undefined ? null : `${join(root, name)}: ${built.get(name)} -> ${states.get(name)}`;
+  return null;
 }
 
 let building: string | undefined;
@@ -115,7 +146,7 @@ let building: string | undefined;
 const STORE = `${KEPT.replaceAll("\\", "/")}/`;
 
 /** By what a copy's names start with. */
-type Asked = Map<string, { readonly was: Fixture; readonly answers: Answers }>;
+type Asked = Map<string, { readonly was: Listed; readonly answers: Answers }>;
 
 /** The fixture each copy is of, by what the copy's names start with. */
 const copies = new Map<string, { readonly root: string; readonly place: string }>();
@@ -206,7 +237,7 @@ function copyAll(from: string, to: string): void {
   for (const name of readdirSync(from)) {
     copyTree(`${from}/${name}`, to + name);
   }
-  for (const [name] of entriesOf(from)) {
+  for (const [name] of listed(from).entries) {
     const path = `${from}/${name.replaceAll("\\", "/")}`;
     const text = textOf(path).toString("latin1");
     if (text.includes(`${from}/`)) {
@@ -419,7 +450,7 @@ export class KeptFixtures {
         const { root, place } = copies.get(copy)!;
         const name = `.${sha([stateName, String(state.size), place])}`;
         asked = {
-          was: { root: copy, entries: entriesOfCopy(copy), value: undefined },
+          was: listedCopy(copy),
           answers: new Answers(root, name, copy),
         };
         state.set(copy, asked);
@@ -452,7 +483,8 @@ export class KeptFixtures {
       state = undefined;
     }
     for (const [copy, { was, answers }] of asked) {
-      const change = changeOf(was, entriesOfCopy(copy));
+      const added = namesOfCopy(copy).find((name) => !was.entries.some(([is]) => is === name));
+      const change = changeOf(was) ?? added ?? null;
       if (change !== null) {
         throw new Error(`A copy was changed while git's answers in it were kept: ${change}`);
       }
@@ -511,7 +543,7 @@ export class KeptFixtures {
     mkdirSync(root);
     const kept = `${root}.kept`; // by which _reap-tmp.ts finds the folder, of a build that failed too
     writeFileSync(kept, "");
-    const before = existsSync(this.#own) ? entriesOf(this.#own) : [];
+    const before = existsSync(this.#own) ? listed(this.#own) : null;
     building = root;
     let value: T;
     try {
@@ -519,11 +551,11 @@ export class KeptFixtures {
     } finally {
       building = undefined;
     }
-    const beside = changeOf({ root: this.#own, entries: before, value });
-    if (beside !== null) {
+    const beside = before === null ? existsSync(this.#own) && this.#own : changeOf(before);
+    if (beside) {
       throw new Error(`A kept fixture's build wrote beside it, as no later run would: ${beside}`);
     }
-    const fixture = { root, entries: entriesOf(root), value };
+    const fixture = { ...listed(root), value };
     const text = JSON.stringify(fixture);
     // -<pid>/, in the path of each folder of this process alone
     const own = `${tmpRoot("").slice(TMP_ROOTS.length + 1)}/`;

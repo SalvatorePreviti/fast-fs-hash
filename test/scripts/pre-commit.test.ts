@@ -73,6 +73,10 @@ const prepare = (dir: string, env: Record<string, string> = {}) =>
   });
 const hooksPath = () => run(["config", "core.hooksPath"]).stdout;
 
+it("runs with no GIT_ variable of the hook that started the tests, whose repository git would write to", () => {
+  expect(Object.keys(process.env).filter((name) => name.startsWith("GIT_"))).toEqual([]);
+});
+
 beforeEach(() => {
   repo = fs.mkdtempSync(path.join(os.tmpdir(), "ffh-pre-commit-"));
   bin = fs.mkdtempSync(path.join(os.tmpdir(), "ffh-pre-commit-bin-"));
