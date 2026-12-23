@@ -1,0 +1,730 @@
+import { type ChildProcess, fork, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { runInNewContext } from "node:vm";
+import { Worker } from "node:worker_threads";
+
+import { digestFile, type FileLockWaitOptions, LockFile } from "fast-fs-hash";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+
+import { tmpRoot } from "../_tmp-root";
+
+const HELPER = resolve(import.meta.dirname, "../_child-process-helper.mjs");
+const WORKER = new URL("../_worker-thread-helper.mjs", import.meta.url);
+
+const ROOT = tmpRoot("lock-file");
+const PATH = join(ROOT, "locks");
+const NONE = process.platform === "win32" || process.platform === "freebsd";
+
+/** Two keys of one slot, found by a search: other versions of the library must keep them so. */
+const ONE_SLOT = ["key-798904", "key-2149511"] as const;
+
+let locks: LockFile;
+/** The same file by a hard link, so opened apart: what it holds is another process's to `locks`. */
+let other: LockFile;
+
+let keys = 0;
+const newKey = (): string => `key ${++keys}`;
+// real wait: used where no event tells of what is waited for, or that nothing happens is what is shown
+const nap = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
+beforeAll(() => {
+  rmSync(ROOT, { recursive: true, force: true });
+  mkdirSync(ROOT, { recursive: true });
+  symlinkSync(ROOT, join(ROOT, "link"));
+  writeFileSync(PATH, "");
+  locks = new LockFile(PATH);
+  other = apart(PATH, "other");
+});
+
+afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
+
+/** The lock file at `path`, opened apart by a hard link of this name. */
+function apart(path: string, name: string): LockFile {
+  linkSync(path, join(ROOT, name));
+  return new LockFile(join(ROOT, name));
+}
+
+function child(args: object, stdin: "ignore" | "pipe" = "ignore"): ChildProcess {
+  const process = fork(HELPER, [JSON.stringify(args)], { stdio: [stdin, "inherit", "inherit", "ipc"] });
+  onTestFinished(async () => {
+    if (process.exitCode === null && process.signalCode === null) {
+      process.kill("SIGKILL");
+      await once(process, "exit");
+    }
+  });
+  return process;
+}
+
+const message = async (from: ChildProcess | Worker): Promise<unknown> => (await once(from, "message"))[0];
+
+function worker(args: object): Worker {
+  const thread = new Worker(WORKER, { workerData: { mode: "lock-file", path: PATH, ...args } });
+  onTestFinished(async () => {
+    await thread.terminate();
+  });
+  return thread;
+}
+
+/** Blocks the thread until `ms` have passed: the timers due meanwhile run before anything else that is. */
+function spin(ms: number): void {
+  const end = performance.now() + ms;
+  while (performance.now() < end) {}
+}
+
+/** What a take of the key answers now, by this thread and as another process; nothing is kept. */
+function look(key: string): string[] {
+  return [locks, other].map((file) => {
+    const lock = file.tryLock(key);
+    lock.release();
+    return lock.state;
+  });
+}
+
+const FREE = ["released", "released"];
+const TAKEN = ["busy", "busy"];
+
+describe.runIf(NONE)("LockFile where the system has no such locks", () => {
+  it("is unavailable, and says so", async () => {
+    const answers = [locks.tryLock("a"), await locks.lock("a"), locks.lockSync("a"), await locks.lockAll(["a"])];
+    expect(answers.map((lock) => [lock.state, lock.error?.code])).toEqual(Array(4).fill(["unavailable", "ENOTSUP"]));
+  });
+});
+
+describe.skipIf(NONE)("LockFile", () => {
+  it("has one holder a key, until it releases, a second release freeing nobody else's", () => {
+    const [a, b] = [newKey(), newKey()];
+    const first = locks.tryLock(a);
+    expect([first.state, first.error, look(a), look(b)]).toEqual(["held", null, TAKEN, FREE]);
+    first.release();
+    const second = other.tryLock(a);
+    first.release();
+    expect([first.state, second.state, look(a)]).toEqual(["released", "held", TAKEN]);
+    second[Symbol.dispose]();
+    expect([second.state, look(a)]).toEqual(["released", FREE]);
+  });
+
+  it("is shared by those that ask so, and by none while another waits for it alone", async () => {
+    const key = newKey();
+    const shared = { shared: true };
+    const readers = [locks.tryLock(key, shared), locks.tryLock(key, shared), other.tryLock(key, shared)];
+    expect([...readers.map((lock) => lock.state), ...look(key)]).toEqual(["held", "held", "held", ...TAKEN]);
+    const order: string[] = [];
+    const told = (name: string) => (lock: { release(): void }) => {
+      order.push(name);
+      return lock;
+    };
+    const alone = locks.lock(key).then(told("alone"));
+    const late = [1, 2].map(() => locks.lock(key, shared).then(told("late")));
+    expect(locks.tryLock(key, shared).state).toBe("busy");
+    for (const lock of readers) {
+      expect(order).toEqual([]);
+      lock.release();
+      await nap(0);
+    }
+    (await alone).release();
+    const both = await Promise.all(late); // held together, or this never ends
+    expect([order, look(key)]).toEqual([["alone", "late", "late"], TAKEN]);
+    for (const lock of both) {
+      lock.release();
+    }
+    expect(look(key)).toEqual(FREE);
+  });
+
+  it("serves its waiters in the order they asked", async () => {
+    const key = newKey();
+    const first = locks.tryLock(key);
+    const order: number[] = [];
+    const waits = Array.from({ length: 200 }, async (_, i) => {
+      const lock = await locks.lock(key);
+      order.push(i);
+      lock.release();
+    });
+    first.release();
+    await Promise.all(waits);
+    expect([order, look(key)]).toEqual([Array.from({ length: 200 }, (_, i) => i), FREE]);
+  });
+
+  it("waits with no pool thread, one thread more in all and no processor time", async () => {
+    const [here, there] = [newKey(), newKey()];
+    const held = [locks.tryLock(here), other.tryLock(there)];
+    const threads = (): number =>
+      process.platform === "linux"
+        ? Number(/^Threads:\s+(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))?.[1])
+        : spawnSync("ps", ["-M", "-p", String(process.pid)], { encoding: "utf8" })
+            .stdout.trim()
+            .split("\n").length;
+    await digestFile(HELPER); // the pool's own thread is there before the first count
+    const before = threads();
+    const waits = Array.from({ length: 1000 }, (_, i) => locks.lock(i % 2 === 0 ? here : there));
+    await digestFile(HELPER);
+    expect(threads() - before).toBeLessThanOrEqual(1);
+    const from = process.cpuUsage();
+    await nap(60); // real wait: that nothing runs is what is measured
+    const { user, system } = process.cpuUsage(from);
+    expect(user + system).toBeLessThan(40_000);
+    for (const lock of held) {
+      lock.release();
+    }
+    for (const wait of waits) {
+      (await wait).release();
+    }
+    expect([look(here), look(there)]).toEqual([FREE, FREE]);
+  });
+
+  describe("a wait for another process's lock", () => {
+    it("ends as the lock is freed", async () => {
+      const key = newKey();
+      // Were it to look now and then, the turns would take longer than a test may
+      for (let turn = 0; turn < 20; ++turn) {
+        const held = other.tryLock(key);
+        const wait = locks.lock(key);
+        await nap(1);
+        held.release();
+        const lock = await wait;
+        expect([lock.state, look(key)]).toEqual(["held", TAKEN]);
+        lock.release();
+      }
+    });
+
+    it("ends though the waiters here never stop asking", async () => {
+      const key = newKey();
+      let stop = false;
+      const loop = async (): Promise<void> => {
+        while (!stop) {
+          (await locks.lock(key)).release();
+        }
+      };
+      const loops = [loop(), loop(), loop()];
+      const lock = await other.lock(key);
+      stop = true;
+      lock.release();
+      await Promise.all(loops);
+      expect([lock.state, look(key)]).toEqual(["released", FREE]);
+    });
+
+    it("tells its pid, keeps the process alive, and takes the lock it leaves by its end", async () => {
+      const key = newKey();
+      const held = locks.tryLock(key);
+      const waiting = child({ mode: "lock-file", path: PATH, key, maxHeldMs: 600_000 });
+      expect(await message(waiting)).toEqual({ pid: process.pid });
+      held.release();
+      expect(await message(waiting)).toEqual({ state: "held" });
+      const next = locks.lock(key);
+      const [code] = await once(waiting, "exit"); // by itself: neither a held lock nor its time keeps it
+      const lock = await next;
+      expect([code, lock.state, look(key)]).toEqual([0, "held", TAKEN]);
+      lock.release();
+    });
+
+    it("ends when that process is killed, though a child it started lives on", async () => {
+      const key = newKey();
+      const holder = child({ mode: "lock-file-parent", path: PATH, key }, "pipe");
+      const started = Number(await message(holder));
+      const pids: (number | null)[] = [];
+      const wait = locks.lock(key, { onWait: (pid) => pids.push(pid) });
+      holder.kill("SIGKILL");
+      const lock = await wait;
+      expect([lock.state, pids]).toEqual(["held", [holder.pid]]);
+      expect(process.kill(started, 0)).toBe(true); // its stdin is ours: it ends with it
+      holder.stdin?.destroy();
+      lock.release();
+    });
+  });
+
+  describe("timeoutMs", () => {
+    it("ends the wait, never the lock", async () => {
+      for (const holder of [locks, other]) {
+        const key = newKey();
+        const held = holder.tryLock(key);
+        const forever = [undefined, -1, Number.NaN, 2 ** 31].map((timeoutMs) => locks.lock(key, { timeoutMs }));
+        const timed = [await locks.lock(key, { timeoutMs: 0 }), await locks.lock(key, { timeoutMs: 5 })];
+        expect([held.state, ...timed.map((lock) => lock.state), ...look(key)]).toEqual([
+          "held",
+          "busy",
+          "busy",
+          ...TAKEN,
+        ]);
+        held.release();
+        for (const wait of forever) {
+          const lock = await wait;
+          expect(lock.state).toBe("held");
+          lock.release();
+        }
+        expect(look(key)).toEqual(FREE);
+      }
+    });
+
+    it("comes too late for a lock granted before it", async () => {
+      const key = newKey();
+      const held = locks.tryLock(key);
+      const wait = locks.lock(key, { timeoutMs: 1 });
+      spin(5);
+      held.release(); // granted now, told after the timer that is due
+      const lock = await wait;
+      expect([lock.state, look(key)]).toEqual(["held", TAKEN]);
+      lock.release();
+      expect(look(key)).toEqual(FREE);
+    });
+  });
+
+  describe("signal", () => {
+    it("rejects with its reason and holds nothing: before, while waiting, and as the lock is granted", async () => {
+      const reason = new Error("enough");
+      const key = newKey();
+      await expect(locks.lock(key, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+      expect(look(key)).toEqual(FREE);
+      for (const holder of [locks, other]) {
+        for (const when of ["waiting", "before the grant", "after the grant"]) {
+          const abort = new AbortController();
+          const held = holder.tryLock(key);
+          const wait = locks.lock(key, { signal: abort.signal });
+          if (when === "after the grant") {
+            held.release();
+          }
+          abort.abort(reason);
+          if (when === "before the grant") {
+            held.release();
+          }
+          await expect(wait).rejects.toBe(reason);
+          held.release();
+          expect(look(key)).toEqual(FREE);
+        }
+      }
+    });
+  });
+
+  describe("onWait", () => {
+    it("is called once, before a wait, and its throw ends the call", async () => {
+      const key = newKey();
+      const calls: (number | null)[] = [];
+      const options: FileLockWaitOptions = { onWait: (pid) => calls.push(pid) };
+      const held = await locks.lock(key, options);
+      expect(calls).toEqual([]);
+      const wait = locks.lock(key, options);
+      await locks.lock(key, { ...options, timeoutMs: 0 });
+      expect(calls).toEqual([process.pid]);
+      const thrown = new Error("no");
+      const throws = (): never => {
+        throw thrown;
+      };
+      await expect(locks.lock(key, { onWait: throws })).rejects.toBe(thrown);
+      held.release();
+      (await wait).release();
+      expect(look(key)).toEqual(FREE);
+    });
+  });
+
+  describe("maxHeldMs", () => {
+    it("frees the lock at its end, for the next to take", async () => {
+      const key = newKey();
+      const held = [locks.tryLock(key, { maxHeldMs: 5 })];
+      held.push(await locks.lock(key, { maxHeldMs: 5 }));
+      const last = await locks.lock(key);
+      for (const lock of held) {
+        lock.release(); // too late: it is another's
+      }
+      expect([...held.map((lock) => lock.state), last.state, ...look(key)]).toEqual([
+        "expired",
+        "expired",
+        "held",
+        ...TAKEN,
+      ]);
+      last.release();
+    });
+
+    it("never ends during the holder's turn, nor after a release, nor with no limit given", async () => {
+      const key = newKey();
+      const held = locks.tryLock(key, { maxHeldMs: 1 });
+      spin(5);
+      expect([held.state, look(key)]).toEqual(["held", TAKEN]);
+      held.release();
+      const next = [-1, Number.NaN, 2 ** 31].map((maxHeldMs) => locks.tryLock(newKey(), { maxHeldMs }));
+      await nap(5); // past every time given, by a timer set after them
+      expect([held.state, ...next.map((lock) => lock.state)]).toEqual(["released", "held", "held", "held"]);
+      for (const lock of next) {
+        lock.release();
+      }
+    });
+  });
+
+  describe("run", () => {
+    it("calls with the lock, and frees it however the call ends", async () => {
+      const key = newKey();
+      const seen: unknown[] = [];
+      const error = new Error("fn");
+      const value = await locks.run(key, async (lock) => {
+        await nap(0);
+        seen.push(lock.state, look(key));
+        return 7;
+      });
+      seen.push(look(key));
+      const thrown = await locks
+        .run(key, undefined, () => {
+          throw error;
+        })
+        .catch((reason: unknown) => reason);
+      expect([value, thrown, seen, look(key)]).toEqual([7, error, ["held", TAKEN, FREE], FREE]);
+    });
+
+    it("calls without the lock too, for the caller to decide", async () => {
+      const key = newKey();
+      const held = locks.tryLock(key);
+      const missing = new LockFile(join(ROOT, "missing", "locks"));
+      expect(await locks.run(key, { timeoutMs: 1 }, (lock) => lock.state)).toBe("busy");
+      expect(await missing.run(key, (lock) => lock.state)).toBe("unavailable");
+      expect(held.state).toBe("held");
+      held.release();
+      // @ts-expect-error deliberate wrong call
+      await expect(locks.run(key, {})).rejects.toThrow(TypeError);
+    });
+  });
+
+  describe("lockSync", () => {
+    it("blocks until the lock is free, ahead of this thread's own waits", async () => {
+      const key = newKey();
+      const thread = worker({ hold: key, maxHeldMs: 20 });
+      expect(await message(thread)).toBe("held");
+      const wait = locks.lock(key);
+      const pids: (number | null)[] = [];
+      const lock = locks.lockSync(key, { timeoutMs: 2000, onWait: (pid) => pids.push(pid) });
+      expect([lock.state, pids, look(key)]).toEqual(["held", [process.pid], TAKEN]);
+      lock.release();
+      const next = await wait;
+      expect(next.state).toBe("held");
+      next.release();
+      expect(look(key)).toEqual(FREE);
+    });
+
+    it("is busy after timeoutMs, and at once for a lock of its own thread", () => {
+      const key = newKey();
+      const held = other.tryLock(key);
+      const started = performance.now();
+      expect([locks.lockSync(key, { timeoutMs: 0 }).state, locks.lockSync(key, { timeoutMs: 70 }).state]).toEqual([
+        "busy",
+        "busy",
+      ]);
+      expect(performance.now() - started).toBeGreaterThanOrEqual(70);
+      held.release();
+      expect(look(key)).toEqual(FREE); // the wait left nothing behind
+
+      const own = locks.lockSync(key);
+      let waits = 0;
+      expect(locks.lockSync(key, { onWait: () => ++waits }).state).toBe("busy");
+      expect([own.state, waits]).toEqual(["held", 0]);
+      own.release();
+
+      const linked = new LockFile(join(ROOT, "link", "locks")).lockSync(key);
+      expect(locks.lockSync(key, { timeoutMs: 1000, onWait: () => ++waits }).state).toBe("busy");
+      expect([linked.state, waits]).toEqual(["held", 0]);
+      linked.release();
+    });
+
+    it("leaves nothing when its code is cut and the thread lives on: no wait, nor a lock granted meanwhile", async () => {
+      const [key, next] = [newKey(), newKey()];
+      const cut = (): void => {
+        const call = { lockSync: () => locks.lockSync(key) };
+        expect(() => runInNewContext("lockSync()", call, { timeout: 5 })).toThrow(/timed out/);
+      };
+      const held = [other.tryLock(key), other.tryLock(next)];
+      cut();
+      held[0]?.release();
+      expect(locks.lockSync(next, { timeoutMs: 5 }).state).toBe("busy");
+      expect([held[1]?.state, look(key)]).toEqual(["held", FREE]);
+      held[1]?.release();
+
+      const thread = worker({ hold: key, maxHeldMs: 20 });
+      expect(await message(thread)).toBe("held");
+      cut();
+      const lock = await locks.lock(key, { timeoutMs: 1000 });
+      expect(lock.state).toBe("held");
+      lock.release();
+      expect(look(key)).toEqual(FREE);
+    });
+  });
+
+  describe("lockAll", () => {
+    it("has them all or none, two keys of one lock taken once", async () => {
+      const [a, b] = [newKey(), newKey()];
+      const all = await locks.lockAll([a, ...ONE_SLOT, b, a]);
+      expect([all.state, ...[a, b, ...ONE_SLOT].map(look)]).toEqual(["held", TAKEN, TAKEN, TAKEN, TAKEN]);
+      all.release();
+      expect([a, b, ...ONE_SLOT].map(look)).toEqual([FREE, FREE, FREE, FREE]);
+
+      const expiring = await locks.lockAll([a, b], { maxHeldMs: 1 });
+      const after = [await locks.lock(a), await locks.lock(b)];
+      expect([expiring.state, ...after.map((lock) => lock.state)]).toEqual(["expired", "held", "held"]);
+      for (const lock of after) {
+        lock.release();
+      }
+
+      for (const [taken, free] of [
+        [a, b],
+        [b, a],
+      ]) {
+        const held = locks.tryLock(taken);
+        const reason = new Error("enough");
+        const abort = new AbortController();
+        const aborted = locks.lockAll([a, b], { signal: abort.signal });
+        abort.abort(reason);
+        await expect(aborted).rejects.toBe(reason);
+        const calls: (number | null)[] = [];
+        const busy = [
+          await locks.lockAll([a, b], { timeoutMs: 5, onWait: (pid) => calls.push(pid) }),
+          await locks.lockAll([a, b], { timeoutMs: 0 }),
+        ];
+        const states = busy.map((lock) => lock.state);
+        expect([...states, calls, look(free), look(taken)]).toEqual(["busy", "busy", [process.pid], FREE, TAKEN]);
+        held.release();
+      }
+      const none = await locks.lockAll([]);
+      expect([none.state, look(a), look(b)]).toEqual(["held", FREE, FREE]);
+    });
+
+    it("waits timeoutMs for them all, not for each", async () => {
+      const pair = [newKey(), newKey()];
+      for (const first of pair) {
+        const held = pair.map((key) => locks.tryLock(key));
+        const all = locks.lockAll(pair, { timeoutMs: 30 });
+        spin(35);
+        held[pair.indexOf(first)]?.release(); // when it is the one waited for: granted, with no time left for the other
+        expect(await Promise.race([all.then((lock) => lock.state), nap(25)])).toBe("busy");
+        for (const lock of held) {
+          lock.release();
+        }
+        expect((await all).state).toBe("busy");
+      }
+      expect(pair.map(look)).toEqual([FREE, FREE]);
+    });
+
+    it("takes them in one order, so that two callers never deadlock", async () => {
+      const [a, b] = [newKey(), newKey()];
+      const held = [locks.tryLock(a), locks.tryLock(b)];
+      const calls = [
+        [a, b],
+        [b, a],
+      ].map(async (pair) => {
+        const all = await locks.lockAll(pair);
+        await nap(0);
+        all.release();
+        return all.state;
+      });
+      for (const lock of held.reverse()) {
+        lock.release();
+        await nap(0);
+      }
+      expect([await Promise.all(calls), look(a), look(b)]).toEqual([["released", "released"], FREE, FREE]);
+    });
+  });
+
+  it("frees what a worker held or waited for as it ends, and nothing else", async () => {
+    const [its, ours, blocking] = [newKey(), newKey(), newKey()];
+    const held = [locks.tryLock(ours), locks.tryLock(blocking)];
+    const thread = worker({ hold: its, wait: ours });
+    expect(await message(thread)).toBe("held");
+    const wait = locks.lock(its);
+    const blocked = worker({ block: blocking });
+    expect(await message(blocked)).toBe("blocking");
+    await thread.terminate();
+    await nap(5); // into the native wait, which its message was sent before
+    await blocked.terminate();
+    const lock = await wait;
+    expect([lock.state, ...held.map((one) => one.state), look(ours)]).toEqual(["held", "held", "held", TAKEN]);
+    for (const one of [lock, ...held]) {
+      one.release();
+    }
+    expect([its, ours, blocking].map(look)).toEqual([FREE, FREE, FREE]);
+  });
+
+  it("holds two keys of one slot as one lock", () => {
+    const [a, b] = ONE_SLOT;
+    const held = locks.tryLock(a);
+    expect([look(a), look(b)]).toEqual([TAKEN, TAKEN]);
+    held.release();
+    expect([look(a), look(b)]).toEqual([FREE, FREE]);
+  });
+
+  it("ends the wait whose time is over, not one of another copy of the module", async () => {
+    const copies: LockFile[] = [];
+    for (let copy = 0; copy < 2; ++copy) {
+      vi.resetModules();
+      const module = await import("fast-fs-hash");
+      copies.push(new module.LockFile(PATH));
+    }
+    expect(copies[0]?.constructor).not.toBe(copies[1]?.constructor);
+    const key = newKey();
+    const held = locks.tryLock(key);
+    const waits = copies.map((copy, i) => copy.lock(key, { timeoutMs: i === 0 ? -1 : 5 }));
+    expect((await waits[1])?.state).toBe("busy");
+    held.release();
+    const lock = await waits[0];
+    expect(lock?.state).toBe("held");
+    lock?.release();
+    expect(look(key)).toEqual(FREE);
+  });
+
+  describe("the file its path names no more", () => {
+    const folder = (): string => join(ROOT, "gone");
+    const path = (): string => join(folder(), "locks");
+
+    it.each<[string, () => void]>([
+      ["deleted", () => rmSync(path())],
+      ["moved", () => renameSync(path(), join(folder(), "old"))],
+      [
+        "replaced, a hard link of it left",
+        () => {
+          rmSync(join(folder(), "kept"), { force: true });
+          linkSync(path(), join(folder(), "kept"));
+          writeFileSync(join(folder(), "new"), "");
+          renameSync(join(folder(), "new"), path());
+        },
+      ],
+      [
+        "moved with its folder",
+        () => {
+          renameSync(folder(), join(ROOT, "old"));
+          mkdirSync(folder());
+        },
+      ],
+    ])("%s: is made anew, once nothing here is held in the old one", async (how, go) => {
+      mkdirSync(folder());
+      onTestFinished(() => {
+        for (const name of ["gone", "old"]) {
+          rmSync(join(ROOT, name), { recursive: true, force: true });
+        }
+      });
+      const mine = new LockFile(path());
+      mine.tryLock("a").release();
+      go();
+      const held = mine.tryLock("a");
+      expect([held.state, existsSync(path())]).toEqual(["held", true]);
+      const theirs = apart(path(), `${how} 1`);
+      expect(theirs.tryLock("a").state).toBe("busy");
+
+      const waits = [mine.lock("a"), mine.lock("a")];
+      rmSync(join(ROOT, "old"), { recursive: true, force: true });
+      go();
+      const refused = [mine.tryLock("b"), await mine.lock("b")];
+      expect(refused.map((lock) => [lock.state, lock.error?.code])).toEqual(Array(2).fill(["unavailable", "ENOENT"]));
+      held.release();
+      const next = await waits[0];
+      expect([next?.state, apart(path(), `${how} 2`).tryLock("a").state]).toEqual(["held", "busy"]);
+      next?.release();
+      (await waits[1])?.release();
+    });
+
+    it("as its folder's link leads elsewhere: a take and a wait go there", async () => {
+      const links = ["", 1, 2, 3].map((n) => join(ROOT, `leads${n}`));
+      const [here, there] = ["here", "there"].map((name) => {
+        mkdirSync(join(ROOT, name));
+        writeFileSync(join(ROOT, name, "locks"), "");
+        return apart(join(ROOT, name, "locks"), `${name} apart`);
+      });
+      const lead = (to: string): void => {
+        for (const link of links) {
+          rmSync(link, { force: true });
+          symlinkSync(join(ROOT, to), link);
+        }
+      };
+      lead("here");
+      const mine = new LockFile(join(ROOT, "leads", "locks"));
+      const others = links.slice(1).map((link) => new LockFile(join(link, "locks")));
+      const old = here?.tryLock("a");
+      const taken = there?.tryLock("a");
+      const waits = [mine.lock("a"), ...[mine, ...others].map((each) => each.lock("a", { timeoutMs: 40 }))];
+      lead("there");
+      old?.release();
+      const ended = (await Promise.all(waits.slice(1))).map((each) => each.state);
+      expect([...ended, mine.tryLock("a").state]).toEqual(Array(5).fill("busy"));
+      taken?.release();
+      const lock = await waits[0];
+      expect([lock?.state, there?.tryLock("a").state]).toEqual(["held", "busy"]);
+      lock?.release();
+    });
+  });
+
+  it("is unavailable, never busy, where no lock can be had, and throws for a wrong call alone", async () => {
+    const at = (path: string) => new LockFile(path);
+    const missing = join(ROOT, "missing", "locks");
+    const errors = [
+      at(missing).tryLock("a"),
+      await at(missing).lock("a"),
+      at(missing).lockSync("a"),
+      await at(missing).lockAll(["a", "b"]),
+      at(ROOT).tryLock("a"),
+    ].map((lock) => [lock.state, lock.error?.code, lock.error?.syscall, lock.error?.path]);
+    expect(errors).toEqual([
+      ...Array(4).fill(["unavailable", "ENOENT", "lock", missing]),
+      ["unavailable", "EISDIR", "lock", ROOT],
+    ]);
+    // @ts-expect-error deliberate wrong type
+    const wrong: string = 5;
+    expect(() => new LockFile(wrong)).toThrow(TypeError);
+    expect(() => new LockFile("a\0b")).toThrow(TypeError);
+    expect(() => locks.tryLock(wrong)).toThrow(TypeError);
+    expect(() => locks.lockSync(wrong)).toThrow(TypeError);
+    await expect(locks.lock(wrong)).rejects.toThrow(TypeError);
+    const key = newKey();
+    await expect(locks.lockAll([key, wrong])).rejects.toThrow(TypeError);
+    expect(look(key)).toEqual(FREE);
+  });
+
+  describe("under processes killed at any moment", () => {
+    interface Marks {
+      takes: number;
+      torn: number;
+    }
+
+    /** Processes that take one key and write their pid in a file while they hold it. */
+    function hammer(name: string, locked: boolean): { marks(): Marks; start(): ChildProcess; takeovers(): number[] } {
+      const dir = join(ROOT, name);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "marks"), new Float64Array(4));
+      writeFileSync(join(dir, "takeovers"), "");
+      return {
+        start: () => child({ mode: "lock-file-hammer", path: PATH, dir, locked }),
+        marks: () => {
+          const marks = readFileSync(join(dir, "marks"));
+          return { takes: marks.readDoubleLE(0), torn: marks.readDoubleLE(24) };
+        },
+        takeovers: () => readFileSync(join(dir, "takeovers"), "utf8").split("\n").filter(Boolean).map(Number),
+      };
+    }
+
+    it("never has two holders, nor a lock left by the dead", async () => {
+      const bench = hammer("killed", true);
+      const running = [bench.start(), bench.start(), bench.start()];
+      const killed = new Set<number | undefined>();
+      const advance = async (by: number): Promise<void> => {
+        for (const goal = bench.marks().takes + by; bench.marks().takes < goal;) {
+          await nap(1); // a take tells nobody but the file
+        }
+      };
+      await advance(100);
+      for (let kill = 0; kill < 9; ++kill) {
+        const victim = running.shift();
+        killed.add(victim?.pid);
+        victim?.kill("SIGKILL");
+        running.push(bench.start());
+        await advance(50); // by those left: a lock lost with the dead would stop them
+      }
+      for (const one of running) {
+        killed.add(one.pid);
+        one.kill("SIGKILL");
+      }
+      await Promise.all(running.map((one) => once(one, "exit")));
+      expect([bench.marks().torn, bench.takeovers().filter((pid) => !killed.has(pid))]).toEqual([0, []]);
+    });
+
+    it("the same without the lock has two holders", async () => {
+      const bench = hammer("unlocked", false);
+      bench.start();
+      bench.start();
+      while (bench.marks().torn === 0) {
+        await nap(1);
+      }
+      expect(bench.marks().torn).toBeGreaterThan(0);
+    });
+  });
+});

@@ -42,6 +42,7 @@ a "watched-set" change signal, and stat-metadata change confirmation (size/mtime
   - [Count Files](#count-files) / [Directory Stats](#directory-stats)
   - [Prune Files](#prune-files) — retention policies for cache directories, including node's compile cache
   - [Global Leases](#global-leases) — run a chore at most once per interval, process-wide
+  - [File Locks](#file-locks) — one holder at a time across processes, for any number of keys in one file
 - Other
   - [LZ4 Block Compression](#lz4-block-compression)
   - [Utility Functions](#utility-functions) · [Environment Variables](#environment-variables)
@@ -73,6 +74,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Enforce cache retention**                   | [`pruneFiles`, `removeFiles`](#prune-files)                                                                            |
 | **Reclaim node's compile cache**              | [`pruneNodeCompileCache`](#prunenodecompilecache)                                                                      |
 | **Run a chore once per interval**             | [`tryLease`, `withLease`](#global-leases)                                                                              |
+| **Let one process at a time do it**           | [`LockFile`](#file-locks)                                                                                              |
 | **Compress a block**                          | [`lz4CompressBlock`, `lz4DecompressBlock`, `lz4ReadAndCompress`](#lz4-block-compression)                               |
 | **Normalize paths**                           | [`toRelativePath`, `normalizeFilePaths`, `findCommonRootPath`](#utility-functions)                                     |
 | **Keep a value while its file is unchanged**  | [`FileValueCache`](#values-kept-per-file)                                                                              |
@@ -2737,6 +2739,88 @@ const [a, b] = await Promise.all([
   the entries closest to expiry if a sweep frees too little — no timers, nothing to clean up.
 - Work that outlives its own interval becomes claimable again, which is intended: a TTL is meant to
   be longer than the work it guards.
+
+---
+
+## File Locks
+
+One holder at a time, across processes and `worker_thread`s, for any number of keys. All the locks of a
+`LockFile` live in one file, made at the first lock and then kept: taking a lock makes, opens and writes no
+file. The system frees the locks of a process that ends, a killed one too.
+
+```ts
+import { LockFile } from "fast-fs-hash";
+
+const locks = new LockFile("/path/to/data/locks");
+
+const lock = await locks.lock("settings", { timeoutMs: 5_000 });
+try {
+  if (lock.state === "busy") {
+    throw new Error("another process is changing the settings");
+  }
+  // "held": change them. "unavailable": change them too, without a lock
+} finally {
+  lock.release();
+}
+```
+
+A lock never throws for what it meets, it says it in `lock.state`:
+
+| `state`         | Meaning                                                                                                            |
+| --------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `"held"`        | It is yours, until you release it or your thread or process ends.                                                  |
+| `"busy"`        | Another has it, or the wait timed out.                                                                             |
+| `"unavailable"` | No lock can be had: a missing folder, a file you may not write, a disk without locks. `lock.error` has the `code`. |
+| `"released"`    | It was held, and you released it.                                                                                  |
+| `"expired"`     | It was held, and freed at the end of its `maxHeldMs`.                                                              |
+
+| API                                   | Description                                                                                  |
+| ------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `new LockFile(path)`                  | Touches no file yet.                                                                         |
+| `locks.tryLock(key, options?)`        | One look, synchronous.                                                                       |
+| `await locks.lock(key, options?)`     | Waits its turn. No thread of the pool is kept, however many wait.                            |
+| `locks.lockSync(key, options?)`       | Waits, blocking this thread. `"busy"` at once for a lock this thread has itself.             |
+| `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` of one file never deadlock.        |
+| `await locks.run(key, options?, fn)`  | Calls `fn(lock)`, frees the lock however `fn` ends, and gives what `fn` gives.               |
+| `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block. |
+
+`run` calls `fn` **without** the lock too, when it is busy after `timeoutMs` or unavailable: look at
+`lock.state` there.
+
+```ts
+await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
+  if (lock.state === "busy") {
+    return; // another process is at it
+  }
+  await rebuildIndex();
+});
+```
+
+| Option      | Of                                   | Default | Description                                                                            |
+| ----------- | ------------------------------------ | ------- | -------------------------------------------------------------------------------------- |
+| `shared`    | all                                  | `false` | Held together with others that ask for it shared, and with none that does not.         |
+| `maxHeldMs` | all                                  | `-1`    | Frees the lock after this long, its state then `"expired"`. `-1`: no limit.            |
+| `timeoutMs` | `lock`, `lockSync`, `lockAll`, `run` | `-1`    | How long to wait: `-1` for ever, `0` not at all.                                       |
+| `onWait`    | `lock`, `lockSync`, `lockAll`, `run` |         | Called once before a wait, with the pid of the holder, or `null` when it is not known. |
+| `signal`    | `lock`, `lockAll`, `run`             |         | Ends the wait: the promise rejects with the signal's reason, and nothing is held.      |
+
+### File Locks notes
+
+- Callers share a lock when they give the same file and the same key. For a lock on a path, give its real path.
+- **Never delete, move or replace the lock file, nor its folder, while a lock in it is held**: who takes one after that
+  takes it in a new file. So keep it out of folders that are swept, and on a local disk.
+- A lock guards nothing by itself: a write needs none, and goes on working where none can be had.
+- **`maxHeldMs` is a timer of the holder's own thread**; no other process ever frees a lock. A thread that does not
+  return to its event loop keeps the lock past that time. A `state` read as `"held"` holds for the synchronous code
+  after it, but an asynchronous write under way when the time ends goes on without the lock.
+- A lock this thread already has is waited for as any other by `lock` and `lockAll`: do not nest them on one key.
+- A wait keeps the process alive; a held lock does not.
+- Callers of one process are served in the order they asked, but for `lockSync`, which goes ahead of its own thread's
+  waits. Between processes there is no order: `shared` holders that overlap in one can keep another's exclusive wait
+  waiting.
+- `lockAll` takes its keys in one order, the same for every caller. Two of them nested, on two lock files, can deadlock.
+- To wait until a lock is free without keeping it, take it `shared` and release it.
+- On Windows and FreeBSD every lock is `"unavailable"` for now, with the code `"ENOTSUP"`.
 
 ---
 

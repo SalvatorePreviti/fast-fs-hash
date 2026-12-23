@@ -159,6 +159,14 @@ export type {
  */
 export const threadPoolTrim: () => void = binding.poolTrim;
 
+export type {
+  FileLock,
+  FileLockOptions,
+  FileLockState,
+  FileLockSyncOptions,
+  FileLockWaitOptions,
+} from "./lock/lock-file";
+export { LockFile } from "./lock/lock-file";
 export { clearLeases, withLease } from "./lease/lease";
 
 export { hashesToHexArray, hashToHex } from "./core/functions";
