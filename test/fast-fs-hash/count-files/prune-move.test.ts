@@ -148,12 +148,13 @@ describe("pruneFiles moveTo", () => {
   it("never replaces what the folder holds: the entry stays and counts in errors, a file or a folder", async () => {
     const dir = files(freshDir(), { "a.log": "mine", "b.log": "b", "sub/x": "mine", "z.log": "z", "zub/x": "z" });
     const moveTo = files(freshDir(), { "a.log": "theirs", "sub/": "" });
+    const taken = (name: string) => ({ path: join(dir, name), code: "EEXIST" });
     expect({
-      files: await pruneFiles(dir, { maxCount: 1, moveTo }),
-      dirs: await pruneFiles(dir, { unit: "dir", maxCount: 1, moveTo }),
+      files: await pruneFiles(dir, { maxCount: 1, moveTo, listFailures: true }),
+      dirs: await pruneFiles(dir, { unit: "dir", maxCount: 1, moveTo, listFailures: true }),
     }).toEqual({
-      files: { scanned: 3, deleted: 1, deletedBytes: 1n, errors: 1, kept: 1 },
-      dirs: { scanned: 2, deleted: 0, deletedBytes: 0n, errors: 1, kept: 1 },
+      files: { scanned: 3, deleted: 1, deletedBytes: 1n, errors: 1, kept: 1, failures: [taken("a.log")] },
+      dirs: { scanned: 2, deleted: 0, deletedBytes: 0n, errors: 1, kept: 1, failures: [taken("sub")] },
     });
     expect(tree(dir)).toEqual({ "a.log": "mine", "sub/x": "mine", "z.log": "z", "zub/x": "z" });
     expect(tree(moveTo)).toEqual({ "a.log": "theirs", "b.log": "b", "sub/": "" });
@@ -162,8 +163,10 @@ describe("pruneFiles moveTo", () => {
   it("keeps a group whole when the folder holds one of its names, each of its files counted in errors", async () => {
     const dir = files(freshDir(), { "a.js": "new", "a.js.map": "new", "b.js": "b", "b.js.map": "b", "c.js": "c" });
     const moveTo = files(freshDir(), { "a.js": "old" });
-    const r = await pruneFiles(dir, { group: [".js", ".js.map"], maxCount: 1, moveTo });
-    expect(r).toEqual({ scanned: 5, deleted: 2, deletedBytes: 2n, errors: 2, kept: 1 });
+    const r = await pruneFiles(dir, { group: [".js", ".js.map"], maxCount: 1, moveTo, listFailures: true });
+    r.failures!.sort((one, other) => (one.path < other.path ? -1 : 1));
+    const failures = ["a.js", "a.js.map"].map((name) => ({ path: join(dir, name), code: "EEXIST" }));
+    expect(r).toEqual({ scanned: 5, deleted: 2, deletedBytes: 2n, errors: 2, kept: 1, failures });
     expect(tree(dir)).toEqual({ "a.js": "new", "a.js.map": "new", "c.js": "c" });
     expect(tree(moveTo)).toEqual({ "a.js": "old", "b.js": "b", "b.js.map": "b" });
   });
@@ -211,8 +214,14 @@ describe("pruneFiles moveTo", () => {
       const moveTo = freshDir();
       chmodSync(dir, 0o555);
       try {
-        const { deleted, errors } = await pruneFiles(dir, { maxAgeMs: 1, keepNewest: false, moveTo });
-        expect([deleted, errors, tree(dir), tree(moveTo)]).toEqual([0, 1, { a: "1" }, {}]);
+        const { deleted, failures } = await pruneFiles(dir, {
+          maxAgeMs: 1,
+          keepNewest: false,
+          moveTo,
+          listFailures: true,
+        });
+        const left = [{ path: join(dir, "a"), code: "EACCES" }];
+        expect([deleted, failures, tree(dir), tree(moveTo)]).toEqual([0, left, { a: "1" }, {}]);
       } finally {
         chmodSync(dir, 0o755);
       }

@@ -495,18 +495,18 @@ describe("pruneFiles", () => {
       const child = spawn(command, args, { cwd: inUnit ? unit : dir, env: { ...process.env, UNIT: unit } });
       await new Promise((resolve) => child.stdout.once("data", resolve));
 
-      const held = await removeFiles(dir, { unit: "dir", match: "u" });
+      const held = await removeFiles(dir, { unit: "dir", match: "u", listFailures: true });
       const exited = new Promise((resolve) => child.once("exit", resolve));
       child.kill();
       await exited;
       const freed = await removeFiles(dir, { unit: "dir", match: "u" });
 
       expect({
-        held: [held.deleted, held.errors],
+        held: [held.deleted, held.errors, held.failures],
         freed: [freed.deleted, freed.errors],
         left: readdirSync(dir),
       }).toEqual({
-        held: [0, 1],
+        held: [0, 1, [{ path: unit, code: "EBUSY" }]],
         freed: [1, 0],
         left: [],
       });
@@ -538,7 +538,7 @@ describe("pruneFiles", () => {
     },
   );
 
-  it("counts files it could not unlink as errors, not deleted", async () => {
+  it("counts files it could not unlink as errors, not deleted, and names them with listFailures", async () => {
     const dir = freshDir();
     for (let i = 0; i < 3; i++) {
       file(dir, `f${i}.log`, 10, 1_000_000 + i);
@@ -552,6 +552,15 @@ describe("pruneFiles", () => {
         return; // running as root / a permissive FS bypassed the mode — nothing to assert
       }
       expect(r).toEqual({ scanned: 3, deleted: 0, deletedBytes: 0n, errors: 2, kept: 1 });
+      const failures = ["f0.log", "f1.log"].map((name) => ({ path: join(dir, name), code: "EACCES" }));
+      expect(await pruneFiles(dir, { maxCount: 1, listFailures: true })).toEqual({ ...r, failures });
+      expect(removeFilesSync(dir, { exclude: "f2.log", listFailures: true })).toEqual({
+        ...r,
+        scanned: 2,
+        kept: 0,
+        failures: expect.arrayContaining(failures),
+      });
+      expect((await pruneFiles(dir, { maxCount: 1, dryRun: true, listFailures: true })).failures).toEqual([]);
     } finally {
       chmodSync(dir, 0o755); // restore so afterEach can clean up
     }

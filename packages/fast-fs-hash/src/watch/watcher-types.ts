@@ -245,8 +245,9 @@ export interface WatchOptions {
    * Hold delivery while git holds the index of a work tree holding the roots (`index.lock` exists in its git
    * directory, as while `git checkout` writes the files), so the changes git makes under one lock arrive as one batch
    * once it is released, at most 50 ms after (or `debounceMs`, if longer), instead of one batch per `maxDebounceMs`.
-   * The work tree is each root's (or listed file's folder's) innermost enclosing folder holding `.git`, where git
-   * started there finds it: none where a link on the way leads out of that folder. It is found as the watcher
+   * The work tree is the one git started in each root (or listed file's folder) finds: the innermost folder holding
+   * `.git` at or above it, a link on the way followed out of a repository or into one, which goes by its real path
+   * unless the root's own path holds it. It is found as the watcher
    * starts and at each target change (with {@link gitState} or {@link gitTracked}, every half second as well, and a
    * target change made before `start()` ends at its end); repositories nested inside a tree are not checked.
    * `flush()` delivers through the hold. A lock left behind by a git process that crashed holds delivery until it is

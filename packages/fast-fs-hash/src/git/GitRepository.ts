@@ -121,6 +121,8 @@ const {
   gitWriteObjectsSync,
   gitWriteIndex,
   gitWriteIndexSync,
+  gitReset,
+  gitResetSync,
 } = binding;
 
 /** GitFileStatus by the native status code. */
@@ -245,6 +247,13 @@ function wrote(answer: string | NativeGitWriteFailure | null): string | null {
   }
   const [code, message] = answer;
   throw code === "" ? new TypeError(message) : Object.assign(new Error(message), { code });
+}
+
+function treeId(tree: string): string {
+  if (typeof tree !== "string") {
+    throw new TypeError("resetWorkTree: expected the id of a tree, a string");
+  }
+  return tree;
 }
 
 /** The ids of `count` objects written; throws what kept them from being so. */
@@ -1374,7 +1383,7 @@ export class GitRepository {
    * @throws TypeError, before anything is written, where `from` is no tree of the repository, or for an entry git
    *  refuses: a path twice, one through another entry's or into `.git`, another mode, or a blob that is not there.
    * @throws Error with the `code` `"EEXIST"` where there is an index, or a lock of one; with the system's where the
-   *  file cannot be written.
+   *  file cannot be written, as in a folder that is not there, which is not made.
    *
    * @example
    * ```ts
@@ -1388,6 +1397,45 @@ export class GitRepository {
   /** {@link writeIndex} on the JS thread. */
   public writeIndexSync(from: string | readonly GitNewIndexEntry[]): true | null {
     return wrote(gitWriteIndexSync(...this.#newIndexArgs(from))) === null ? null : true;
+  }
+
+  /**
+   * Brings the work tree and its index to `tree`, the id of a tree, or of a commit or a tag leading to one, as
+   * `git read-tree --reset -u` does: **it overwrites and deletes files.** Every file the index lists becomes the
+   * tree's, whatever was done to it, or is deleted where the tree has none, with each folder that leaves empty. HEAD
+   * and the other refs stay: move them yourself.
+   *
+   * A file the index does not list, ignored or not, is never changed or deleted, nor is anything outside the work tree
+   * or in `.git` but the index: nothing is written through a link. Where such a file is in the way of one of the
+   * tree's, the answer is `null`, though git would delete it.
+   *
+   * `null` is for git to do: nothing was changed. It is the answer wherever git does more than write each blob as it
+   * is: a filter, `ident`, `eol` or `working-tree-encoding` attribute on a file to write, `core.autocrlf`,
+   * `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`, `index.maxPathLen`, a
+   * sparse checkout, a hook `post-index-change`, a submodule, a replaced object, one gone that a partial clone may
+   * fetch, a file marked or in conflict in the index, a split index or one of another version, a repository inside a
+   * folder to write in, and names git refuses or that may be one file on disk (on macOS any name that is not ASCII);
+   * where `root` is below the work tree's top, or not the top the config names; and on Windows.
+   *
+   * A file the tree does not have that the system will not delete stays, untracked, and the call goes on, as git's.
+   *
+   * It is for a repository the caller has just made, such as a test's fixture. No other program may change the work
+   * tree meanwhile, and no write waits for the disk.
+   * @throws TypeError, before anything is changed, where `tree` is no tree of the repository.
+   * @throws Error with the `code` `"EEXIST"`, before anything is changed, where the index is locked, `"ENOENT"` where
+   *  its folder is not there; with the system's where a file cannot be written half way: as with git, the files done so
+   *  far stay so under the index of before, and git's own `read-tree --reset -u` finishes the work.
+   * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
+   *  {@link GitRepositoryDamagedError} lists), an object the tree names that is gone too: before anything is changed,
+   *  but for a blob in a pack whose head alone reads, met half way.
+   */
+  public async resetWorkTree(tree: string): Promise<true | null> {
+    return wrote(await gitReset(this.#native, treeId(tree))) === null ? null : true;
+  }
+
+  /** {@link resetWorkTree} on the JS thread. */
+  public resetWorkTreeSync(tree: string): true | null {
+    return wrote(gitResetSync(this.#native, treeId(tree))) === null ? null : true;
   }
 
   /**

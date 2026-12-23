@@ -74,6 +74,15 @@ namespace fast_fs_hash {
     /** The bytes an entry takes: its blocks are of 512 bytes, whatever the volume's are. */
     static uint64_t spaceOf(const struct stat & st) noexcept { return static_cast<uint64_t>(st.st_blocks) * 512; }
 
+    static void addMtimeOf(DirStatsResult & res, const struct stat & st) noexcept {
+#  ifdef __APPLE__
+      const struct timespec & at = st.st_mtimespec;
+#  else
+      const struct timespec & at = st.st_mtim;
+#  endif
+      res.addMtime(at.tv_sec, at.tv_nsec);
+    }
+
    private:
     // Warm on an M4 Max, a tree of 207,000 entries in 20,000 folders: 692 ms on one thread, 440, 364 and 291 on two to
     // four, 264 on six, 360 on eight, which wait on each other in the kernel.
@@ -120,7 +129,10 @@ namespace fast_fs_hash {
       bool more = true;
 #  ifdef __APPLE__
       // Without sizes the names and types of readdir are enough, and cheaper.
-      if (!(measured || this->opts_.bytes) || !this->listBulk_(fd, measured, dev, res, found, more))
+      if (
+        !(measured || this->opts_.bytes || this->opts_.newestMtime) ||
+        !this->listBulk_(fd, measured, dev, res, found, more)
+      )
 #  endif
       {
         dirStream = ::fdopendir(fd);
@@ -205,6 +217,15 @@ namespace fast_fs_hash {
         if (measured) {
           this->addDisk_(own, dev, entry.ino, entry.links, entry.diskBytes);
         }
+        if (this->opts_.newestMtime) {
+          struct stat st;
+          if (!entry.mountPoint) [[likely]] {
+            const auto at = static_cast<int64_t>(entry.mtimeNs);
+            own.addMtime(at / 1000000000, at % 1000000000);
+          } else if (::fstatat(fd, entry.name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+            addMtimeOf(own, st);  // the mounted folder's: the listing gives the one it covers
+          }
+        }
         ++own.count;
         return budget == 0 || own.count < budget;
       };
@@ -219,7 +240,7 @@ namespace fast_fs_hash {
     }
 #  endif
 
-    /** By readdir, with an lstat where a size is asked; false once `max` entries match. */
+    /** By readdir, with an lstat where a size or a time is asked; false once `max` entries match. */
     bool listEntries_(
       DIR * dirStream, bool measured, DirStatsResult & res, std::vector<CountQueued> & found
     ) const noexcept {
@@ -268,7 +289,7 @@ namespace fast_fs_hash {
         if (!this->matches_(name, count_dirent_namlen_(entry), kind, measured, found)) {
           continue;
         }
-        if (!haveStat && (measured || (kind == 2 && opts.bytes))) {
+        if (!haveStat && (measured || opts.newestMtime || (kind == 2 && opts.bytes))) {
           haveStat = ::fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0;
           if (!haveStat) {
             res.unreadable += measured ? 1 : 0;
@@ -284,6 +305,9 @@ namespace fast_fs_hash {
           this->addDisk_(
             res, static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino), linksOf(st), spaceOf(st)
           );
+        }
+        if (opts.newestMtime && haveStat) {
+          addMtimeOf(res, st);
         }
         if (kind == 2) {
           ++res.files;

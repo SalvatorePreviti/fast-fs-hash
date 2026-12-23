@@ -41,6 +41,23 @@ export interface PruneResult {
    * unless asked.
    */
   deletedPaths?: string[];
+  /**
+   * With {@link PruneFilesOptions.listFailures}: each file (each folder, under `unit: "dir"`) counted in `errors`, in
+   * the order met, stalest first. Empty when the sweep was skipped and in `dryRun`. Absent unless asked.
+   */
+  failures?: PruneFailure[];
+}
+
+/** An entry {@link pruneFiles} / {@link removeFiles} left in place. */
+export interface PruneFailure {
+  /** Its absolute path. */
+  path: string;
+  /**
+   * The code node's `fs` gives the error (`EACCES`, `EPERM`, `EBUSY`). Of a folder, the first error met in it,
+   * `EBUSY` for a file system mounted there. `EEXIST`: `moveTo` holds the name, or that of another file of its `group`
+   * unit.
+   */
+  code: string;
 }
 
 /** Options for {@link cloneTree} / {@link cloneTreeSync}. */
@@ -59,6 +76,21 @@ export interface CloneTreeOptions {
    *   them unasked (ReFS, a Dev Drive).
    */
   copyOnWrite?: boolean;
+  /**
+   * Copy a folder others work in (a build, an editor), where without it a change during the copy fails with `EBUSY`.
+   * Each entry is copied as it is met, so the copy may mix moments: not for a source deleted afterwards. Default
+   * `false`.
+   * - A file being written is copied as its bytes stand, perhaps half-written, up to the size it had when opened
+   *   (64 MiB for an empty one), with the time it had before.
+   * - An entry deleted, or replaced by one of another kind, between its listing and its copy is left out; one that
+   *   comes meanwhile may be.
+   * - Names of one file stay so, unless it is written between their copies (not told on Windows); links that share a
+   *   file become links of their own.
+   * - Anything else still fails, with `ENOENT` for `from` itself being gone or of another kind when it is opened, or
+   *   for a folder gone or replaced by the end. On Windows a file its writer lets nobody read fails, and so may a
+   *   deleted one still held open.
+   */
+  live?: boolean;
 }
 
 /** Result of {@link cloneTree} / {@link cloneTreeSync}. */
@@ -93,6 +125,11 @@ export interface DirStatsCounts {
    * looked up. Absent when `diskBytes` is.
    */
   unreadable?: number;
+  /**
+   * With {@link DirStatsOptions.newestMtime}: the newest modification time of the entries `count` counts, in
+   * milliseconds as node's `mtimeMs`; `0` when none is after 1970. Absent unless asked.
+   */
+  newestMtimeMs?: number;
 }
 
 /** Result of {@link dirStats} / {@link dirStatsSync}. */
@@ -156,6 +193,13 @@ export interface DirStatsOptions extends CountFilesOptions {
    * Not on Windows, where both figures are absent.
    */
   diskBytes?: boolean;
+  /**
+   * Give the newest modification time too, in {@link DirStats.newestMtimeMs}. The entries counted are those of `count`:
+   * files, directories and links alike, a link by its own time, unless `onlyFiles` or another filter leaves them out;
+   * with `recursive`, those of the whole tree. The directories given are not among them, so that an entry deleted right
+   * in one, which changes its time alone, does not show. Default `false`.
+   */
+  newestMtime?: boolean;
 }
 
 /** {@link DirStatsOptions} that keep {@link DirStats.bytes} in the result. */
@@ -193,6 +237,8 @@ export interface RemoveFilesOptions {
   dryRun?: boolean;
   /** Name each deleted path in {@link PruneResult.deletedPaths}. See {@link PruneFilesOptions.listDeleted}. */
   listDeleted?: boolean;
+  /** Name each path left in place in {@link PruneResult.failures}. See {@link PruneFilesOptions.listFailures}. */
+  listFailures?: boolean;
   /** Exclude dot-prefixed names. Default `true` — this API deletes, and eating a stray `.npmrc` is unrecoverable. */
   skipHidden?: boolean;
 }
@@ -347,6 +393,8 @@ export interface PruneFilesOptions {
    * show a sweep item by item without walking the directory again. Default `false`: the common call builds no list.
    */
   listDeleted?: boolean;
+  /** Name each path that could not be deleted, or moved, and why, in {@link PruneResult.failures}. Default `false`. */
+  listFailures?: boolean;
   /**
    * Move what the policy rejects into this folder instead of deleting it: each file (each folder whole, under
    * `unit: "dir"`) is renamed there under its own name, its mtime kept. Resolved to an absolute path; made with its

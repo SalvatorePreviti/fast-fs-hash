@@ -20,6 +20,64 @@
 
 namespace fast_fs_hash {
 
+  /** Tells `done` whether two files hold the same bytes: false when one cannot be opened or read. It is told before the
+   *  files close, which would keep an answer of 60 µs waiting 5 more. */
+  template <typename Done>
+  inline void files_equal_run(const std::string & pathA, const std::string & pathB, const Done & done) noexcept {
+    // Open both files
+    FfshFile fileA(pathA.c_str());
+    if (!fileA) [[unlikely]] {
+      return done(false);
+    }
+    FfshFile fileB(pathB.c_str());
+    if (!fileB) [[unlikely]] {
+      return done(false);
+    }
+
+    // Compare sizes via fstat
+    const int64_t sizeA = fileA.fsize();
+    const int64_t sizeB = fileB.fsize();
+    if (sizeA < 0 || sizeB < 0 || sizeA != sizeB) [[unlikely]] {
+      return done(false);
+    }
+
+    // Both empty → equal
+    if (sizeA == 0) [[unlikely]] {
+      return done(true);
+    }
+
+    ThreadPool::long_bytes(static_cast<uint64_t>(sizeA));
+
+    // Split the stack buffer into two halves for interleaved reading
+    alignas(64) uint8_t buf[READ_BUFFER_SIZE];
+    static constexpr size_t HALF = READ_BUFFER_SIZE / 2;
+    uint8_t * bufA = buf;
+    uint8_t * bufB = buf + HALF;
+
+    int64_t remaining = sizeA;
+    while (remaining > 0) {
+      const size_t toRead = std::cmp_less(remaining, HALF) ? static_cast<size_t>(remaining) : HALF;
+
+      const int64_t readA = fileA.read_at_most(bufA, toRead);
+      if (readA <= 0) [[unlikely]] {
+        return done(false);
+      }
+
+      const int64_t readB = fileB.read_at_most(bufB, static_cast<size_t>(readA));
+      if (readB != readA) [[unlikely]] {
+        return done(false);
+      }
+
+      if (memcmp(bufA, bufB, static_cast<size_t>(readA)) != 0) {
+        return done(false);
+      }
+
+      remaining -= readA;
+    }
+
+    done(true);
+  }
+
   class FilesEqualWorker final : public AddonWorker {
    public:
     FilesEqualWorker(Napi::Env env, Napi::Promise::Deferred deferred, std::string pathA, std::string pathB) :
@@ -31,67 +89,10 @@ namespace fast_fs_hash {
 
    protected:
     void Execute() override {
-      // Open both files
-      FfshFile fileA(this->pathA_.c_str());
-      if (!fileA) [[unlikely]] {
+      files_equal_run(this->pathA_, this->pathB_, [this](bool equal) noexcept {
+        this->result_ = equal;
         this->signal();
-        return;
-      }
-      FfshFile fileB(this->pathB_.c_str());
-      if (!fileB) [[unlikely]] {
-        this->signal();
-        return;
-      }
-
-      // Compare sizes via fstat
-      const int64_t sizeA = fileA.fsize();
-      const int64_t sizeB = fileB.fsize();
-      if (sizeA < 0 || sizeB < 0 || sizeA != sizeB) [[unlikely]] {
-        this->signal();
-        return;
-      }
-
-      // Both empty → equal
-      if (sizeA == 0) [[unlikely]] {
-        this->result_ = true;
-        this->signal();
-        return;
-      }
-
-      ThreadPool::long_bytes(static_cast<uint64_t>(sizeA));
-
-      // Split the stack buffer into two halves for interleaved reading
-      alignas(64) uint8_t buf[READ_BUFFER_SIZE];
-      static constexpr size_t HALF = READ_BUFFER_SIZE / 2;
-      uint8_t * bufA = buf;
-      uint8_t * bufB = buf + HALF;
-
-      int64_t remaining = sizeA;
-      while (remaining > 0) {
-        const size_t toRead = std::cmp_less(remaining, HALF) ? static_cast<size_t>(remaining) : HALF;
-
-        const int64_t readA = fileA.read_at_most(bufA, toRead);
-        if (readA <= 0) [[unlikely]] {
-          this->signal();
-          return;
-        }
-
-        const int64_t readB = fileB.read_at_most(bufB, static_cast<size_t>(readA));
-        if (readB != readA) [[unlikely]] {
-          this->signal();
-          return;
-        }
-
-        if (memcmp(bufA, bufB, static_cast<size_t>(readA)) != 0) {
-          this->signal();
-          return;
-        }
-
-        remaining -= readA;
-      }
-
-      this->result_ = true;
-      this->signal();
+      });
     }
 
     void OnOK() override { this->deferred.Resolve(Napi::Boolean::New(Napi::Env(this->env), this->result_)); }

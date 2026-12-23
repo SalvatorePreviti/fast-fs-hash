@@ -103,7 +103,7 @@ export function countFilesSync(dir: string | readonly string[], options?: CountF
  * Beats a JS `readdir` + per-file `stat` loop (each `stat` a separate syscall /
  * async round-trip). A tree of many directories is read by a few pool threads at once, unless `max` is set.
  * Leave out the sizes with `bytes: false` when only the counts matter, and ask for the space on disk, as `du` counts
- * it, with `diskBytes: true`.
+ * it, with `diskBytes: true`; `newestMtime: true` gives the newest modification time.
  *
  * Same filtering/traversal options as {@link countFiles} — by default every
  * entry is tallied; `onlyFiles`/`skipHidden` narrow the set. `bytes` always sums
@@ -128,6 +128,7 @@ export function dirStats(dir: string | readonly string[], options?: DirStatsOpti
     countGlobs(options?.exclude),
     options?.bytes !== false,
     !!options?.diskBytes,
+    !!options?.newestMtime,
   );
 }
 
@@ -151,5 +152,6 @@ export function dirStatsSync(dir: string | readonly string[], options?: DirStats
     countGlobs(options?.exclude),
     options?.bytes !== false,
     !!options?.diskBytes,
+    !!options?.newestMtime,
   );
 }

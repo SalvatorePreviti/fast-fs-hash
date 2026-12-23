@@ -1,4 +1,14 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
@@ -6,8 +16,10 @@ import { Watcher } from "fast-fs-hash";
 import { describe, expect, it } from "vite-plus/test";
 
 import { IN_ONE_TICK } from "../_in-one-tick";
+import { replayAskGit } from "../_replayed-git";
 import { WATCH_BACKENDS } from "./_backends";
 import { renameSync } from "./_fs-steps";
+import { git, GIT_ENV } from "./_git-repo";
 import { waitFor } from "./_wait-for";
 import {
   CASE_INSENSITIVE,
@@ -1813,6 +1825,381 @@ for (const backend of WATCH_BACKENDS) {
         1,
       ]);
     });
+
+    /** Makes `dir` a repository whose rules above pkg/app name paths in it by each kind of line. */
+    const linkedRepo = (dir: string) => {
+      git(dir, "init", "-q");
+      files(dir, {
+        ".git/info/exclude": "secret*\n",
+        ".gitignore": "*.log\n!keep.log\n/pkg/app/gen/\npkg/*/*.tmp\n/app/no.txt\n",
+        "pkg/.gitignore": "app/out/\n/no.txt\n",
+        "pkg/app/.gitignore": "/own.txt\n",
+        "pkg/app/deep/.gitignore": "d*.js\n",
+      });
+    };
+
+    it.skipIf(WINDOWS)(
+      "applies the rules of the repository a link leads the root into, as git started there does",
+      async () => {
+        const dir = freshDir();
+        const outer = freshDir();
+        linkedRepo(dir);
+        git(outer, "init", "-q");
+        files(outer, { ".gitignore": "*.txt\n*.js\n" }); // none of it reaches a root linked out of it
+        const plain = freshDir(); // in no repository
+        symlinkSync(join(dir, "pkg", "app"), join(plain, "app"));
+        symlinkSync(join(dir, "pkg"), join(plain, "pkg"));
+        symlinkSync(join(dir, "pkg", "app"), join(outer, "app"));
+        symlinkSync(join("pkg", "app"), join(dir, "within"));
+        const names = ["a.log", "keep.log", "gen/g.js", "deep/gen/k.js", "a.tmp", "deep/a.tmp", "out/o.js", "no.txt"];
+        names.push("secret", "own.txt", "deep/own.txt", "deep/d.js", "deep/e.js");
+        const kept = ["deep/a.tmp", "deep/e.js", "deep/gen/k.js", "deep/own.txt", "keep.log", "no.txt"];
+        const roots = [join(plain, "app"), join(plain, "pkg", "app"), join(outer, "app"), join(dir, "within")];
+        const made = roots.map((paths) => collect(opts({ paths, gitignore: true, env: GIT_ENV })));
+        for (const { w, batches } of made) {
+          await w.start().flush();
+          batches.length = 0;
+        }
+
+        files(join(dir, "pkg", "app"), Object.fromEntries(names.map((name) => [name, "1"])));
+        const answers = [];
+        for (const [i, { w, batches }] of made.entries()) {
+          await w.flush();
+          const root = roots[i];
+          const said = replayAskGit(root, ["check-ignore", ...names], GIT_ENV)
+            .out.toString()
+            .split("\n");
+          answers.push({
+            git: names.filter((name) => !said.includes(name)).sort(),
+            events: relEvents(batches, root),
+            asked: names.filter((name) => !w.isIgnored(join(root, name), false)).sort(),
+          });
+        }
+
+        const answer = { git: kept, events: kept.map((name) => `create ${name}`), asked: kept };
+        expect(answers).toEqual(roots.map(() => answer));
+      },
+    );
+
+    it.skipIf(WINDOWS).each([
+      { also: "nothing", across: undefined },
+      { also: "the repository", across: undefined },
+      { also: "another link into it", across: undefined },
+      { also: "nothing", across: "1" },
+    ])(
+      "applies a changed rule above the folder a link leads the root to, and the link's own way elsewhere (watched too: $also, git looking across volumes: $across)",
+      async ({ also, across }) => {
+        const env = { ...process.env, GIT_DISCOVERY_ACROSS_FILESYSTEM: across };
+        const dir = freshDir();
+        const plain = freshDir(); // in no repository
+        files(dir, { ".git/": "", "pkg/.gitignore": "app/a.txt\n", "pkg/app/a.txt": "1", "pkg/app/b.txt": "1" });
+        files(dir, { "lib/app/a.txt": "1", "lib/.gitignore": "app/b.txt\n", "lib/app/b.txt": "1" });
+        files(dir, { "gen/app/.gitignore": "*\n", "gen/app/g.txt": "1" }); // it ignores itself: no event tells of it
+        const root = join(plain, "app");
+        const leadTo = (name: string) => {
+          rmSync(root);
+          symlinkSync(join(dir, name, "app"), root);
+        };
+        symlinkSync(join(dir, "pkg", "app"), root);
+        const other = join(freshDir(), "other");
+        symlinkSync(join(dir, "pkg", "app"), other);
+        const others = { nothing: [], "the repository": [dir], "another link into it": [other] }[also]!;
+        const batches = await startCollect(opts({ paths: [root, ...others], gitignore: true, env }));
+        const step = async (change: () => void) => {
+          batches.length = 0;
+          change();
+          await watchers[0].flush();
+          const events = netIn(plain, batches).filter((e) => !e.includes(".."));
+          return {
+            events,
+            ignored: ["a.txt", "b.txt"].filter((name) => watchers[0].isIgnored(join(root, name), false)),
+          };
+        };
+
+        const steps = [
+          await step(() => files(dir, { "pkg/.gitignore": "/app/b.txt\n" })),
+          await step(() => files(dir, { ".gitignore": "pkg/app/a.txt\n" })),
+          await step(() => renameSync(join(dir, ".git"), join(dir, "was"))),
+          await step(() => renameSync(join(dir, "was"), join(dir, ".git"))),
+          await step(() => leadTo("lib")),
+          await step(() => leadTo("gen")),
+          await step(() => files(dir, { "lib/.gitignore": "app/a.txt\n" })), // while the link leads elsewhere
+          await step(() => leadTo("lib")),
+          await step(() => files(dir, { "lib/app/c.txt": "1" })),
+        ];
+
+        expect(steps).toEqual([
+          { events: ["create app/a.txt", "delete app/b.txt"], ignored: ["b.txt"] },
+          { events: ["delete app/a.txt"], ignored: ["a.txt", "b.txt"] },
+          { events: ["create app/a.txt", "create app/b.txt"], ignored: [] },
+          { events: ["delete app/a.txt", "delete app/b.txt"], ignored: ["a.txt", "b.txt"] },
+          { events: ["create app/a.txt"], ignored: ["b.txt"] },
+          { events: ["delete app/a.txt"], ignored: ["a.txt", "b.txt"] },
+          { events: [], ignored: ["a.txt", "b.txt"] },
+          { events: ["create app/b.txt"], ignored: ["a.txt"] },
+          { events: ["create app/c.txt"], ignored: ["a.txt"] },
+        ]);
+      },
+    );
+
+    it.skipIf(WINDOWS)(
+      "applies its own rules to a folder made in the place of a link into another repository",
+      async () => {
+        const dir = freshDir(); // in no repository
+        files(dir, { "in/.git/": "", "two/.git/": "", "two/gen/.gitignore": "*\n", "two/gen/a.txt": "1" });
+        const root = join(dir, "in", "root");
+        symlinkSync(join(dir, "two", "gen"), root);
+        await startCollect(opts({ paths: root, gitignore: true }));
+        const ignored = () => watchers[0].isIgnored(join(root, "a.txt"), false);
+        const states = [ignored()];
+
+        rmSync(root);
+        files(dir, { "in/root/a.txt": "1" });
+        await watchers[0].flush();
+        states.push(ignored());
+
+        expect(states).toEqual([true, false]);
+      },
+    );
+
+    it.skipIf(WINDOWS).each([
+      { then: "led elsewhere", followSymlinks: true },
+      { then: "led elsewhere", followSymlinks: false },
+      { then: "a folder", followSymlinks: true },
+      { then: "a folder", followSymlinks: false },
+    ])(
+      "applies no rule read through a link once only a root above it is watched, the link then $then (followSymlinks: $followSymlinks)",
+      async ({ then, followSymlinks }) => {
+        const dir = freshDir(); // in no repository
+        files(dir, { "up/.git/": "", "up/f": "1", "in/.git/": "", "in/gen/.gitignore": "*\n", "in/gen/a.txt": "1" });
+        files(dir, { "in/src/a.txt": "1" });
+        const link = join(dir, "up", "link");
+        symlinkSync(join(dir, "in", "gen"), link);
+        const batches = await startCollect(opts({ paths: [link, join(dir, "up")], gitignore: true, followSymlinks }));
+        const ignored = () => watchers[0].isIgnored(join(link, "a.txt"), false);
+        const states = [ignored()];
+
+        watchers[0].setPaths([join(dir, "up")]);
+        await watchers[0].flush();
+        rmSync(link);
+        if (then === "a folder") {
+          files(dir, { "up/link/a.txt": "1" });
+        } else {
+          symlinkSync(join(dir, "in", "src"), link);
+        }
+        await watchers[0].flush();
+        batches.length = 0;
+        files(dir, { [then === "a folder" ? "up/link/a.txt" : "in/src/a.txt"]: "2, longer" });
+        await watchers[0].flush();
+        const events = relEvents(batches, dir);
+        states.push(ignored());
+
+        expect({ states, events }).toEqual({
+          states: [true, false],
+          events: followSymlinks || then === "a folder" ? ["update up/link/a.txt"] : [],
+        });
+      },
+    );
+
+    it.skipIf(WINDOWS)(
+      "reads the .gitignore of a folder made in the place of a link while neither was watched",
+      async () => {
+        const dir = freshDir(); // in no repository
+        files(dir, { "up/.git/": "", "other/f": "1", "in/.git/": "", "in/gen/.gitignore": "*\n", "in/gen/a.txt": "1" });
+        const link = join(dir, "up", "link");
+        symlinkSync(join(dir, "in", "gen"), link);
+        const batches = await startCollect(opts({ paths: link, gitignore: true }));
+        expect(watchers[0].isIgnored(join(link, "a.txt"), false)).toBe(true);
+
+        watchers[0].setPaths([join(dir, "other")]);
+        await watchers[0].flush();
+        rmSync(link);
+        files(dir, { "up/link/.gitignore": "none\n", "up/link/a.txt": "1" });
+        watchers[0].setPaths([join(dir, "up")]);
+        await watchers[0].flush();
+        batches.length = 0;
+        files(dir, { "up/link/a.txt": "2, longer" });
+        await watchers[0].flush();
+
+        expect(relEvents(batches, dir)).toEqual(["update up/link/a.txt"]);
+      },
+    );
+
+    it.skipIf(WINDOWS)("follows a link led elsewhere as the .git where it led goes", async () => {
+      const dir = freshDir(); // in no repository
+      files(dir, {
+        "in/.git/": "",
+        "in/gen/.gitignore": "*\n",
+        "in/gen/a.txt": "1",
+        "in/b.txt": "1",
+        "two/.git/": "",
+        "two/src/a.txt": "1",
+      });
+      const link = join(dir, "link");
+      symlinkSync(join(dir, "in", "gen"), link);
+      const batches = await startCollect(opts({ paths: [link, join(dir, "in")], gitignore: true }));
+      const ignored = () => watchers[0].isIgnored(join(link, "a.txt"), false);
+      const states = [ignored()];
+
+      renameSync(join(dir, "in", ".git"), join(dir, "in", "was"));
+      rmSync(link);
+      symlinkSync(join(dir, "two", "src"), link);
+      // The .git's event, which moves this file, is judged before the check of the roots
+      await waitFor(() => has(batches, join(dir, "in", "b.txt"), "update"));
+      await watchers[0].flush();
+      states.push(ignored());
+      batches.length = 0;
+      files(dir, { "two/src/a.txt": "2, longer" });
+      await watchers[0].flush();
+
+      expect(states).toEqual([true, false]);
+      expect(relEvents(batches, dir)).toEqual(["update link/a.txt"]);
+    });
+
+    it.skipIf(WINDOWS).each([
+      { also: "no other root", others: [], read: [false, false, true] },
+      {
+        also: "no other root, but the link is led back",
+        others: [],
+        to: ["two", "in/one"],
+        read: [true, false, false],
+      },
+      { also: "no other root, by setPaths()", others: [], set: true, read: [false, false, true] },
+      { also: "another link into the first", others: ["links/kept"], read: [true, false, true] },
+      { also: "a plain root in the first", others: ["in/one/lib"], read: [true, false, true] },
+      {
+        also: "no other root, but one in a repository nested in the first",
+        others: ["in/one/own"],
+        read: [false, false, true],
+      },
+      { also: "a root above the first", others: ["in"], read: [true, false, true] },
+    ])(
+      "reads the config of a repository no more once the link into it leads elsewhere, but where a root needs it: $also",
+      async ({ others, set, to = ["two", "three"], read }) => {
+        const dir = freshDir(); // in no repository
+        const names = ["in/one", "two", "three"];
+        files(dir, Object.fromEntries(names.map((name) => [`${name}/.git/config`, ""])));
+        files(dir, Object.fromEntries(names.map((name) => [`${name}/pkg/a.txt`, "1"])));
+        files(dir, { "links/": "", "in/one/lib/a.txt": "1", "in/one/own/.git/": "" });
+        let root = join(dir, "links", "cur");
+        const paths = () => [root, ...others.map((name) => join(dir, name))];
+        for (const link of ["cur", "kept"]) {
+          symlinkSync(join(dir, "in", "one", "pkg"), join(dir, "links", link));
+        }
+        await startCollect(opts({ paths: paths(), gitignore: true }));
+        for (const name of to) {
+          if (set) {
+            root = join(dir, "links", name);
+          } else {
+            rmSync(root);
+          }
+          symlinkSync(join(dir, name, "pkg"), root);
+          if (set) {
+            watchers[0].setPaths(paths());
+          }
+          await watchers[0].flush();
+        }
+
+        // Read again once changed: the time of its last access tells
+        const configs = names.map((name) => join(dir, name, ".git", "config"));
+        const control = join(dir, "control");
+        for (const path of [...configs, control]) {
+          writeFileSync(path, "# changed\n");
+          utimesSync(path, 1, 2); // the read before the write: APFS moves it at a read only then
+        }
+        const accessed = (path: string) => statSync(path).atimeMs !== 1000;
+        await watchers[0].flush();
+        const answers = configs.map(accessed);
+
+        readFileSync(control);
+        expect(accessed(control)).toBe(true); // else this disk keeps no access times
+        expect(answers).toEqual(read);
+      },
+    );
+
+    it.skipIf(WINDOWS)(
+      "applies the changed rules of a repository nested in one a link led to, once it leads elsewhere",
+      async () => {
+        const dir = freshDir(); // in no repository
+        files(dir, {
+          "in/.git/": "",
+          "in/pkg/f": "1",
+          "in/nested/.git/info/exclude": "",
+          "in/nested/a.txt": "1",
+          "out/f": "1",
+        });
+        const link = join(dir, "link");
+        const nested = join(dir, "in", "nested");
+        symlinkSync(join(dir, "in", "pkg"), link);
+        const batches = await startCollect(opts({ paths: [link, nested], gitignore: true }));
+        rmSync(link);
+        symlinkSync(join(dir, "out"), link);
+        await watchers[0].flush();
+        batches.length = 0;
+
+        files(dir, { "in/nested/.git/info/exclude": "a.txt\n" });
+        await watchers[0].flush();
+
+        expect(relEvents(batches, dir)).toEqual(["delete in/nested/a.txt"]);
+      },
+    );
+
+    it.skipIf(WINDOWS).each([
+      { also: "nothing", kept: "out" },
+      { also: "a root above", kept: "up" },
+      { also: "a root below", kept: "up/link/sub" },
+    ])(
+      "applies the rules where a link leads once watched again, led elsewhere while it was not (watched all along: $also)",
+      async ({ kept }) => {
+        const dir = freshDir(); // in no repository
+        files(dir, { "in/.git/": "", "in/gen/.gitignore": "*\n", "in/gen/a.txt": "1", "in/gen/sub/f": "1" });
+        files(dir, { "in/src/a.txt": "1", "in/src/sub/f": "1", "out/f": "1", "up/f": "1" });
+        const link = join(dir, "up", "link");
+        const leadTo = (name: string) => symlinkSync(join(dir, "in", name), link);
+        leadTo("gen");
+        const batches = await startCollect(opts({ paths: [link, join(dir, kept)], gitignore: true }));
+        const ignored = () => watchers[0].isIgnored(join(link, "a.txt"), false);
+        const states = [ignored()];
+        files(dir, { "in/gen/new.txt": "1" }); // an event judged by the rules where the link leads now
+        await watchers[0].flush();
+
+        watchers[0].setPaths([join(dir, kept)]);
+        await watchers[0].flush();
+        rmSync(link);
+        leadTo("src");
+        watchers[0].setPaths([link, join(dir, kept)]);
+        await watchers[0].flush();
+        batches.length = 0;
+        files(dir, { "in/src/new.txt": "1" });
+        await watchers[0].flush();
+        const events = relEvents(batches, dir);
+        states.push(ignored());
+
+        expect({ states, events }).toEqual({ states: [true, false], events: ["create up/link/new.txt"] });
+      },
+    );
+
+    it.skipIf(WINDOWS).each(["up", "up/link/own"])(
+      "applies the changed rules of a repository below a link watched no more, under the root still watched: %s",
+      async (kept) => {
+        const dir = freshDir(); // in no repository
+        files(dir, { "in/.git/": "", "in/pkg/own/.git/info/exclude": "", "in/pkg/own/a.txt": "1", "up/f": "1" });
+        const link = join(dir, "up", "link");
+        symlinkSync(join(dir, "in", "pkg"), link);
+        const batches = await startCollect(
+          opts({ paths: [link, join(dir, kept)], gitignore: true, followSymlinks: true }),
+        );
+        watchers[0].setPaths([join(dir, kept)]);
+        await watchers[0].flush();
+        await watchers[0].flush();
+        batches.length = 0;
+
+        files(dir, { "in/pkg/own/.git/info/exclude": "a.txt\n" });
+        await watchers[0].flush();
+
+        expect(relEvents(batches, dir)).toEqual(["delete up/link/own/a.txt"]);
+      },
+    );
 
     it.skipIf(WINDOWS)("follows a root's way out of a repository and back while it runs", async () => {
       const dir = freshDir();

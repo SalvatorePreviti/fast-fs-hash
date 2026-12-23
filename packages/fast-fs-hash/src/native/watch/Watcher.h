@@ -1304,9 +1304,9 @@ namespace fast_fs_hash {
       bool treesMoved, const std::shared_ptr<const std::vector<std::string>> & treeRoots, std::vector<RawEvent> * events
     );
 
-    /** The files the indexes of gitTrees_ track under the tree roots that git's own ignore files ignore and the
-     *  caller's rules keep, sorted. An index that cannot be read (a version or format this reader does not know: git
-     *  replaces it whole, by rename) tracks nothing. */
+    /** The files the indexes of gitTrees_ track under the tree roots, as each root spells them where a link leads it
+     *  there, that git's own ignore files ignore and the caller's rules keep, sorted. An index that cannot be read (a
+     * version or format this reader does not know: git replaces it whole, by rename) tracks nothing. */
     std::vector<std::string> trackedIgnored_(const std::vector<std::string> & treeRoots) const {
       std::vector<std::string> out;
       IgnoreBases bases;
@@ -1314,13 +1314,9 @@ namespace fast_fs_hash {
       std::vector<GitFrame> frames;  // the frames judging the entries of `folder`, a kept folder's
       std::vector<GitFrame> scratch;
       std::string path;
-      for (const GitWorkTreeState & tree : this->gitTrees_) {
-        if (!tree.indexStamp.present || std::ranges::none_of(treeRoots, [&tree](const std::string & root) {
-              return watch_root_covers(tree.top, root);
-            })) {
-          continue;  // no index yet (a fresh `git init`), or a listed file's work tree alone
-        }
-        path = watch_below_prefix(tree.top);
+      // The entries of `tree`'s index below its folder `inside` (ending in '/'; empty: the top), as names after `below`
+      const auto trackedIn = [&](const GitWorkTreeState & tree, const std::string & below, const std::string & inside) {
+        path = below;
         const size_t topLen = path.size();
         const size_t treeStart = out.size();
         std::string folder;  // the folder of the entries judged last, with its '/': judged once, as a walk does
@@ -1330,8 +1326,11 @@ namespace fast_fs_hash {
           if (type == 0xE || type == 0x4) [[unlikely]] {
             return;  // a submodule's commit (160000) or a sparse index's folder (040000): no file here
           }
+          if (!name.starts_with(inside)) {
+            return;
+          }
           path.resize(topLen);
-          path += name;
+          path.append(name, inside.size());
           if (std::ranges::none_of(treeRoots, [&path](const std::string & root) {
                 return watch_root_covers(root, path);
               })) {
@@ -1376,7 +1375,7 @@ namespace fast_fs_hash {
           const GitFrame folding{
             .rules = nullptr,
             .base = static_cast<uint32_t>(topLen),
-            .top = static_cast<uint32_t>(tree.top.size()),
+            .top = static_cast<uint32_t>(topLen - 1),
             .fold = fold,
           };
           if (
@@ -1398,6 +1397,20 @@ namespace fast_fs_hash {
         );
         if (!read) [[unlikely]] {
           out.resize(treeStart);
+        }
+      };
+      for (const GitWorkTreeState & tree : this->gitTrees_) {
+        if (!tree.indexStamp.present) {
+          continue;  // no index yet (a fresh `git init`)
+        }
+        const std::string below = watch_below_prefix(tree.top);
+        if (std::ranges::any_of(treeRoots, [&tree](const std::string & root) {
+              return watch_root_covers(tree.top, root);
+            })) {
+          trackedIn(tree, below, "");
+        }
+        for (const auto & [root, at] : this->treesOwner_->linkedInto(tree.top, treeRoots)) {
+          trackedIn(tree, root + '/', at.substr(below.size()) + '/');
         }
       }
       std::ranges::sort(out);

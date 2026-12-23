@@ -111,6 +111,7 @@ namespace {
 
     // File comparison
     exports.Set("filesEqual", Napi::Function::New(env, fast_fs_hash::bindFilesEqual));
+    exports.Set("filesEqualSync", Napi::Function::New(env, fast_fs_hash::bindFilesEqualSync));
     exports.Set("writeFileAtomic", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomic));
     exports.Set("writeFileAtomicSync", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomicSync));
 
