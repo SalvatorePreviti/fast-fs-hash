@@ -241,6 +241,41 @@ function sourcesOf(path: string): Set<string> {
   return sources;
 }
 
+/** How a row starts, as the formatter lays it out. */
+const ROW = /^( *)(?:it|test)\b[.(]/;
+
+/** The first and the last line of each row of a test file: it ends at the next line as far in that ends a statement.
+ *  One whose end is not found is none, and its text then what no row holds. */
+export function rowsOf(lines: readonly string[]): (readonly [first: number, last: number])[] {
+  const rows: (readonly [number, number])[] = [];
+  for (let first = 0; first < lines.length; ++first) {
+    const indent = ROW.exec(lines[first]!)?.[1];
+    if (indent !== undefined) {
+      const isLast = (line: string) => line.startsWith(indent) && line[indent.length] !== " " && line.endsWith(";");
+      const last = lines.findIndex((line, i) => i >= first && isLast(line));
+      if (last >= 0) {
+        rows.push([first, last]);
+        first = last;
+      }
+    }
+  }
+  return rows;
+}
+
+/** The lines of the test file `name` that run now, from the innermost call. */
+function runningLines(name: string): number[] {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 200;
+  const stack = new Error().stack!;
+  Error.stackTraceLimit = limit;
+  // After the name, the share of the rows a file is listed by
+  return stack.split("\n").flatMap((frame) => {
+    const at = frame.lastIndexOf(name);
+    const line = at < 0 ? null : /^(?:(?:\?|%3F)[^:]*)?:(\d+):\d+\)?$/i.exec(frame.slice(at + name.length));
+    return line === null ? [] : [Number(line[1]) - 1];
+  });
+}
+
 /** What a build may see of this process and machine beside the sources, on which what git makes and says may hang. */
 const surroundings = (): string =>
   JSON.stringify([
@@ -272,11 +307,15 @@ function withoutProduct<T>(build: () => T): T {
   }
 }
 
-/** The fixtures of the test file `file`, its `import.meta.filename`. Each is known by the text of that file and of the
- *  helpers it reaches by its imports, by {@link surroundings}, so what made it is always what would make it now, and by
- *  the half day it was made in. */
+/** The fixtures of the test file `file`, its `import.meta.filename`. Each is known by the text of that file, for one a
+ *  single row reads less the text of the other rows, and of the helpers the file reaches by its imports, by
+ *  {@link surroundings}, so what made it is always what would make it now, and by the half day it was made in. */
 export class KeptFixtures {
   readonly #set: string;
+  readonly #name: string;
+  readonly #text: string;
+  /** Of each row that ran, by its id: the text its own fixtures are known by. */
+  readonly #texts = new Map<string, string>();
   /** The folder of `file`'s own rows. */
   readonly #own: string;
   /** Each whose rows may still read it, by its record: a row's own until the row ends. */
@@ -288,11 +327,14 @@ export class KeptFixtures {
     const source = file.replace(/\?.*$/, "");
     const sources = new Set([...sourcesOf(source), ...sourcesOf(import.meta.filename)]);
     this.#own = tmpRoot(basename(source, ".test.ts"));
+    this.#name = basename(source);
+    this.#text = readFileSync(source, "utf8");
+    sources.delete(source);
     // None is read for a day, past which git writes to a linked work tree's folder again
     const halfDay = String(Math.floor(Date.now() / 43_200_000));
     this.#set = join(
       store,
-      sha([halfDay, surroundings(), ...Array.from(sources, (path) => readFileSync(path))]),
+      sha([halfDay, surroundings(), this.#name, ...Array.from(sources, (path) => readFileSync(path))]),
     ).replaceAll("\\", "/");
     mkdirSync(this.#set, { recursive: true });
     utimesSync(this.#set, new Date(), new Date()); // _reap-tmp.ts removes one unused for two hours
@@ -304,7 +346,8 @@ export class KeptFixtures {
     if (building !== undefined) {
       return build(); // a part of the one being built
     }
-    const record = join(this.#set, `${sha([name])}.json`);
+    // Any row may have built a shared one
+    const record = join(this.#set, `${sha([isShared ? this.#text : this.#textNow(), name])}.json`);
     // Built by the first of the processes that share it. It holds no other's lock then: one a build takes is a part of
     // it, and one it starts from was taken before
     const made = () => whole<T>(record) ?? this.#built(record, build);
@@ -389,6 +432,22 @@ export class KeptFixtures {
       answers.save();
     }
     return given;
+  }
+
+  /** The file's text less the rows that do not run now; all of it where none is seen to, as in a hook. */
+  #textNow(): string {
+    const id = TestRunner.getCurrentTest()?.id ?? "";
+    let text = this.#texts.get(id);
+    if (text === undefined) {
+      const lines = this.#text.split("\n");
+      const rows = rowsOf(lines);
+      const running = runningLines(this.#name);
+      const own = rows.find(([first, last]) => running.some((line) => first <= line && line <= last));
+      const others = own === undefined ? [] : rows.filter((row) => row !== own);
+      text = lines.filter((_, i) => !others.some(([first, last]) => first <= i && i <= last)).join("\n");
+      this.#texts.set(id, text);
+    }
+    return text;
   }
 
   /** The folder of the fixture `text` names. */
