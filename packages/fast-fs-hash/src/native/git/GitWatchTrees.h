@@ -88,10 +88,10 @@ namespace fast_fs_hash {
       return {tops.begin(), tops.end()};
     }
 
-    /** The answer held for `root` where a link leads it elsewhere, into a work tree or none, else null. */
+    /** The answer held for `root` where a link leads it into a work tree, else null. */
     const Found * linked(const std::string & root) const {
       const auto it = this->tops_.find(root);
-      return it != this->tops_.end() && !it->second.at.empty() ? &it->second : nullptr;
+      return it != this->tops_.end() && !it->second.at.empty() && !it->second.top.empty() ? &it->second : nullptr;
     }
 
     /** Whether one of `roots` covers `folder`, or its answer's way up to the top meets it: judged by what it says. */

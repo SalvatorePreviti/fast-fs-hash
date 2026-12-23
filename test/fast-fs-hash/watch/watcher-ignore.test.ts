@@ -1962,9 +1962,14 @@ for (const backend of WATCH_BACKENDS) {
       },
     );
 
-    it.skipIf(WINDOWS).each([true, false])(
-      "applies no rule read through a link once only a root above it is watched, followSymlinks: %s",
-      async (followSymlinks) => {
+    it.skipIf(WINDOWS).each([
+      { then: "led elsewhere", followSymlinks: true },
+      { then: "led elsewhere", followSymlinks: false },
+      { then: "a folder", followSymlinks: true },
+      { then: "a folder", followSymlinks: false },
+    ])(
+      "applies no rule read through a link once only a root above it is watched, the link then $then (followSymlinks: $followSymlinks)",
+      async ({ then, followSymlinks }) => {
         const dir = freshDir(); // in no repository
         files(dir, { "up/.git/": "", "up/f": "1", "in/.git/": "", "in/gen/.gitignore": "*\n", "in/gen/a.txt": "1" });
         files(dir, { "in/src/a.txt": "1" });
@@ -1977,41 +1982,48 @@ for (const backend of WATCH_BACKENDS) {
         watchers[0].setPaths([join(dir, "up")]);
         await watchers[0].flush();
         rmSync(link);
-        symlinkSync(join(dir, "in", "src"), link);
+        if (then === "a folder") {
+          files(dir, { "up/link/a.txt": "1" });
+        } else {
+          symlinkSync(join(dir, "in", "src"), link);
+        }
         await watchers[0].flush();
         batches.length = 0;
-        files(dir, { "in/src/a.txt": "2, longer" });
+        files(dir, { [then === "a folder" ? "up/link/a.txt" : "in/src/a.txt"]: "2, longer" });
         await watchers[0].flush();
         const events = relEvents(batches, dir);
         states.push(ignored());
 
         expect({ states, events }).toEqual({
           states: [true, false],
-          events: followSymlinks ? ["update up/link/a.txt"] : [],
+          events: followSymlinks || then === "a folder" ? ["update up/link/a.txt"] : [],
         });
       },
     );
 
-    it.skipIf(WINDOWS)("reads a repository below a link into none again once the link leads elsewhere", async () => {
-      const dir = freshDir(); // in no repository
-      files(dir, { "one/nest/.git/": "", "one/nest/.gitignore": "*\n", "one/nest/a.txt": "1", "other/f": "1" });
-      files(dir, { "two/nest/.git/": "", "two/nest/a.txt": "1" });
-      const link = join(dir, "link");
-      symlinkSync(join(dir, "one"), link);
-      await startCollect(opts({ paths: link, gitignore: true }));
-      const ignored = () => watchers[0].isIgnored(join(link, "nest", "a.txt"), false);
-      const states = [ignored()];
+    it.skipIf(WINDOWS)(
+      "reads the .gitignore of a folder made in the place of a link while neither was watched",
+      async () => {
+        const dir = freshDir(); // in no repository
+        files(dir, { "up/.git/": "", "other/f": "1", "in/.git/": "", "in/gen/.gitignore": "*\n", "in/gen/a.txt": "1" });
+        const link = join(dir, "up", "link");
+        symlinkSync(join(dir, "in", "gen"), link);
+        const batches = await startCollect(opts({ paths: link, gitignore: true }));
+        expect(watchers[0].isIgnored(join(link, "a.txt"), false)).toBe(true);
 
-      watchers[0].setPaths([join(dir, "other")]);
-      await watchers[0].flush();
-      rmSync(link);
-      symlinkSync(join(dir, "two"), link);
-      watchers[0].setPaths([link]);
-      await watchers[0].flush();
-      states.push(ignored());
+        watchers[0].setPaths([join(dir, "other")]);
+        await watchers[0].flush();
+        rmSync(link);
+        files(dir, { "up/link/.gitignore": "none\n", "up/link/a.txt": "1" });
+        watchers[0].setPaths([join(dir, "up")]);
+        await watchers[0].flush();
+        batches.length = 0;
+        files(dir, { "up/link/a.txt": "2, longer" });
+        await watchers[0].flush();
 
-      expect(states).toEqual([true, false]);
-    });
+        expect(relEvents(batches, dir)).toEqual(["update up/link/a.txt"]);
+      },
+    );
 
     it.skipIf(WINDOWS)("follows a link led elsewhere as the .git where it led goes", async () => {
       const dir = freshDir(); // in no repository
@@ -2145,9 +2157,11 @@ for (const backend of WATCH_BACKENDS) {
         const link = join(dir, "up", "link");
         const leadTo = (name: string) => symlinkSync(join(dir, "in", name), link);
         leadTo("gen");
-        await startCollect(opts({ paths: [link, join(dir, kept)], gitignore: true }));
+        const batches = await startCollect(opts({ paths: [link, join(dir, kept)], gitignore: true }));
         const ignored = () => watchers[0].isIgnored(join(link, "a.txt"), false);
         const states = [ignored()];
+        files(dir, { "in/gen/new.txt": "1" }); // an event judged by the rules where the link leads now
+        await watchers[0].flush();
 
         watchers[0].setPaths([join(dir, kept)]);
         await watchers[0].flush();
@@ -2155,9 +2169,13 @@ for (const backend of WATCH_BACKENDS) {
         leadTo("src");
         watchers[0].setPaths([link, join(dir, kept)]);
         await watchers[0].flush();
+        batches.length = 0;
+        files(dir, { "in/src/new.txt": "1" });
+        await watchers[0].flush();
+        const events = relEvents(batches, dir);
         states.push(ignored());
 
-        expect(states).toEqual([true, false]);
+        expect({ states, events }).toEqual({ states: [true, false], events: ["create up/link/new.txt"] });
       },
     );
 
