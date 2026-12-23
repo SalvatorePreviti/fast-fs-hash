@@ -516,6 +516,7 @@ export interface BindingExportNative {
     to: string,
     exclude: readonly string[] | undefined,
     copyOnWrite: boolean | undefined,
+    live: boolean | undefined,
   ): Promise<CloneTreeResult>;
   cloneTreeSync(
     this: void,
@@ -523,6 +524,7 @@ export interface BindingExportNative {
     to: string,
     exclude: readonly string[] | undefined,
     copyOnWrite: boolean | undefined,
+    live: boolean | undefined,
   ): CloneTreeResult;
   pruneFiles(this: void, ...args: NativePruneArgs): Promise<PruneResult>;
   pruneFilesSync(this: void, ...args: NativePruneArgs): PruneResult;

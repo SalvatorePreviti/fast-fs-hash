@@ -59,6 +59,19 @@ export interface CloneTreeOptions {
    *   them unasked (ReFS, a Dev Drive).
    */
   copyOnWrite?: boolean;
+  /**
+   * Copy a folder others work in (a build, an editor), where without it a change during the copy fails with `EBUSY`.
+   * Each entry is copied as it is met, so the copy may mix moments: not for a source deleted afterwards. Default
+   * `false`.
+   * - A file being written is copied as its bytes stand, perhaps half-written, with the time it had before.
+   * - An entry deleted, or replaced by one of another kind, between its listing and its copy is left out; one that
+   *   comes meanwhile may be.
+   * - Names of one file stay so, unless it is written between their copies (not told on Windows); links that share a
+   *   file become links of their own.
+   * - Anything else still fails, `from` itself being gone or replaced included: `ENOENT` for a folder. On Windows a
+   *   file its writer lets nobody read fails.
+   */
+  live?: boolean;
 }
 
 /** Result of {@link cloneTree} / {@link cloneTreeSync}. */

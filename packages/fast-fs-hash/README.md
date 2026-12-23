@@ -1915,6 +1915,7 @@ await cloneTree("project", "backup/sources", { exclude: "node_modules" });
 | ------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `exclude`     | —       | Glob(s) of names left out at every depth, with all they hold. `from` itself is never matched                                                                                                                                                                 |
 | `copyOnWrite` | —       | Unset: files share their disk blocks with the source until one is written, where the file system can (APFS, Btrfs, XFS, ReFS), else their bytes are copied. `true`: required, the call fails where a file cannot. `false`: never, every byte is written anew |
+| `live`        | `false` | `true`: `from` may change during the copy, below                                                                                                                                                                                                             |
 
 - **Kept:** permissions, access and modification times, the holes of a sparse file, symbolic links as links with their
   exact text, and hard links between names of the tree. On macOS also extended attributes, access control lists and the
@@ -1932,14 +1933,31 @@ A failure has the `code`, `path` (what failed) and `dest` of node's `fs` errors:
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `EEXIST`           | `to` exists, if only as a dangling link. It is left as it is, also when it came during the copy                                                                                                           |
 | `EINVAL`           | `to` is inside `from`, or `from` is a socket, a pipe or a device                                                                                                                                          |
-| `EBUSY`            | a file or folder of `from` was changed during its copy                                                                                                                                                    |
+| `EBUSY`            | a file or folder of `from` was changed during its copy, without `live`                                                                                                                                    |
 | `EACCES`           | something in `from` cannot be read, or the folder of `to` takes no new entry (`EPERM` on Windows)                                                                                                         |
 | `EXDEV`, `ENOTSUP` | `copyOnWrite: true` on files that cannot share blocks; always on Windows and FreeBSD, which do not tell. On Windows also `copyOnWrite: false` on a volume that may share them unasked (ReFS, a Dev Drive) |
 
 An empty path, or one holding a NUL, throws a `TypeError`.
 
+**A folder in use.** A build or an editor at work in `from` makes the copy fail with `EBUSY`. With `live: true` each
+entry is copied as it is met, so the copy may mix moments: right for a snapshot to look at or work in, not for a source
+deleted afterwards.
+
+```ts
+await cloneTree("project", "scratch/project", { live: true, exclude: "node_modules" });
+```
+
+- A file being written is copied as its bytes stand, perhaps half-written, with the time it had before.
+- An entry deleted, or replaced by one of another kind, between its listing and its copy is left out; one that comes
+  meanwhile may be. No link is followed, one put there meanwhile included.
+- A file of several names that is written between their copies becomes files apart (not told on Windows), and links that
+  share a file become links of their own.
+- Everything else fails as without it: an entry that cannot be read, a full disk, and `from` itself being gone, or for
+  a folder replaced, by the end (`ENOENT`). On Windows a file its writer lets nobody read fails too.
+- On APFS the one call is tried first; when entries came or went meanwhile, the folder is copied again, entry by entry.
+
 On APFS, where one system call clones a whole folder, a file rewritten in place during that call is not noticed: its copy
-holds the old bytes, the new ones, or some of each. Elsewhere, and entry by entry, it fails with `EBUSY`.
+holds the old bytes, the new ones, or some of each. Elsewhere, and entry by entry, it fails with `EBUSY` unless `live`.
 
 The copy is made beside `to` as `.fsh-<16 hex digits>.tmp` and then renamed. A process killed meanwhile, or ended by
 `process.exit()`, leaves it there: one that no longer grows is safe to delete.
