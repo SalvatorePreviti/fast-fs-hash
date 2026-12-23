@@ -1881,9 +1881,14 @@ for (const backend of WATCH_BACKENDS) {
       },
     );
 
-    it.skipIf(WINDOWS).each([false, true])(
-      "applies a changed rule above the folder a link leads the root to, and the link's own way elsewhere (the repository watched too: %s)",
-      async (both) => {
+    it.skipIf(WINDOWS).each([
+      { both: false, across: undefined },
+      { both: true, across: undefined },
+      { both: false, across: "1" },
+    ])(
+      "applies a changed rule above the folder a link leads the root to, and the link's own way elsewhere (the repository watched too: $both, git looking across volumes: $across)",
+      async ({ both, across }) => {
+        const env = { ...process.env, GIT_DISCOVERY_ACROSS_FILESYSTEM: across };
         const dir = freshDir();
         const plain = freshDir(); // in no repository
         files(dir, { ".git/": "", "pkg/.gitignore": "app/a.txt\n", "pkg/app/a.txt": "1", "pkg/app/b.txt": "1" });
@@ -1895,7 +1900,7 @@ for (const backend of WATCH_BACKENDS) {
           symlinkSync(join(dir, name, "app"), root);
         };
         symlinkSync(join(dir, "pkg", "app"), root);
-        const batches = await startCollect(opts({ paths: both ? [root, dir] : root, gitignore: true }));
+        const batches = await startCollect(opts({ paths: both ? [root, dir] : root, gitignore: true, env }));
         const step = async (change: () => void) => {
           batches.length = 0;
           change();
@@ -1936,18 +1941,19 @@ for (const backend of WATCH_BACKENDS) {
     it.skipIf(WINDOWS).each([
       { also: "no other root", others: [], read: [false, false, true] },
       { also: "another link into the first", others: ["links/kept"], read: [true, false, true] },
-      { also: "a root holding the first", others: ["one"], read: [true, false, true] },
+      { also: "a root above the first", others: ["in"], read: [true, false, true] },
     ])(
       "reads the config of a repository no more once the link into it leads elsewhere, but where a root needs it: $also",
       async ({ others, read }) => {
         const dir = freshDir(); // in no repository
-        const names = ["one", "two", "three"];
+        const names = ["in/one", "two", "three"];
         files(dir, Object.fromEntries(names.map((name) => [`${name}/.git/config`, ""])));
         files(dir, Object.fromEntries(names.map((name) => [`${name}/pkg/a.txt`, "1"])));
         files(dir, { "links/": "" });
         const root = join(dir, "links", "cur");
-        symlinkSync(join(dir, "one", "pkg"), root);
-        symlinkSync(join(dir, "one", "pkg"), join(dir, "links", "kept"));
+        for (const link of ["cur", "kept"]) {
+          symlinkSync(join(dir, "in", "one", "pkg"), join(dir, "links", link));
+        }
         await startCollect(opts({ paths: [root, ...others.map((name) => join(dir, name))], gitignore: true }));
         for (const name of ["two", "three"]) {
           rmSync(root);
