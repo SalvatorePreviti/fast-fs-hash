@@ -174,7 +174,7 @@ export function diffRecordsOf(native: NativeGitDiffRecords | null): GitDiffRecor
   if (native === null) {
     return null;
   }
-  const [numbers, nameBytes, headingBytes, text, spans] = native;
+  const [numbers, nameBytes, headingBytes, text, spans, nested] = native;
   const names = recordsOf(nameBytes, "\0", "utf8");
   const headings = recordsOf(headingBytes, "\n", "utf8");
   const files: GitDiffFile[] = [];
@@ -217,6 +217,7 @@ export function diffRecordsOf(native: NativeGitDiffRecords | null): GitDiffRecor
       });
     }
     textAt += text === null ? 0 : numbers[file + 4]!;
+    const marks = numbers[file + 3]!;
     const name = files.length * 2;
     files.push({
       status: String.fromCharCode(numbers[file]!) as GitDiffFile["status"],
@@ -224,11 +225,13 @@ export function diffRecordsOf(native: NativeGitDiffRecords | null): GitDiffRecor
       oldPath: names[name + 1] || null,
       oldMode: numbers[file + 1]!,
       newMode: numbers[file + 2]!,
-      binary: numbers[file + 3] !== 0,
+      binary: (marks & 1) !== 0,
+      untracked: (marks & 2) !== 0,
+      unread: (marks & 4) !== 0,
       hunks,
       textStart,
       textEnd: textAt,
     });
   }
-  return { files, text };
+  return { files, nested: nested === null ? [] : recordsOf(nested, "\0", "utf8"), text };
 }

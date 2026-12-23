@@ -16,7 +16,7 @@ import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { diffArgs, GitCases } from "./_git-cases";
-import { gitRecords, withoutText } from "./_git-diff-records";
+import { gitRecords, markUntracked, withoutText } from "./_git-diff-records";
 import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-diff-random");
@@ -257,6 +257,7 @@ describe.skipIf(process.platform === "win32")("random states past a low core.big
           cases.ask(dir, args, env(plain)).then((git) => [args.join(" "), git?.toString("latin1") ?? null, ours]),
         );
       }
+      const others = cases.ask(dir, ["ls-files", "-z", "--others", "--exclude-standard"], env(plain));
       const sides: [GitDiffOptions, string[], string][] = [
         [{}, ["HEAD"], plain],
         [{ untracked: seed % 2 === 0 || ["."] }, ["HEAD"], intent],
@@ -299,10 +300,11 @@ describe.skipIf(process.platform === "win32")("random states past a low core.big
             const answer = cases.ask(dir, args, env(index)).then((git) => git?.toString("latin1") ?? null);
             if (format === "raw-numstat") {
               rows.push(
-                Promise.all([answer, patched]).then(([listed, text]) => {
+                Promise.all([answer, patched, others]).then(([listed, text, names]) => {
                   const [raw = "", ...counts] = listed?.split(/(?<![^\0])(?=(?:\d+|-)\t)/) ?? [];
                   const failed = listed === null || text === null;
-                  const says = failed ? null : withoutText(gitRecords(raw, counts.join(""), text));
+                  const told = failed ? null : withoutText(gitRecords(raw, counts.join(""), text));
+                  const says = told !== null && options.untracked ? markUntracked(told, String(names)) : told;
                   return [`records of ${args.join(" ")}`, JSON.stringify(says), JSON.stringify(records)];
                 }),
               );
