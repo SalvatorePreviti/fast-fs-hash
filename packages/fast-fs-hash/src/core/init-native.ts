@@ -759,6 +759,26 @@ export interface BindingExportNative {
   leaseRelease(this: void, key: string, token: number): void;
   leaseSize(this: void): number;
   leaseClear(this: void): void;
+  /** The number of a lock file's path in the calls below; nothing is opened. */
+  fileLockPath(this: void, path: string): number;
+  /** A token over 0; 0 when another has the lock; a libuv error under 0. */
+  fileLockTake(this: void, path: number, key: string, shared: boolean): number;
+  /** A number for one fileLockWait, no other's in this process. */
+  fileLockWaitId(this: void): number;
+  /** As fileLockTake, once the lock is had or cannot be, and after one that answered 0; `id`: for fileLockCancel. */
+  fileLockWait(this: void, path: number, key: string, shared: boolean, id: number): Promise<number>;
+  /** The wait resolves to 0, unless it was settled before. */
+  fileLockCancel(this: void, key: string, id: number): void;
+  /**
+   * As fileLockWait, blocking `ms` at most (under 0: no limit). `nothing`, called now and then, does nothing: a call
+   * that fails tells that this code was cut (a worker ended, a vm's timeout), and then nothing is held.
+   */
+  fileLockBlock(this: void, path: number, key: string, shared: boolean, ms: number, nothing: () => void): number;
+  /** Two keys of one slot are one lock. */
+  fileLockSlot(this: void, key: string): number;
+  /** The holder's pid, its negative when this thread is the holder; 0 when none is or the system cannot tell. */
+  fileLockHolder(this: void, path: number, key: string): number;
+  fileLockRelease(this: void, token: number): void;
   poolTrim(this: void): void;
   lz4CompressBlock(this: void, input: Uint8Array, offset?: number, length?: number): Buffer;
   lz4CompressBlockTo(

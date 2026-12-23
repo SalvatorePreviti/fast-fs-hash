@@ -108,6 +108,20 @@ if (!isMainThread && parentPort && workerData) {
     }
     parentPort.postMessage((await external()) - before);
     setTimeout(() => {}, 2147483647);
+  } else if (workerData.mode === "lock-file") {
+    // Holds the lock `hold` and waits for `wait`, or blocks for `block`; until terminated.
+    const { LockFile } = await import("fast-fs-hash");
+    const { path: file, hold, wait, block, maxHeldMs } = workerData;
+    const locks = new LockFile(file);
+    if (block) {
+      locks.lockSync(block, { onWait: () => parentPort.postMessage("blocking") });
+    }
+    const lock = locks.tryLock(hold, { maxHeldMs });
+    if (wait) {
+      void locks.lock(wait);
+    }
+    parentPort.postMessage(lock.state);
+    setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "lock-and-hang") {
     const cache = new FileHashCache({
       cachePath: workerData.cachePath,

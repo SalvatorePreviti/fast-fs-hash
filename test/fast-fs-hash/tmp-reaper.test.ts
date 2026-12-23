@@ -70,12 +70,12 @@ it("reaps the fixture roots' folder from the global setup", () => {
   }
 });
 
-it("reaps from the global setup the kept fixtures nothing was added to for a day", () => {
+it("reaps from the global setup the kept fixtures no test file began with for two hours", () => {
   const old = join(KEPT, `reaper.old.${process.pid}`);
   const recent = join(KEPT, `reaper.new.${process.pid}`);
   try {
     [old, recent].forEach((set) => mkdirSync(join(set, "fixture"), { recursive: true }));
-    const time = Date.now() / 1000 - 25 * 60 * 60;
+    const time = Date.now() / 1000 - 2.1 * 60 * 60;
     utimesSync(old, time, time);
     setup();
     expect([old, recent].map((set) => existsSync(set))).toEqual([false, true]);

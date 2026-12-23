@@ -10,6 +10,9 @@ const PID_ROOT = /-(\d+)$/;
 /** Longer than any run lasts: what no pid names and nothing wrote to since is a dead process's. */
 const OLD_MS = 24 * 60 * 60 * 1000;
 
+/** The same for a set of kept fixtures, whose time each use renews (_kept.ts). */
+const UNUSED_MS = 2 * 60 * 60 * 1000;
+
 /** Whether process `pid` runs (one of another user counts: EPERM). */
 function alive(pid: number): boolean {
   try {
@@ -39,7 +42,7 @@ function unlock(dir: string, acl = false): void {
  * has no pid in its name (mkdtemp's folders) once it is old. One removed meanwhile by a run started beside this one is
  * skipped.
  */
-export function reapDeadTmpRoots(roots: string): void {
+export function reapDeadTmpRoots(roots: string, oldMs = OLD_MS): void {
   let entries: Dirent[];
   try {
     entries = readdirSync(roots, { withFileTypes: true });
@@ -54,7 +57,7 @@ export function reapDeadTmpRoots(roots: string): void {
       const pid = PID_ROOT.exec(entry.name)?.[1];
       const path = join(roots, entry.name);
       try {
-        if (pid === undefined ? Date.now() - lstatSync(path).mtimeMs < OLD_MS : alive(Number(pid))) {
+        if (pid === undefined ? Date.now() - lstatSync(path).mtimeMs < oldMs : alive(Number(pid))) {
           continue;
         }
         if (entry.isDirectory()) {
@@ -79,5 +82,5 @@ export function reapDeadTmpRoots(roots: string): void {
 
 export default function setup(): void {
   reapDeadTmpRoots(TMP_ROOTS);
-  reapDeadTmpRoots(KEPT);
+  reapDeadTmpRoots(KEPT, UNUSED_MS);
 }
