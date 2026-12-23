@@ -616,7 +616,8 @@ export interface BindingExportNative {
   ): boolean;
   /** The lines two texts differ in as git diff tells them, null for one past git's size; `hunks`: four numbers each,
    *  those of -U0 or, with `context`, one for each change that -U1 and up shows; `algorithm`: 0 or left out for
-   *  myers, 1 minimal, 2 patience, 3 histogram; `indents`: false under diff.indentHeuristic=false. */
+   *  myers, 1 minimal, 2 patience, 3 histogram; `indents`: false under diff.indentHeuristic=false; `groupMoves`: how
+   *  many times a group of changed lines was moved. */
   gitLines(
     this: void,
     from: Uint8Array,
@@ -625,7 +626,7 @@ export interface BindingExportNative {
     context?: boolean,
     algorithm?: number,
     indents?: boolean,
-  ): { binary: boolean; removed: number; added: number; hunks: Uint32Array } | null;
+  ): { binary: boolean; removed: number; added: number; groupMoves: number; hunks: Uint32Array } | null;
   /** Tests alone, in a process of their own: sets each git size limit given (git-limits.h's GitLimit order: copy,
    *  filter kept, read, text string, diff held, lines, start, thread object, diff room) to a positive
    *  integer; the limits in force, in that order. */

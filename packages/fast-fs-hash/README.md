@@ -1009,7 +1009,7 @@ the blob the index has of a changed file is replaced, where against the work tre
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules, and for a pathspec with an empty part), or where the content of a
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to, or where `core.bigFileThreshold` is a value git refuses, git drops a change of the stat alone and then refreshes the index it can lock, hashing a file whose stat changed. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, for the index of a repository with
-no work tree, where `diff.default.binary`, `funcname` or `xfuncname` is set, where `diff.indentHeuristic` is no boolean, where `core.bigFileThreshold` is a
+no work tree, where `diff.default.binary`, `funcname` or `xfuncname` is set, where `diff.algorithm` names none git knows or the `algorithm` of a counted file's driver has no value, where `diff.indentHeuristic` is no boolean, where `core.bigFileThreshold` is a
 value git refuses and git reads it (against the index or the work tree, where git may fail as it hashes a racy file;
 between revisions, at a side judged binary by its size, which no `diff` attribute decides), where a side counted is
 over 1023 MiB (git fails there too), where the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another, or a relative or empty folder of `PATH` before it; never told on Windows; `GIT_CONFIG_SYSTEM` and

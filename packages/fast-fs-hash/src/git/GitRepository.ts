@@ -1144,6 +1144,7 @@ export class GitRepository {
    *   `renames` too, where it reads them); one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell; for the index, there is no work tree; {@link config} cannot tell where the
    *   system's config is, by the `git` on `PATH`; a side counted is over 1023 MiB, where git fails too;
+   *   `diff.algorithm` names none git knows, or the `algorithm` of a counted file's driver has no value;
    *   `diff.indentHeuristic` is no boolean; for `"hunks"`, a submodule is counted and the last
    *   value of `diff.submodule` git knows is `diff`;
    * - for `"patch"`, a hunk starts after line 1 and only git can tell its heading: the file's `diff` attribute names a
