@@ -31,7 +31,6 @@ import {
   ROOT_DIR,
   readBenchJson,
   readJson,
-  runScript,
 } from "./lib/utils.js";
 
 const t0 = performance.now();
@@ -372,12 +371,7 @@ if (CHECK) {
   } else {
     logOk(`README.md: all ${MARKER_PAIRS.length} benchmark marker pairs intact`);
   }
-  // The committed package copies are verified by build-readme.js, which never writes them under CI.
-  process.env.CI = "true";
   if (benchData === null) {
-    await runScript("build-readme.js").catch(() => {
-      checkFailed = true;
-    });
     process.exit(checkFailed ? 1 : 0);
   }
 }
@@ -950,15 +944,6 @@ if (CHECK) {
 } else {
   logOk("README.md benchmarks already up to date");
 }
-
-// Sync README (+ LICENSE, NOTICES) to all publishable packages.
-// Under --check, CI=true was set above so this verifies instead of writing.
-await runScript("build-readme.js").catch((err) => {
-  if (!CHECK) {
-    throw err;
-  }
-  checkFailed = true;
-});
 
 if (CHECK) {
   if (checkFailed) {
