@@ -448,9 +448,11 @@ namespace fast_fs_hash {
     std::vector<char> buffer(1024);
     struct passwd entry{};
     struct passwd * found = nullptr;
-    while (::getpwnam_r(name.c_str(), &entry, buffer.data(), buffer.size(), &found) == ERANGE) {
+    int error = 0;
+    while ((error = ::getpwnam_r(name.c_str(), &entry, buffer.data(), buffer.size(), &found)) == ERANGE) {
       buffer.resize(buffer.size() * 2);
     }
+    git_note_broken_(error);
     if (found != nullptr && found->pw_dir != nullptr) {
       return found->pw_dir;
     }
