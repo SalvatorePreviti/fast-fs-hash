@@ -141,6 +141,28 @@ namespace fast_fs_hash {
     out.append(8 - ((40 + oidSize + 2 + entry.name.size()) % 8), '\0');
   }
 
+  /** Appends the untracked cache `cache` (gitformat-index(5)) with no folder in it, as git writes one it has yet to
+   *  fill: it stays on, and nothing it says is of the files before. Nothing where it does not read, as to git. */
+  inline void git_append_untracked_(std::string & out, std::string_view cache, size_t oidSize) {
+    const auto * const start = reinterpret_cast<const uint8_t *>(cache.data());
+    const uint8_t * const end = start + cache.size();
+    const uint8_t * at = start;
+    const size_t fixed = 36 + 36 + 4 + (2 * oidSize);  // the stats of two exclude files, the flags, the files' ids
+    uint64_t place = 0;  // the size of the name of the machine and folder it is for
+    if (!git_next_offset_(at, end, place) || place > cache.size() || static_cast<size_t>(end - at) < place + fixed) {
+      return;
+    }
+    const size_t excludes = static_cast<size_t>(at - start) + place + fixed;  // the name of the exclude files, a NUL
+    const size_t nul = cache.find('\0', excludes);
+    if (nul == std::string_view::npos) {
+      return;
+    }
+    out += "UNTR";
+    git_append_be32_(out, static_cast<uint32_t>(nul + 2));
+    out += cache.substr(0, nul + 1);
+    out += '\0';  // no folders
+  }
+
   /** The entries of a new index, and what it takes to write them; `method`: the one asked, which a refusal names. */
   class GitIndexWriter : NonCopyable {
    public:

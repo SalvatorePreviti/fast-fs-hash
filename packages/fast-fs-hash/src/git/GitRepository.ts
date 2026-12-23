@@ -1144,6 +1144,7 @@ export class GitRepository {
    *   `renames` too, where it reads them); one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell; for the index, there is no work tree; {@link config} cannot tell where the
    *   system's config is, by the `git` on `PATH`; a side counted is over 1023 MiB, where git fails too;
+   *   `diff.algorithm` names none git knows, or the `algorithm` of a counted file's driver has no value;
    *   `diff.indentHeuristic` is no boolean; for `"hunks"`, a submodule is counted and the last
    *   value of `diff.submodule` git knows is `diff`;
    * - for `"patch"`, a hunk starts after line 1 and only git can tell its heading: the file's `diff` attribute names a
@@ -1410,7 +1411,7 @@ export class GitRepository {
    * tree's, the answer is `null`, though git would delete it.
    *
    * `null` is for git to do: nothing was changed. It is the answer wherever git does more than write each blob as it
-   * is: a filter, `ident`, `eol` or `working-tree-encoding` attribute on a file to write, `core.autocrlf`,
+   * is: a filter, `ident`, `eol` or `working-tree-encoding` attribute on a file to write, `core.autocrlf` true,
    * `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`, `index.maxPathLen`, a
    * sparse checkout, a hook `post-index-change`, a submodule, a replaced object, one gone that a partial clone may
    * fetch, a file marked or in conflict in the index, a split index or one of another version, a repository inside a

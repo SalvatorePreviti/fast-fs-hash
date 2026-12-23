@@ -1009,7 +1009,7 @@ the blob the index has of a changed file is replaced, where against the work tre
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules, and for a pathspec with an empty part), or where the content of a
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to, or where `core.bigFileThreshold` is a value git refuses, git drops a change of the stat alone and then refreshes the index it can lock, hashing a file whose stat changed. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, for the index of a repository with
-no work tree, where `diff.default.binary`, `funcname` or `xfuncname` is set, where `diff.indentHeuristic` is no boolean, where `core.bigFileThreshold` is a
+no work tree, where `diff.default.binary`, `funcname` or `xfuncname` is set, where `diff.algorithm` names none git knows or the `algorithm` of a counted file's driver has no value, where `diff.indentHeuristic` is no boolean, where `core.bigFileThreshold` is a
 value git refuses and git reads it (against the index or the work tree, where git may fail as it hashes a racy file;
 between revisions, at a side judged binary by its size, which no `diff` attribute decides), where a side counted is
 over 1023 MiB (git fails there too), where the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another, or a relative or empty folder of `PATH` before it; never told on Windows; `GIT_CONFIG_SYSTEM` and
@@ -1156,9 +1156,9 @@ if (repository.resetWorkTreeSync(commit) === null) {
 - A file the index does not list is never changed or deleted, ignored or not. Where one is in the way of a file of the
   tree, the answer is `null`; git would delete it.
 - `null`, with nothing changed, wherever git does more than write each blob as it is: filters, line ends, `ident` and
-  encodings, submodules, a sparse checkout, a split index, a `post-index-change` hook, `core.ignoreStat`, replaced
-  objects, names that may be one file on disk (on macOS any that is not ASCII); where an object is gone that a partial
-  clone may fetch; where `root` is below the work tree's top; and always on Windows.
+  encodings, submodules, a sparse checkout, an index that is split or of version 4, a `post-index-change` hook,
+  `core.ignoreStat`, replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an
+  object is gone that a partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
 - An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`, an object the tree
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an
   `Error` with its `code`: the files done so far stay, the index is the one of before, as git leaves them.

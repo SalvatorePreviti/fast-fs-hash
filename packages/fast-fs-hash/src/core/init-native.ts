@@ -616,7 +616,8 @@ export interface BindingExportNative {
   ): boolean;
   /** The lines two texts differ in as git diff tells them, null for one past git's size; `hunks`: four numbers each,
    *  those of -U0 or, with `context`, one for each change that -U1 and up shows; `algorithm`: 0 or left out for
-   *  myers, 1 minimal, 2 patience, 3 histogram; `indents`: false under diff.indentHeuristic=false. */
+   *  myers, 1 minimal, 2 patience, 3 histogram; `indents`: false under diff.indentHeuristic=false; `groupMoves`: how
+   *  many times a group of changed lines was moved. */
   gitLines(
     this: void,
     from: Uint8Array,
@@ -625,7 +626,7 @@ export interface BindingExportNative {
     context?: boolean,
     algorithm?: number,
     indents?: boolean,
-  ): { binary: boolean; removed: number; added: number; hunks: Uint32Array } | null;
+  ): { binary: boolean; removed: number; added: number; groupMoves: number; hunks: Uint32Array } | null;
   /** Tests alone: the text a merge of `ours` and `theirs`, both made from `base`, gives, as git-merge-text-core.h
    *  makes it, and how many conflicts it marks; `size`: a marker's characters. */
   gitMergeText(

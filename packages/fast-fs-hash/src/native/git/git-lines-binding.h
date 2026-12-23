@@ -20,7 +20,7 @@
 namespace fast_fs_hash {
 
   /** (from, to, hunks, context, algorithm: GitLineAlgorithm's number, 0 when left out, indents: true then) → { binary,
-   *  removed, added, hunks: four numbers each } | null where only git can tell */
+   *  removed, added, groupMoves, hunks: four numbers each } | null where only git can tell */
   static Napi::Value bindGitLines(const Napi::CallbackInfo & info) {
     const Napi::Env env = info.Env();
     uint8_t * from = nullptr;
@@ -54,6 +54,7 @@ namespace fast_fs_hash {
     out.Set("binary", GitLineDiff::isBinary(a, b));
     out.Set("removed", diff.removed);
     out.Set("added", diff.added);
+    out.Set("groupMoves", static_cast<double>(diff.groupMoves));
     out.Set("hunks", hunks);
     return out;
   }

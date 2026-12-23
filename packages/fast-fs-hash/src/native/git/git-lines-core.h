@@ -3,8 +3,7 @@
  * -U0 and the changes in those of -U1 and up.
  *
  * The default algorithm is Myers, "An O(ND) Difference Algorithm and Its Variations" (1986), in linear space, with what
- * git's figures show beyond it: lines left out of the search, a cost limit on it, and the indent heuristic for a hunk
- * that can slide.
+ * git's figures show beyond it: lines left out of the search, a cost limit, the indent heuristic where a hunk slides.
  */
 
 #ifndef _FAST_FS_HASH_GIT_LINES_CORE_H
@@ -154,7 +153,8 @@ namespace fast_fs_hash {
 
   /**
    * Compares two texts by lines. One object compares any number of pairs, one at a time, and keeps its memory between
-   * them: up to about 110 bytes for each line from the first one that differs to the last.
+   * them: up to about 110 bytes for each line from the first one that differs to the last; by patience and histogram
+   * for every line of both texts, and up to twice that where these leave most of them to Myers.
    */
   class GitLineDiff : NonCopyable {
    public:
@@ -162,6 +162,8 @@ namespace fast_fs_hash {
     uint32_t added = 0;
     /** In order, after a run asked for them. */
     std::vector<GitHunk> hunks;
+    /** How many times the last run moved a group of changed lines in its lists: for the tests, linear in the groups. */
+    uint64_t groupMoves = 0;
 
     static constexpr size_t LOOKED_AT = 8000;  // the bytes of a text isBinary looks at (buffer_is_binary)
 
@@ -180,6 +182,7 @@ namespace fast_fs_hash {
      */
     bool run(std::string_view from, std::string_view to, GitLinesFor what, GitLineRules rules) {
       this->hunks.clear();
+      this->groupMoves = 0;
       if (const size_t most = git_size_limit_(GIT_LIMIT_LINES); from.size() > most || to.size() > most) [[unlikely]] {
         return false;
       }
@@ -216,6 +219,62 @@ namespace fast_fs_hash {
     struct Group {
       int32_t at;
       int32_t size;
+    };
+
+    /** A text's groups while they are settled: the settled ones first, then free places, then from `next` on those to
+     *  come, each `lower` lines further down than it says. So a group replaced by several moves no other. */
+    struct Settling {
+      std::vector<Group> & groups;
+      size_t settled = 0;
+      size_t next = 0;
+      int32_t lower = 0;
+      int32_t changed = 0;  // the lines of the settled ones
+      uint64_t moves = 0;
+
+      bool more() const noexcept { return this->next < this->groups.size(); }
+      int32_t nextAt() const noexcept { return this->groups[this->next].at + this->lower; }
+      const Group & last() const noexcept { return this->groups[this->settled - 1]; }
+
+      Group take() noexcept {
+        const Group & group = this->groups[this->next++];
+        return {.at = group.at + this->lower, .size = group.size};
+      }
+
+      void put(Group group) {
+        if (this->settled == this->next) [[unlikely]] {
+          // As many places as groups to come, so that moving these is paid by those that fill them
+          const size_t coming = this->groups.size() - this->next;
+          const size_t places = std::max<size_t>(coming, 16);
+          this->groups.insert(this->groups.begin() + static_cast<ptrdiff_t>(this->next), places, Group{});
+          this->next += places;
+          this->moves += coming;
+        }
+        this->groups[this->settled++] = group;
+        this->changed += group.size;
+        ++this->moves;
+      }
+
+      Group drop() noexcept {
+        const Group group = this->groups[--this->settled];
+        this->changed -= group.size;
+        return group;
+      }
+
+      /** Has the last settled one come again. */
+      void back() noexcept {
+        const Group group = this->drop();
+        this->groups[--this->next] = {.at = group.at - this->lower, .size = group.size};
+        ++this->moves;
+      }
+
+      void close() {
+        if (this->settled != this->next || this->lower != 0) {
+          while (this->more()) {
+            this->put(this->take());
+          }
+          this->groups.resize(this->settled);
+        }
+      }
     };
 
     /** A text: the lines of data[begin, end) are compared, all before and after being the other's too. */
@@ -900,105 +959,79 @@ namespace fast_fs_hash {
      */
     void settle_(uint32_t s, bool rematches) {
       Side & side = this->sides_[s];
-      Side & other = this->sides_[1 - s];
       this->before_.assign(1, side.begin);
       this->after_.assign(1, 0);
-      std::vector<Group> & groups = side.groups;
-      size_t kept = 0;
-      size_t beside = 0;  // the first group of the other text after this one's lowest place
-      int32_t above = 0;  // changed lines before the group
-      for (size_t next = 0; next < groups.size();) {
-        Group group = groups[next++];
+      Settling own{.groups = side.groups};
+      Settling other{.groups = this->sides_[1 - s].groups};  // settled: those not after this one's lowest place
+      while (own.more()) {
+        Group group = own.take();
         const int32_t found = group.at;
         int32_t top = 0;
         int32_t size = 0;
         do {
           size = group.size;
-          while (this->sameLine_(side, above + group.at - 1, above + group.at + group.size - 1)) {
+          while (this->sameLine_(side, own.changed + group.at - 1, own.changed + group.at + group.size - 1)) {
             --group.at;
-            if (kept != 0 && groups[kept - 1].at == group.at) {
-              --kept;
-              group.size += groups[kept].size;
-              above -= groups[kept].size;
+            if (own.settled != 0 && own.last().at == group.at) {
+              group.size += own.drop().size;
             }
           }
           top = group.at;
-          while (this->sameLine_(side, above + group.at + group.size, above + group.at)) {
+          while (this->sameLine_(side, own.changed + group.at + group.size, own.changed + group.at)) {
             ++group.at;
-            if (next < groups.size() && groups[next].at == group.at) {
-              group.size += groups[next++].size;
+            if (own.more() && own.nextAt() == group.at) {
+              group.size += own.take().size;
             }
           }
         } while (size != group.size);
         if (top != group.at || (rematches && group.at != found)) {
-          while (beside < other.groups.size() && other.groups[beside].at <= group.at) {
-            ++beside;
+          while (other.more() && other.nextAt() <= group.at) {
+            other.put(other.take());
           }
           // Two groups joined may not reach as low as the first one alone did.
-          while (beside != 0 && other.groups[beside - 1].at > group.at) [[unlikely]] {
-            --beside;
+          while (other.settled != 0 && other.last().at > group.at) [[unlikely]] {
+            other.back();
           }
-          if (beside != 0 && other.groups[beside - 1].at >= top) {
-            group.at = other.groups[beside - 1].at;
+          if (other.settled != 0 && other.last().at >= top) {
+            group.at = other.last().at;
             if (rematches && group.at != found) {
-              const std::vector<Group> & again = this->rematch_(s, group, above, beside, next);
-              if (next - kept < again.size()) {
-                const size_t lacking = again.size() - (next - kept);
-                groups.insert(groups.begin() + static_cast<ptrdiff_t>(next), lacking, Group{});
-                next += lacking;
-              }
-              for (const Group & part : again) {
-                groups[kept++] = part;
-                above += part.size;
-              }
+              this->rematch_(s, group, own, other);
               continue;
             }
           } else if (top != group.at && this->indents_) {
-            group.at = this->bestPlace_(side, group, above, top);
+            group.at = this->bestPlace_(side, group, own.changed, top);
           }
         }
-        groups[kept++] = group;
-        above += group.size;
+        own.put(group);
       }
-      groups.resize(kept);
+      own.close();
+      other.close();
+      this->groupMoves += own.moves + other.moves;
     }
 
     /**
-     * Compares `group` of the text `s`, after `above` changed lines, with the one beside it in the other text, that
-     * before `beside`: gives what is left of it, and has the other text and all groups after them (this text's from
-     * `next` on) follow. git takes the text whose groups slide for the old one, which decides between equal answers.
+     * Compares `group` of the text `s` with the one beside it in the other text, the last settled there: puts what is
+     * left of both, and has all groups after them follow. git takes the text whose groups slide for the old one, which
+     * decides between equal answers.
      */
-    const std::vector<Group> & rematch_(uint32_t s, const Group & group, int32_t above, size_t & beside, size_t next) {
-      std::vector<Group> & others = this->sides_[1 - s].groups;
-      const Group with = others[beside - 1];
-      const int32_t begin = group.at + above;
-      int32_t withBegin = with.at;
-      for (size_t i = 0; i + 1 < beside; ++i) {
-        withBegin += others[i].size;
-      }
+    void rematch_(uint32_t s, const Group & group, Settling & own, Settling & other) {
+      const Group with = other.drop();
+      const int32_t begin = own.changed + group.at;
+      const int32_t withBegin = other.changed + with.at;
       GitLineDiff & inner = this->compareInner_(
         textOf_(this->sides_[s], begin, begin + group.size),
         textOf_(this->sides_[1 - s], withBegin, withBegin + with.size)
       );
-      for (Side & side : inner.sides_) {
-        for (Group & part : side.groups) {
-          part.at += group.at;
-        }
-      }
       const int32_t equal = group.size - static_cast<int32_t>(inner.removed);
       this->removed -= static_cast<uint32_t>(equal);
       this->added -= static_cast<uint32_t>(equal);
-      for (size_t i = next; i < this->sides_[s].groups.size(); ++i) {
-        this->sides_[s].groups[i].at += equal;
+      for (uint32_t i = 0; i < 2; ++i) {
+        Settling & left = i == 0 ? own : other;
+        for (const Group & part : inner.sides_[i].groups) {
+          left.put({.at = part.at + group.at, .size = part.size});
+        }
+        left.lower += equal;
       }
-      for (size_t i = beside; i < others.size(); ++i) {
-        others[i].at += equal;
-      }
-      const std::vector<Group> & left = inner.sides_[1].groups;
-      const auto place = others.erase(others.begin() + static_cast<ptrdiff_t>(beside - 1));
-      others.insert(place, left.begin(), left.end());
-      beside += left.size() - 1;
-      return inner.sides_[0].groups;
     }
 
     /** How well a text reads when cut before a line: the lower the better. */
@@ -1117,7 +1150,7 @@ namespace fast_fs_hash {
     }
 
     Side sides_[2];
-    bool wanted_ = false;  // the hunks are
+    bool wanted_ = false;  // the groups are: for hunks, and for histogram's counts
     bool indents_ = true;  // GitLineRules'
     bool trims_ = false;  // as git -U0, of the equal end
     uint32_t head_ = 0;  // the lines before the first compared one, once the hunks are told

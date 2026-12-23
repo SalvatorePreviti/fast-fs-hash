@@ -48,6 +48,16 @@ const copied = (up: number): [string, string] => {
   return [text([" h", ...block, ...rest, " z"]), text([" h", ...block, ...block, ...rest, " z"])];
 };
 
+/** Blocks whose changed lines are partly equal once histogram's groups slid: of every second one a group is split. */
+const comparedAgain = (blocks: number): [string, string] => {
+  const side = (...of: readonly [string, string]) =>
+    Array.from({ length: blocks }, (_, i) => [
+      ...of[i % 2]!.split(" ").map((line) => line + i),
+      ...numbered(8 + 2 * Math.log2((i + 1) & -(i + 1)), `${i}.`),
+    ]).flat();
+  return [text(side("p p q r", "p q q q")), text(side("q p q p q", "r q r q q r"))];
+};
+
 const PAIRS: Readonly<Record<string, readonly [Text, Text]>> = {
   "the same text": ["a\nb\n", "a\nb\n"],
   "no line end at the old end": ["a\nb", "a\nb\n"],
@@ -115,6 +125,7 @@ const PAIRS: Readonly<Record<string, readonly [Text, Text]>> = {
   "a group that slides beside another, with a line of its own in it": [words("a b"), words("b a c b")],
   "a group that joins one above, beside another with an equal line": [words("a b"), words("c b a c b")],
   "a line in both groups that the new text's slide brings together": [words("a b c"), words("c b a c")],
+  "2,000 blocks whose groups are compared again": comparedAgain(2000),
   "a line only patience cuts at": [words("a a a u b b b"), words("b b b u a a a")],
   "a good place 100 lines up": copied(100),
   "a good place 101 lines up": copied(101),
@@ -350,6 +361,15 @@ describe("the lines two texts differ in", () => {
       [words("a b c"), words("c b a c"), "0 0 1 2\n2 1 3 0\n"],
     ];
     expect(pairs.map(([from, to]) => ours([from, to], "histogram").context)).toEqual(pairs.map(([, , hunks]) => hunks));
+  });
+
+  it("take a few moves of each group where thousands are compared again", () => {
+    const blocks = 2000;
+    const [from, to] = comparedAgain(blocks);
+    const groupMoves = binding.gitLines(bytes(from), bytes(to), false, false, 3)!.groupMoves;
+
+    expect(groupMoves).toBeGreaterThan(blocks);
+    expect(groupMoves).toBeLessThan(blocks * 20);
   });
 
   it("are counted as --numstat does without the hunks and as -U1 shows them, as -U0 does for its hunks", () => {
