@@ -415,6 +415,19 @@ describe("FileValueCache kept on disk", () => {
     expect(computed(disk, [c, a, b], "1", 2)).toEqual([b]);
   });
 
+  it("reads the 10,000 last asked of a file that holds more", () => {
+    const [first, second] = [fileOf("first"), fileOf("second")];
+    const disk = place();
+    later();
+    save(disk, [first, second]);
+    const [format, version, rows] = JSON.parse(readFileSync(disk, "utf8")) as [number, string, unknown[][]];
+    for (let i = 1; i < 10_000; ++i) {
+      rows.push([`none-${i}`, 1, 1, 1, 1, ""]);
+    }
+    writeFileSync(disk, JSON.stringify([format, version, rows]));
+    expect(computed(disk, [second, first])).toEqual([first]);
+  });
+
   it("drops by the order of the last save: a run that kept nothing new does not save its own", () => {
     const [a, b, c] = [fileOf("a"), fileOf("b"), fileOf("c")];
     const disk = place();
