@@ -520,8 +520,8 @@ namespace fast_fs_hash {
     std::vector<GitNewObject> objects;
   };
 
-  /** (handle, ours, theirs, base or undefined, favorTheirs) → GitWriteCall's, its string the tree's id, then each path
-   *  in conflict after a NUL */
+  /** (handle, ours, theirs, base or undefined, favorTheirs, write) → GitWriteCall's, its string the tree's id, then
+   * each path in conflict after a NUL */
   struct GitMergeTreeCall : GitWriteCall {
     static const char * refusal(const Napi::CallbackInfo & info) { return git_revisions_refusal_<0, 2>(info); }
 
@@ -530,7 +530,8 @@ namespace fast_fs_hash {
       theirs(git_text_(info[2])),
       base(git_text_(info[3])),
       based(info[3].IsString()),
-      favorTheirs(arg_true_(info[4])) {}
+      favorTheirs(arg_true_(info[4])),
+      writes(arg_true_(info[5])) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) { this->told = this->merge_(repository); }
 
@@ -539,6 +540,7 @@ namespace fast_fs_hash {
     const std::string base;
     const bool based;
     const bool favorTheirs;
+    const bool writes;
 
    private:
     using Oid = GitTreeMerge::Oid;
@@ -561,7 +563,7 @@ namespace fast_fs_hash {
         return false;
       }
       const GitMergeMarks marks{.ours = this->ours, .theirs = this->theirs, .favorTheirs = this->favorTheirs};
-      GitTreeMerge merge(repository, git.opened(), settings, marks);
+      GitTreeMerge merge(repository, git.opened(), settings, marks, this->writes);
       Oid tree{};
       if (!merge.run(trees[0], trees[1], trees[2], tree)) {
         return false;
@@ -570,6 +572,7 @@ namespace fast_fs_hash {
       for (const std::string & path : merge.conflicts) {
         this->answer.ids.append(1, '\0').append(path);
       }
+      git_write_each_(git.objects(), merge.made, this->answer);  // why not, if not, is in the answer
       return true;
     }
 

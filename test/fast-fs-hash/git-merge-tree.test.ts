@@ -1,10 +1,11 @@
 /** GitRepository.mergeTree against git merge-tree --write-tree, which merges the commits of all rows in one process. */
 
-import { readdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
+import type { GitMergeTreeOptions } from "fast-fs-hash";
 import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { BOTH_FORMATS, GitCases } from "./_git-cases";
 import { dataOf, imported } from "./_git-import";
@@ -423,6 +424,85 @@ describe.skipIf(!gitIs(45))("GitRepository.mergeTree", () => {
         expect(() => Reflect.apply(mergeSync, undefined, args)).toThrow(TypeError);
       }
     });
+  });
+
+  describe("with write", () => {
+    let dir = "";
+    let ids: ReturnType<typeof commits> = [];
+    const merges: readonly Merge[] = [
+      [{ f: TEXT }, { f: OURS }, { f: THEIRS }],
+      [
+        { "d/f": TEXT, "d/g": TEXT, a: "1" },
+        { "d/f": OURS, "d/g": OURS, a: "1" },
+        { "d/f": THEIRS, "d/g": THEIRS, a: "1" },
+      ],
+      [
+        { f: TEXT, b: "a\0" },
+        { f: OURS, b: "b\0" },
+        { f: THEIRS, b: "c\0" },
+      ],
+      [{ f: "1" }, { f: "1" }, { f: "2" }],
+    ];
+
+    beforeEach(() => {
+      dir = CASES.repo({});
+      ids = commits(dir, merges);
+    });
+
+    const files = (): string[] =>
+      readdirSync(join(dir, ".git", "objects"), { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => join(entry.parentPath, entry.name).replaceAll("\\", "/"))
+        .sort();
+    /** The files a merge adds to the objects, and its answer. */
+    const written = (row: number, options?: GitMergeTreeOptions) => {
+      const before = new Set(files());
+      const answer = new GitRepository({ root: dir, env: CASES.env }).mergeTreeSync(
+        ids[row]![1],
+        ids[row]![2],
+        options,
+      );
+      return { answer, added: files().filter((name) => !before.has(name)) };
+    };
+
+    it("writes one object or two a file each, more in one pack, those the repository lacks alone", () => {
+      const loose = written(0, { write: true });
+      const looseFile = expect.stringMatching(/objects\/[0-9a-f]{2}\/[0-9a-f]{38}$/);
+      expect(loose.added).toEqual([looseFile, looseFile]);
+      const packed = written(1, { write: true });
+      expect(packed.added).toEqual([expect.stringMatching(/\.idx$/), expect.stringMatching(/\.pack$/)]);
+      expect(CASES.git(dir, "fsck", "--full", "--strict", "--no-dangling")).toBe("");
+
+      expect(written(0, { write: true })).toEqual({ answer: loose.answer, added: [] });
+      expect(written(1, { write: true })).toEqual({ answer: packed.answer, added: [] });
+      expect(written(3, { write: true }).added).toEqual([]);
+      const known = files();
+      expect(git(dir, ids[0]!.slice(1))).toEqual(loose.answer); // git writes what is not there
+      expect(git(dir, ids[1]!.slice(1))).toEqual(packed.answer);
+      expect(files()).toEqual(known);
+    });
+
+    it("writes nothing for an answer of null, nor unasked", () => {
+      expect(written(2, { write: true })).toEqual({ answer: null, added: [] });
+      const { answer, added } = written(1);
+      expect(added).toEqual([]);
+      expect(new GitRepository({ root: dir, env: CASES.env }).readSync([answer!.tree])).toEqual([null]);
+    });
+
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+      "throws the system's error, nothing written",
+      () => {
+        const pack = join(dir, ".git", "objects", "pack");
+        chmodSync(pack, 0o555);
+        const before = files();
+        try {
+          expect(() => written(1, { write: true })).toThrow(expect.objectContaining({ code: "EACCES" }));
+        } finally {
+          chmodSync(pack, 0o755);
+        }
+        expect(files()).toEqual(before);
+      },
+    );
   });
 
   it("is null for commits with no merge base or several, and for names that lead to none", () => {

@@ -494,6 +494,11 @@ export interface GitMergeTreeOptions {
   /** As `-X theirs`: where texts conflict, the lines of `theirs`, with no marker and no conflict told. A file deleted
    *  on one side and changed on the other is still one. */
   readonly favor?: "theirs" | undefined;
+  /** Writes the tree, the folders in it and the merged texts, those with markers too, as
+   *  {@link GitRepository.writeObjects} does: one or two are a file each, more are one pack, and none is written that
+   *  the repository has. For an answer of `null` nothing is written. No ref leads to them, so git's upkeep deletes them
+   *  after two weeks unless a commit takes the tree. Default `false`. */
+  readonly write?: boolean | undefined;
 }
 
 /** The answer of {@link GitRepository.mergeTree}. */
