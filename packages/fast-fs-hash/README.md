@@ -875,11 +875,11 @@ are outside. A linked folder in the work tree `blobIds` follows, as git does.
 ```ts
 const repository = new GitRepository({
   root: "/repo",
-  onNull: (method, reason) => console.warn(`${method}: ${reason}`), // resetWorkTree: config core.autocrlf
+  onNull: (method, reason) => console.warn(`${method}: ${reason}`), // resetWorkTree: config core.filemode
 });
 ```
 
-The reason starts with what stands in the way (`config` and the key, `attribute`, `index`, `in the way` and the path…); the
+The reason starts with what stands in the way (`config` and the key where one is known, `attribute`, `index`, `in the way` and the path…); the
 rest of it is for a person or a log, and may change in any release. It is `"unknown"`, never a guess, where the call cannot
 tell: for now, in every method but `writeIndex()` and `resetWorkTree()`. What `onNull` throws goes to
 `process.emitWarning`, and the answer stays `null`.
@@ -1152,8 +1152,8 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 - An index that is there is never replaced, nor one git is about to write: both throw an `Error` with the `code`
   `"EEXIST"`. To write another, remove the index first. The index's folder must be there: none is made (`"ENOENT"`).
 - Write the objects first: an entry whose blob is not in the repository throws a `TypeError` before anything is written,
-  as does a path git refuses. A submodule's commit need not be there. Where a tree, or one of a folder in it, is gone
-  that a partial clone may fetch, the answer is `null` and nothing is written.
+  as does a path git refuses. A submodule's commit need not be there. Where a tree, one of a folder in it or
+  an entry's blob is gone that a partial clone may fetch, the answer is `null` and nothing is written.
 - For now it is for a repository you have just made, as `writeObjects()` is: `core.sharedRepository` and a sparse
   checkout are not followed, and a file only a filter's program can tell looks changed until `git status` or
   `git update-index --refresh` has asked it.
@@ -1171,8 +1171,8 @@ if (repository.resetWorkTreeSync(commit) === null) {
 
 - A file the index does not list is never changed or deleted, ignored or not. Where one is in the way of a file of the
   tree, the answer is `null`; git would delete it.
-- `null`, with nothing changed, wherever git does more than write each blob as it is: filters, line ends, `ident` and
-  encodings, submodules, a sparse checkout, an index that is split or of version 4, a `post-index-change` hook,
+- Line ends, `ident` and encodings are git's, by the attributes and the config.
+- `null`, with nothing changed, for filters, submodules, a sparse checkout, an index that is split or of version 4, a `post-index-change` hook,
   `core.ignoreStat`, replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an
   object is gone that a partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
 - [`onNull`](#git-why-null) tells which of these it was.

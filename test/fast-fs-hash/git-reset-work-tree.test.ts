@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -369,6 +370,57 @@ const AS_GIT: Case[] = [
       configure(root, "core.autocrlf", "input");
     },
   ],
+  [
+    "files git converts: ident, line ends, encodings, a macro",
+    { a: "a\n", "d/f": "f\n", ".gitattributes": "a eol=crlf\n" },
+    {
+      a: "$Id$ a\n",
+      auto: "a\nb\n",
+      mixed: "a\r\nb\n",
+      utf16: "\xe9\n",
+      marked: "$Id$\n",
+      none: "",
+      "d/f": "f\ng\n",
+      "d/.gitattributes": "f crlfs",
+      ".gitattributes": [
+        "[attr]crlfs text eol=crlf",
+        "a ident",
+        "auto text=auto eol=crlf",
+        "mixed text=auto eol=crlf",
+        "utf16 working-tree-encoding=utf-16le",
+        "marked working-tree-encoding=UTF-16LE-BOM text eol=crlf ident",
+        "none working-tree-encoding=utf-16",
+        "",
+      ].join("\n"),
+    },
+  ],
+  [
+    "a file that git converts as it stands, and one it makes a program",
+    { a: "a\n", "run.sh": "#!\n", ".gitattributes": "* eol=crlf\n" },
+    { a: "a\n", "run.sh": { run: "#!\n" }, ".gitattributes": "* eol=crlf\n" },
+  ],
+  [
+    "CRLF by info/attributes",
+    { a: "a\n" },
+    { a: "b\n", n: "n\n" },
+    (root) => put(root, { ".git/info/attributes": "n eol=crlf\n" }),
+  ],
+  [
+    "core.autocrlf true after an input",
+    { a: "a\n" },
+    { a: "b\n", crlf: "a\r\nb\n", binary: "\0\n" },
+    (root) => {
+      configure(root, "core.autocrlf", "input");
+      configure(root, "core.autocrlf", "true");
+    },
+  ],
+  [
+    "core.eol crlf, for text alone",
+    { a: "a\n" },
+    { a: "b\n", n: "n\n", ".gitattributes": "n text\n" },
+    (root) => configure(root, "core.eol", "crlf"),
+  ],
+  ["a filter no config has", { a: "a\n" }, { a: "b\n", n: "n\n", ".gitattributes": "* filter=x\n" }],
   ["core.splitIndex", ALL, { a: "b\n" }, (root) => configure(root, "core.splitIndex", "true")],
   [
     "core.fsmonitor, a program that names no file changed",
@@ -625,42 +677,53 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       ANF,
       (root) => put(root, { "n/.git": "gitdir: x" }),
     ],
-    ["a file git filters", "attribute filter n", A, { ...AN, ".gitattributes": "n filter=x" }],
-    ["a file git gives an id", "attribute ident n", A, { ...AN, ".gitattributes": "n ident" }],
     [
-      "a file git encodes",
-      "attribute working-tree-encoding n",
+      "a file git filters",
+      "attribute filter n",
       A,
-      { a: "b", n: "ab", ".gitattributes": "n working-tree-encoding=utf-16le" },
+      { ...AN, ".gitattributes": "n filter=x" },
+      config("filter.x.smudge", "none-to-start"),
     ],
-    ["a file git gives CRLF", "attribute eol d/f", A, { ...AN, "d/f": "f", "d/.gitattributes": "f eol=crlf" }],
-    ["the same by a macro", "attribute eol n", A, { ...AN, ".gitattributes": "[attr]crlfs text eol=crlf\nn crlfs" }],
     [
-      "the same by an untracked .gitattributes",
+      "an untracked file in the way of one git converts",
+      "in the way n",
+      A,
+      { ...AN, ".gitattributes": "n eol=crlf ident" },
+      (root) => put(root, { n: "mine\r\n" }),
+    ],
+    [
+      "a file git gives CRLF by an untracked .gitattributes",
       "attribute file .gitattributes",
       A,
       AN,
       (root) => put(root, { ".gitattributes": "n eol=crlf" }),
     ],
+    ["a core.autocrlf git refuses", "config of a value git refuses", A, AN, config("core.autocrlf", "maybe")],
+    ["a boolean git refuses", "config of a value git refuses", A, AN, config("core.fileMode", "maybe")],
     [
-      "the same by info/attributes",
-      "attribute eol n",
+      "a config git cannot read",
+      "config not read",
       A,
       AN,
-      (root) => put(root, { ".git/info/attributes": "n eol=crlf" }),
+      (root) => writeFileSync(join(root, ".git/config"), "[core\n", { flag: "a" }),
     ],
-    ["core.autocrlf", "config core.autocrlf", A, AN, config("core.autocrlf", "true")],
     [
-      "core.autocrlf after an input",
-      "config core.autocrlf",
+      "a core.hooksPath of a user not there",
+      "config core.hookspath",
       A,
       AN,
+      config("core.hooksPath", "~no-such-user/h"),
+    ],
+    [
+      "a file only its filter can tell",
+      "attribute filter a",
+      { ...A, ".gitattributes": "a filter=x" },
+      { ...A, ".gitattributes": "a filter=x" },
       (root) => {
-        configure(root, "core.autocrlf", "input");
-        configure(root, "core.autocrlf", "true");
+        configure(root, "filter.x.clean", "none-to-start");
+        utimesSync(join(root, "a"), 1e9, 1e9);
       },
     ],
-    ["core.eol", "config core.eol", A, AN, config("core.eol", "crlf")],
     ["core.fileMode false", "config core.filemode", A, AN, config("core.fileMode", "false")],
     ["core.symlinks false", "config core.symlinks", A, AN, config("core.symlinks", "false")],
     ["core.sharedRepository", "config core.sharedrepository", A, AN, config("core.sharedRepository", "group")],
@@ -747,6 +810,16 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       A,
       AN,
       (root) => git(root, "update-index", "--assume-unchanged", "a"),
+    ],
+    [
+      "one, an untracked .gitattributes beside, nothing to write",
+      "index mark a",
+      A,
+      A,
+      (root) => {
+        put(root, { ".gitattributes": "a text" });
+        git(root, "update-index", "--assume-unchanged", "a");
+      },
     ],
     [
       "a file marked skip-worktree",
@@ -839,6 +912,44 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expectRefused(repository, repository.tree, why, { ...env, ...own });
   });
 
+  it("looks for the hook in a core.hooksPath below the home", () => {
+    const repository = make(init, A, AN, config("core.hooksPath", "~/h"));
+    const { root, outside, tree } = repository;
+    const own = { ...env, HOME: outside };
+    put(outside, { "h/post-index-change": { run: "#!/bin/sh\n" } });
+    expectRefused(repository, tree, "hook post-index-change", own);
+    drop(outside, "h/post-index-change");
+    expect(new GitRepository({ root, env: own }).resetWorkTreeSync(tree)).toBe(true);
+    expect(onDisk(root)).toEqual(["a 644 b", "n 644 new"]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("answers null, nothing changed: a top not to be listed", () => {
+    const { root, tree } = make(init, A, AN);
+    const before = onDisk(root);
+    const told: string[] = [];
+    const onNull = (_method: string, why: string) => told.push(why);
+    chmodSync(root, 0o300);
+    try {
+      expect(new GitRepository({ root, env, onNull }).resetWorkTreeSync(tree)).toBeNull();
+    } finally {
+      chmodSync(root, 0o755);
+    }
+    expect(told).toEqual([`folder ${realpathSync(root)}`]);
+    expect(onDisk(root)).toEqual(before);
+  });
+
+  it("tells each of many calls at once its own reason", async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `n${i}`);
+    const root = make(init, A, A, (top) => put(top, Object.fromEntries(names.map((name) => [name, "mine"])))).root;
+    const id = idIn(root, "a");
+    const input = names.map((name) => `100644 blob ${id}\t${name}\n`).join("\n");
+    const trees = runGit(root, ["mktree", "--batch"], { env, input }).toString().trim().split("\n");
+    const told: string[] = [];
+    const repository = new GitRepository({ root, env, onNull: (_method, why) => told.push(why) });
+    expect(await Promise.all(trees.map((tree) => repository.resetWorkTree(tree)))).toEqual(names.map(() => null));
+    expect(told.sort()).toEqual(names.map((name) => `in the way ${name}`).sort());
+  });
+
   it("answers null for an empty GIT_INDEX_FILE, with no lock asked for in the process's own folder", () => {
     const repository = make(init, A, AN);
     const cwd = process.cwd();
@@ -854,7 +965,10 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   it("answers null, no index made: a GIT_WORK_TREE that is not there, for the empty tree too", () => {
     const { root, outside, tree } = make(init, A, {});
     const own = { ...env, GIT_WORK_TREE: join(outside, "gone"), GIT_INDEX_FILE: join(outside, "index") };
-    expect(new GitRepository({ root, env: own }).resetWorkTreeSync(tree)).toBeNull();
+    const told: string[] = [];
+    const onNull = (_method: string, why: string) => told.push(why);
+    expect(new GitRepository({ root, env: own, onNull }).resetWorkTreeSync(tree)).toBeNull();
+    expect(told).toEqual(["repository without a work tree"]);
     expect(onDisk(outside)).toEqual(["f 644 outside"]);
   });
 
@@ -1042,7 +1156,10 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     const { root, tree } = make(init, A, ANF);
     const { at = root, own } = change(root);
     const before = [untouched(dirname(root)), untouched(root)];
-    expect(new GitRepository({ root: at, env: { ...env, ...own } }).resetWorkTreeSync(tree)).toBeNull();
+    const told: string[] = [];
+    const onNull = (_method: string, why: string) => told.push(why);
+    expect(new GitRepository({ root: at, env: { ...env, ...own }, onNull }).resetWorkTreeSync(tree)).toBeNull();
+    expect(told).toEqual(["repository of files in the work tree"]);
     expect([untouched(dirname(root)), untouched(root)]).toEqual(before);
     expect(askGitSync(at, [...RESET, tree], { env: { ...env, ...own } }).code).toBe(0);
   });
@@ -1095,9 +1212,34 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expect(untouched(root)).toEqual(before);
   });
 
-  it("leaves what git does where a packed blob is damaged: the files before it, and the old index", () => {
-    const ours = staged(...TO_DAMAGE, (made) => damage(made, true));
-    const gits = nextOf(built(init, ...TO_DAMAGE), (made) => {
+  it("writes what git does of texts its own add would change", () => {
+    const wanted = {
+      foreign: "$Id: x y$\n$Id: x$\n$Id: a\n$\n",
+      held: "$$Id$ $Ida$Id:b$ $Id$Id$\n",
+      "foreign.auto": "$Id: x y$\n$Id: x$\n$Id: a\n$\n",
+      "held.auto": "$$Id$ $Ida$Id:b$ $Id$Id$\n",
+      mixed: "a\r\nb\n",
+      latin: "\u{20ac}\n", // no ISO-8859-1 holds it: git writes it as it is
+      ".gitattributes": "* ident text eol=crlf\n*.auto text=auto\nlatin working-tree-encoding=ISO-8859-1\n",
+    };
+    const ours = make(init, { a: "a" }, wanted);
+    expect(open(ours.root).resetWorkTreeSync(ours.tree)).toBe(true);
+    const gits = nextOf(built(init, { a: "a" }, wanted), ({ root, tree }) => {
+      git(root, ...RESET, tree);
+      return onDisk(root);
+    });
+    expect(onDisk(ours.root)).toEqual(gits);
+    expect(gits.join()).toContain("$Id: x y$\r\n");
+  });
+
+  it("leaves what git does where a packed blob to convert is damaged: the files before it, and the old index", () => {
+    const converted = { ".gitattributes": "m eol=crlf\n" };
+    const trees = [
+      { ...TO_DAMAGE[0], ...converted },
+      { ...TO_DAMAGE[1], ...converted },
+    ] as const;
+    const ours = staged(...trees, (made) => damage(made, true));
+    const gits = nextOf(built(init, ...trees), (made) => {
       damage(made, true);
       return { code: askGitSync(made.root, [...RESET, made.tree], { env }).code, disk: onDisk(made.root) };
     });
@@ -1106,8 +1248,9 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expect(readFileSync(join(ours.root, ".git", "index")).equals(index)).toBe(true);
     expect(existsSync(join(ours.root, ".git", "index.lock"))).toBe(false);
     expect(gits.code).toBe(128);
-    expect(onDisk(ours.root)).toEqual(["a 644 b", "m 644 m", "z 644 z"]);
-    expect(gits.disk).toEqual(["a 644 b", "m 644 ", "z 644 z"]); // it opens the new file first
+    const attributes = ".gitattributes 644 m eol=crlf\n";
+    expect(onDisk(ours.root)).toEqual([attributes, "a 644 b", "m 644 m", "z 644 z"]);
+    expect(gits.disk).toEqual([attributes, "a 644 b", "m 644 ", "z 644 z"]); // it opens the new file first
   });
 
   // A root writes in any folder
