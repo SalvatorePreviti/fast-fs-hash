@@ -85,6 +85,7 @@ namespace fast_fs_hash {
     // dir_stats_run's alone.
     bool bytes = true;  // sum the sizes
     bool diskBytes = false;  // measure the disk space (POSIX)
+    bool newestMtime = false;  // find the newest modification time
   };
 
   struct CountFilesResult {
@@ -108,6 +109,13 @@ namespace fast_fs_hash {
     uint64_t diskBytes = 0;  // without the files in `linked`, each added once when the scan ends
     uint64_t unreadable = 0;  // entries gone or not readable
     std::vector<DirStatsLinked> linked;  // one per link met
+    double newestMtimeMs = 0;  // of the matched entries, when asked; 0 with none after 1970
+
+    /** Takes an entry's time; summed as node sums its `mtimeMs`, to be equal to it. */
+    void addMtime(int64_t seconds, int64_t nanoseconds) noexcept {
+      this->newestMtimeMs =
+        std::max(this->newestMtimeMs, (static_cast<double>(seconds) * 1e3) + (static_cast<double>(nanoseconds) / 1e6));
+    }
 
     void addDisk(uint64_t dev, uint64_t ino, uint64_t links, uint64_t space) noexcept {
       if (links > 1) {
@@ -125,6 +133,7 @@ namespace fast_fs_hash {
       this->bytes += other.bytes;
       this->diskBytes += other.diskBytes;
       this->unreadable += other.unreadable;
+      this->newestMtimeMs = std::max(this->newestMtimeMs, other.newestMtimeMs);
       this->linked.insert(this->linked.end(), other.linked.begin(), other.linked.end());
     }
   };
@@ -525,6 +534,13 @@ namespace fast_fs_hash {
           ++res.others;  // a link (fsh_win_link_tag)
         } else {
           ++res.dirs;  // real directory
+        }
+        if (o.newestMtime) {
+          // 100 ns since 1601 to those since 1970
+          const uint64_t since1601 =
+            (static_cast<uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+          const int64_t ticks = static_cast<int64_t>(since1601) - 116444736000000000LL;
+          res.addMtime(ticks / 10000000, (ticks % 10000000) * 100);
         }
         ++res.count;
         if (o.max != 0 && res.count >= o.max) {

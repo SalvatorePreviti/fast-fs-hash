@@ -33,7 +33,7 @@ a "watched-set" change signal, and stat-metadata change confirmation (size/mtime
   - [xxHash128](#xxhash128--direct-hashing) — buffers, strings, files, streaming
 - Reading files fast
 - Filesystem helpers
-  - [File Comparison](#file-comparison) — byte-exact `filesEqual`
+  - [File Comparison](#file-comparison) — byte-exact `filesEqual`, `filesEqualSync`
   - [Values Kept per File](#values-kept-per-file) — `get(path, compute)`, computed again only when the file changes
   - [Atomic File Writes](#atomic-file-writes) — temp + rename, and a write that skips an unchanged file
   - [Clone a Tree](#clone-a-tree) — a file or folder copied whole, copy-on-write where the disk can
@@ -65,7 +65,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Hash without allocating**                   | [`…To` variants](#zero-allocation-to-variants)                                                                         |
 | **Hash incrementally**                        | [`XxHash128Stream`](#streaming-class)                                                                                  |
 | **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience)                 |
-| **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                                       |
+| **Compare two files**                         | [`filesEqual`, `filesEqualSync`](#file-comparison)                                                                     |
 | **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicSync`](#atomic-file-writes)                                                        |
 | **Copy a folder whole**                       | [`cloneTree`](#clone-a-tree)                                                                                           |
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                                     |
@@ -1840,9 +1840,10 @@ if (await filesEqual("output.bin", "expected.bin")) {
 }
 ```
 
-| Function                   | Description                                                   |
-| -------------------------- | ------------------------------------------------------------- |
-| `filesEqual(pathA, pathB)` | Async byte-equality check on pool thread → `Promise<boolean>` |
+| Function                       | Description                                                   |
+| ------------------------------ | ------------------------------------------------------------- |
+| `filesEqual(pathA, pathB)`     | Async byte-equality check on pool thread → `Promise<boolean>` |
+| `filesEqualSync(pathA, pathB)` | The same, blocking the JS thread → `boolean`                  |
 
 ---
 
@@ -1987,6 +1988,7 @@ await cloneTree("project", "backup/sources", { exclude: "node_modules" });
 | ------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `exclude`     | —       | Glob(s) of names left out at every depth, with all they hold. `from` itself is never matched                                                                                                                                                                 |
 | `copyOnWrite` | —       | Unset: files share their disk blocks with the source until one is written, where the file system can (APFS, Btrfs, XFS, ReFS), else their bytes are copied. `true`: required, the call fails where a file cannot. `false`: never, every byte is written anew |
+| `live`        | `false` | `true`: `from` may change during the copy, below                                                                                                                                                                                                             |
 
 - **Kept:** permissions, access and modification times, the holes of a sparse file, symbolic links as links with their
   exact text, and hard links between names of the tree. On macOS also extended attributes, access control lists and the
@@ -2004,14 +2006,34 @@ A failure has the `code`, `path` (what failed) and `dest` of node's `fs` errors:
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `EEXIST`           | `to` exists, if only as a dangling link. It is left as it is, also when it came during the copy                                                                                                           |
 | `EINVAL`           | `to` is inside `from`, or `from` is a socket, a pipe or a device                                                                                                                                          |
-| `EBUSY`            | a file or folder of `from` was changed during its copy                                                                                                                                                    |
+| `EBUSY`            | a file or folder of `from` was changed during its copy, without `live`                                                                                                                                    |
 | `EACCES`           | something in `from` cannot be read, or the folder of `to` takes no new entry (`EPERM` on Windows)                                                                                                         |
 | `EXDEV`, `ENOTSUP` | `copyOnWrite: true` on files that cannot share blocks; always on Windows and FreeBSD, which do not tell. On Windows also `copyOnWrite: false` on a volume that may share them unasked (ReFS, a Dev Drive) |
 
 An empty path, or one holding a NUL, throws a `TypeError`.
 
+**A folder in use.** A build or an editor at work in `from` makes the copy fail with `EBUSY`. With `live: true` each
+entry is copied as it is met, so the copy may mix moments: right for a snapshot to look at or work in, not for a source
+deleted afterwards.
+
+```ts
+await cloneTree("project", "scratch/project", { live: true, exclude: "node_modules" });
+```
+
+- A file being written is copied as its bytes stand, perhaps half-written, up to the size it had when opened (64 MiB
+  for an empty one), with the time it had before.
+- An entry deleted, or replaced by one of another kind, between its listing and its copy is left out; one that comes
+  meanwhile may be. No link is followed, one put there meanwhile included.
+- A file of several names that is written between their copies becomes files apart (not told on Windows), and links that
+  share a file become links of their own.
+- Everything else fails as without it: an entry that cannot be read, a full disk, and `from` itself being gone or of
+  another kind when it is opened, or for a folder gone or replaced by the end (`ENOENT`).
+- On Windows a file its writer lets nobody read fails too, and on a volume that keeps a deleted entry until its last
+  user closes it (FAT, some shares) so does one still held open (`EPERM`).
+- On APFS the one call is tried first; when entries came or went meanwhile, the folder is copied again, entry by entry.
+
 On APFS, where one system call clones a whole folder, a file rewritten in place during that call is not noticed: its copy
-holds the old bytes, the new ones, or some of each. Elsewhere, and entry by entry, it fails with `EBUSY`.
+holds the old bytes, the new ones, or some of each. Elsewhere, and entry by entry, it fails with `EBUSY` unless `live`.
 
 The copy is made beside `to` as `.fsh-<16 hex digits>.tmp` and then renamed. A process killed meanwhile, or ended by
 `process.exit()`, leaves it there: one that no longer grows is safe to delete.
@@ -2398,12 +2420,13 @@ const here = dirStatsSync(".");
 | `dirStatsSync(dir, options?)` | Breakdown + summed size synchronously → `DirStats`            |
 
 `DirStats` is `{ count: number; files: number; dirs: number; others: number; bytes: bigint }`. Beside the options of
-[`countFiles`](#count-files), two choose the figures that cost something; the counts come free with the listing:
+[`countFiles`](#count-files), three choose the figures that cost something; the counts come free with the listing:
 
-| Option      | Type      | Default | Description                                                                                                                                      |
-| ----------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `bytes`     | `boolean` | `true`  | Sum the files' sizes. `false` leaves `bytes` out and saves reading each size: most of the time on Linux, on macOS only in folders of many files. |
-| `diskBytes` | `boolean` | `false` | Add `diskBytes: bigint` and `unreadable: number`. Up to a third slower on macOS; on Linux, a read more per folder and link.                      |
+| Option        | Type      | Default | Description                                                                                                                                      |
+| ------------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bytes`       | `boolean` | `true`  | Sum the files' sizes. `false` leaves `bytes` out and saves reading each size: most of the time on Linux, on macOS only in folders of many files. |
+| `diskBytes`   | `boolean` | `false` | Add `diskBytes: bigint` and `unreadable: number`. Up to a third slower on macOS; on Linux, a read more per folder and link.                      |
+| `newestMtime` | `boolean` | `false` | Add `newestMtimeMs: number`. Free on macOS and Windows where sizes are read; on Linux, a read more per folder and link.                          |
 
 `diskBytes` is what the matched entries are allocated, as `du` counts it:
 
@@ -2413,6 +2436,9 @@ const here = dirStatsSync(".");
   then count in the other figures only.
 - An entry that is gone or cannot be read never throws: `unreadable` counts it, and each path given that does not exist.
 - On Windows both figures are absent.
+
+`newestMtimeMs` is the newest modification time of the entries `count` counts, as node's `mtimeMs`: files, folders and
+links alike, a link by its own time, unless `onlyFiles` or another filter leaves them out. It is `0` when none is after 1970. The folders given are not among them: an entry deleted right in one changes that folder's time alone.
 
 A tree of many folders is read by a few pool threads at once, unless `max` is set.
 
@@ -2521,6 +2547,7 @@ directory (in `removeFiles` too; as `pruneNodeCompileCache`'s `dir`, the async v
 | `minIntervalMs` | `number`             | `0`      | As `leaseMs`, but remembered on disk so it survives a restart.           |
 | `dryRun`        | `boolean`            | `false`  | Report what would be deleted without deleting anything.                  |
 | `listDeleted`   | `boolean`            | `false`  | Also return each deleted (or, with `dryRun`, would-be) path.             |
+| `listFailures`  | `boolean`            | `false`  | Also return each path that could not be deleted, and why.                |
 | `moveTo`        | `string`             | —        | Move into this folder instead of deleting. See [below](#moving-instead). |
 | `skipHidden`    | `boolean`            | `true`   | Exclude dot-prefixed names from the candidate set.                       |
 
@@ -2543,7 +2570,9 @@ fully successful prune has `errors: 0`. An entry already gone when the sweep rea
 it first) counts in neither `deleted` nor `errors`. A folder listed twice (by the same path, or through a link)
 is pruned once. With `listDeleted: true` the result also has `deletedPaths: string[]`: the absolute path of each
 file (or folder, under `unit: "dir"`) counted in `deleted`, stalest first, so a dry run can be shown item by item
-without listing the directory again; it is empty when the sweep was skipped.
+without listing the directory again; it is empty when the sweep was skipped. With `listFailures: true` it has
+`failures: { path: string; code: string }[]`: each file (or folder) counted in `errors`, with the code node's `fs` gives
+the error. Of a folder that is the first error met in it; `EEXIST` is a name `moveTo` holds already.
 
 ### Moving instead
 
@@ -2659,7 +2688,7 @@ const { deleted } = await removeFiles(cacheDir, {
 ```
 
 Takes the candidate filters of `pruneFiles` — `match`, `extensions`, `exclude`, `group`,
-`maxDeletes`, `dryRun`, `listDeleted`, `skipHidden` — and no policy fields. `exclude` is the only protection left
+`maxDeletes`, `dryRun`, `listDeleted`, `listFailures`, `skipHidden` — and no policy fields. `exclude` is the only protection left
 here, since there is no retention policy for `keep` to override. `group` only affects reporting here, since every unit
 is deleted either way; it keeps the option shape swappable with `pruneFiles`. Pass at least one
 filter: with none, every non-hidden direct file is deleted, which is rarely what you want. Build
