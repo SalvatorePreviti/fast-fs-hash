@@ -14,6 +14,7 @@ import type {
   NativeGitDiffRecords,
   NativeGitInfo,
   NativeGitLog,
+  NativeGitMergeTree,
   NativeGitRepository,
   NativeGitRepositoryEnv,
   NativeGitShortIdArgs,
@@ -44,6 +45,8 @@ import type {
   GitLogOptions,
   GitLogRecord,
   GitLogRecordsOptions,
+  GitMergedTree,
+  GitMergeTreeOptions,
   GitNewIndexEntry,
   GitNewObject,
   GitObject,
@@ -94,6 +97,8 @@ const {
   gitMergeBasesSync,
   gitMergedInto,
   gitMergedIntoSync,
+  gitMergeTree,
+  gitMergeTreeSync,
   gitRead,
   gitReadSync,
   gitRefList,
@@ -104,8 +109,8 @@ const {
   gitRefsSync,
   gitResolve,
   gitResolveSync,
-  gitShortId,
-  gitShortIdSync,
+  gitShortIds,
+  gitShortIdsSync,
   gitStatus,
   gitStatusSync,
   gitSearch,
@@ -267,6 +272,11 @@ function writtenOf(answer: string | NativeGitWriteFailure | null, count: number)
   return Array.from({ length: count }, (_, i) => ids.slice(i * digits, (i + 1) * digits));
 }
 
+function mergedTreeOf(answer: string | NativeGitWriteFailure | null): GitMergedTree | null {
+  const parts = wrote(answer)?.split("\0");
+  return parts === undefined ? null : { tree: parts[0]!, conflicts: parts.slice(1) };
+}
+
 function aheadBehindOf(bytes: Buffer | null): GitAheadBehind | null {
   const numbers = bytes?.toString("latin1").split(" ").map(Number);
   return numbers === undefined ? null : { ahead: numbers[0]!, behind: numbers[1]! };
@@ -295,6 +305,12 @@ function revisionsOf(value: string | readonly string[]): readonly string[] {
 }
 
 const GIT_REVISION_REFUSAL = "git: a revision must be a string";
+
+/** The least digits of a short id, 0 for `core.abbrev`'s. */
+function digitsOf(options: GitShortIdOptions | undefined): number {
+  const length = options?.length;
+  return length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0));
+}
 
 /** An end that makes a path a folder's: `/`, or `.` or `..` as its last part. */
 const FOLDER_END = posixPaths ? /(?:\/|(?:^|\/)\.\.?)$/ : /(?:[\\/]|(?:^|[\\/])\.\.?)$/;
@@ -1301,17 +1317,47 @@ export class GitRepository {
    * tells no id, and for other than a full id where it is `null` for the whole; also where the config cannot be read as
    * {@link config} reads it (the system's, not found, counts where neither `length` nor another file's `core.abbrev`
    * tells the digits), or an objects folder cannot be read.
+   * For more than one, {@link shortIds}.
    * @throws TypeError when `revision` is no string.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async shortId(revision: string, options?: GitShortIdOptions): Promise<string | null> {
-    const short = this.#told("shortId", await gitShortId(this.#native, ...this.#shortIdArgs(revision, options)));
-    return short && short.toString("latin1");
+    const short = this.#told("shortId", await gitShortIds(this.#native, ...this.#shortIdArgs(revision, options)));
+    return idsOf(short)?.[0] ?? null;
   }
 
   /** {@link shortId} on the JS thread. */
   public shortIdSync(revision: string, options?: GitShortIdOptions): string | null {
-    const short = this.#told("shortId", gitShortIdSync(this.#native, ...this.#shortIdArgs(revision, options)));
-    return short && short.toString("latin1");
+    const short = this.#told("shortId", gitShortIdsSync(this.#native, ...this.#shortIdArgs(revision, options)));
+    return idsOf(short)?.[0] ?? null;
+  }
+
+  /**
+   * {@link shortId} of each of `revisions`, the repository looked at once for all. Of each, `null` where git names no
+   * object by it or it is no string, `undefined` where only git can tell, as {@link resolve}, or where an objects
+   * folder cannot be read; `null` for the whole where the repository or its config cannot be read.
+   *
+   * @example
+   * ```ts
+   * const short = (await repository.shortIds(commits)) ?? [];
+   * ```
+   * @throws TypeError when `revisions` is no array.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
+   */
+  public async shortIds(
+    revisions: readonly string[],
+    options?: GitShortIdOptions,
+  ): Promise<(string | null | undefined)[] | null> {
+    const [native, asked] = this.#revisionsArgs(revisions);
+    return idsOf(this.#told("shortIds", await gitShortIds(native, asked, digitsOf(options))));
+  }
+
+  /** {@link shortIds} on the JS thread. */
+  public shortIdsSync(revisions: readonly string[], options?: GitShortIdOptions): (string | null | undefined)[] | null {
+    const [native, asked] = this.#revisionsArgs(revisions);
+    return idsOf(this.#told("shortIds", gitShortIdsSync(native, asked, digitsOf(options))));
   }
 
   /**
@@ -1514,6 +1560,48 @@ export class GitRepository {
   }
 
   /**
+   * The tree a merge of `theirs` into `ours` gives, as `git merge-tree --write-tree` works it out, and the paths in
+   * conflict. No ref, index or file of the work tree changes, and nothing is written.
+   *
+   * `ours` and `theirs` are each a commit, by any name {@link resolve} takes (a branch, an id, `HEAD~2`; one starting
+   * with a dash too), merged from their merge base. With `base` the merge starts from that, and each of the three may
+   * be a tree as well. Where a text conflicts, the tree has it with git's markers, labelled with the two names just as
+   * they were given here.
+   *
+   * `null` as {@link resolve}, where git fails, and wherever git does more than merge texts:
+   * - commits with several merge bases, or none;
+   * - a file renamed on one side that the other side changed or deleted, or that lands on one it added, and one added
+   *   in a folder the other side has no longer (a file merely renamed or moved is told);
+   * - on both sides, a symlink, a submodule or a binary file changed, a file against a folder, or a file added with
+   *   another mode;
+   * - for a text both sides changed: a `merge` attribute that names a driver, `union` or `binary` too,
+   *   `merge.default`, `merge.renormalize`, and `merge.conflictStyle` other than `merge` where it conflicts;
+   * - a path in conflict that is no UTF-8;
+   * - a tree git would refuse or write otherwise: out of order, a name twice, an entry of the null id, and a folder one
+   *   side alone changed whose own entries have modes of old git (`100664`) or an empty folder.
+   *
+   * Below such a folder only what its side changed is read, and only where that side lacks a file or folder of the
+   * base, as git goes there for one renamed: runs beside git found no other case.
+   * @throws TypeError when `ours`, `theirs` or `base` is no string, or `favor` is not `"theirs"`.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
+   *
+   * @example
+   * ```ts
+   * const merged = await repository.mergeTree("main", "feature");
+   * if (merged?.conflicts.length === 0) console.log("merges cleanly");
+   * ```
+   */
+  public async mergeTree(ours: string, theirs: string, options?: GitMergeTreeOptions): Promise<GitMergedTree | null> {
+    return mergedTreeOf(this.#told("mergeTree", await gitMergeTree(...this.#mergeTreeArgs(ours, theirs, options))));
+  }
+
+  /** {@link mergeTree} on the JS thread. */
+  public mergeTreeSync(ours: string, theirs: string, options?: GitMergeTreeOptions): GitMergedTree | null {
+    return mergedTreeOf(this.#told("mergeTree", gitMergeTreeSync(...this.#mergeTreeArgs(ours, theirs, options))));
+  }
+
+  /**
    * Whether `ancestor` is `commit` or one it descends from, as `git merge-base --is-ancestor` tells. `null` as
    * {@link mergeBases}.
    * @throws TypeError when `ancestor` or `commit` is no string.
@@ -1608,7 +1696,7 @@ export class GitRepository {
 
   /**
    * The refs of {@link refList} whose commit is in the history of `revision`, as `git for-each-ref --merged` lists
-   * them. `null` as {@link mergeBases}, and where a listed ref's commit is missing.
+   * them: a ref whose commit is missing is left out. `null` as {@link mergeBases}.
    * @throws TypeError when `revision` or `prefix` is no string.
    * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
@@ -1782,9 +1870,10 @@ export class GitRepository {
   }
 
   #shortIdArgs(revision: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs {
-    const length = options?.length;
-    const digits = length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0));
-    return [revision, digits];
+    if (typeof revision !== "string") {
+      throw new TypeError(GIT_REVISION_REFUSAL);
+    }
+    return [revision, digitsOf(options)];
   }
 
   #newObjectsArgs(objects: readonly GitNewObject[]): NativeGitWriteObjects {
@@ -1838,6 +1927,18 @@ export class GitRepository {
     const folders = namesOf(options, "folders");
     const recursive = options?.recursive ?? false;
     return [this.#native, revision, recursive, folders, options?.trees ?? false];
+  }
+
+  #mergeTreeArgs(ours: string, theirs: string, options: GitMergeTreeOptions | undefined): NativeGitMergeTree {
+    const base: unknown = options?.base;
+    if (base !== undefined && typeof base !== "string") {
+      throw new TypeError(GIT_REVISION_REFUSAL);
+    }
+    const favor: unknown = options?.favor;
+    if (favor !== undefined && favor !== "theirs") {
+      throw new TypeError('mergeTree: favor must be "theirs"');
+    }
+    return [this.#native, ours, theirs, base, favor === "theirs"];
   }
 
   #logArgs(method: string, options: GitLogOptions | undefined, names: number): NativeGitLog {

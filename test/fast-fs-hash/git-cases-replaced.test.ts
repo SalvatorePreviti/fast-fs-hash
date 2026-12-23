@@ -134,6 +134,7 @@ async function expectHistory(
   const resolved = [...deep, ...rest];
   expect(repository.resolveSync(revisions)!.map((id) => id ?? null)).toEqual(resolved);
   expect(await repository.resolve(revisions)).toEqual(repository.resolveSync(revisions));
+  expect(repository.shortIdsSync(revisions, { length: 64 })!.map((id) => id ?? null)).toEqual(resolved); // whole ids
   const objects = repository.readSync(revisions)!;
   expect(objects.map((one) => (one ? `${one.type} ${one.data.toString("latin1")}` : null))).toEqual(texts);
   expect(objects.map((one) => one?.id ?? null)).toEqual(resolved.map((id, i) => (texts[i] === null ? null : id)));
