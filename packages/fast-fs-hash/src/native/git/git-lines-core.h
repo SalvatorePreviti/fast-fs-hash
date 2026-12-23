@@ -1,9 +1,9 @@
 /**
- * git-lines-core.h — the lines two texts differ in, as git diff's default algorithm finds them: the counts of
- * --numstat, the hunks of -U0 and the changes in those of -U1 and up.
+ * git-lines-core.h — the lines two texts differ in, as git diff finds them: the counts of --numstat, the hunks of
+ * -U0 and the changes in those of -U1 and up.
  *
- * Myers, "An O(ND) Difference Algorithm and Its Variations" (1986), in linear space, with what git's figures show
- * beyond it: lines left out of the search, a cost limit on it, and the indent heuristic for a hunk that can slide.
+ * The default algorithm is Myers, "An O(ND) Difference Algorithm and Its Variations" (1986), in linear space, with what
+ * git's figures show beyond it: lines left out of the search, a cost limit, the indent heuristic where a hunk slides.
  */
 
 #ifndef _FAST_FS_HASH_GIT_LINES_CORE_H
@@ -11,6 +11,7 @@
 
 #include "core/includes.h"
 #include "core/NonCopyable.h"
+#include "git/git-anchors-core.h"
 #include "git/git-limits.h"
 
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string_view>
 #include <vector>
 
@@ -43,6 +45,15 @@ namespace fast_fs_hash {
     COUNTS,  // --numstat's
     HUNKS,  // -U0's hunks, and the counts of these
     CONTEXT,  // the changes -U1 and up shows with lines around them: found as COUNTS finds them
+  };
+
+  /** How git finds the changed lines: diff.algorithm's words, "default" being MYERS. */
+  enum class GitLineAlgorithm : uint8_t { MYERS, MINIMAL, PATIENCE, HISTOGRAM };
+
+  /** What git's config says of how the changed lines are found. */
+  struct GitLineRules {
+    GitLineAlgorithm algorithm = GitLineAlgorithm::MYERS;
+    bool indents = true;  // diff.indentHeuristic: where a hunk can slide its ends' indentation decides, else the lowest
   };
 
   /** Which of the 64 bytes at `at` are LFs, the first one's bit the lowest. */
@@ -142,7 +153,8 @@ namespace fast_fs_hash {
 
   /**
    * Compares two texts by lines. One object compares any number of pairs, one at a time, and keeps its memory between
-   * them: up to about 110 bytes for each line from the first one that differs to the last.
+   * them: up to about 110 bytes for each line from the first one that differs to the last; by patience and histogram
+   * for every line of both texts, and up to twice that where these leave most of them to Myers.
    */
   class GitLineDiff : NonCopyable {
    public:
@@ -150,6 +162,8 @@ namespace fast_fs_hash {
     uint32_t added = 0;
     /** In order, after a run asked for them. */
     std::vector<GitHunk> hunks;
+    /** How many times the last run moved a group of changed lines in its lists: for the tests, linear in the groups. */
+    uint64_t groupMoves = 0;
 
     static constexpr size_t LOOKED_AT = 8000;  // the bytes of a text isBinary looks at (buffer_is_binary)
 
@@ -166,49 +180,23 @@ namespace fast_fs_hash {
      * For HUNKS, the hunks too and the counts are those of git diff -U0, which compares less of the texts' equal ends
      * and so differs from the first now and then; for CONTEXT, a hunk for each change. False past GIT_LIMIT_LINES.
      */
-    bool run(std::string_view from, std::string_view to, GitLinesFor what) {
-      this->removed = 0;
-      this->added = 0;
+    bool run(std::string_view from, std::string_view to, GitLinesFor what, GitLineRules rules) {
       this->hunks.clear();
+      this->groupMoves = 0;
       if (const size_t most = git_size_limit_(GIT_LIMIT_LINES); from.size() > most || to.size() > most) [[unlikely]] {
         return false;
       }
-      const bool wanted = what != GitLinesFor::COUNTS;
-      this->wanted_ = wanted;
+      this->indents_ = rules.indents;
+      const bool rematches =
+        rules.algorithm == GitLineAlgorithm::HISTOGRAM;  // then where a group slides decides the counts
+      this->wanted_ = what != GitLinesFor::COUNTS || rematches;
       this->trims_ = what == GitLinesFor::HUNKS;
-      Side & a = this->sides_[0];
-      Side & b = this->sides_[1];
-      a.data = from.data();
-      b.data = to.data();
-      a.size = static_cast<uint32_t>(from.size());
-      b.size = static_cast<uint32_t>(to.size());
-      if (!this->cut_()) {
-        return true;
-      }
-      if (a.begin == a.end || b.begin == b.end) {
-        a.lines = git_count_lines(a.data, a.begin, a.end);
-        b.lines = git_count_lines(b.data, b.begin, b.end);
-        if (wanted) {
-          this->starts_(a);
-          this->starts_(b);
+      if (this->find_(from, to, rules.algorithm) && this->wanted_) {
+        this->settle_(0, rematches);
+        this->settle_(1, rematches);
+        if (what != GitLinesFor::COUNTS) {
+          this->tell_();
         }
-        this->changeAll_();
-      } else {
-        this->number_();
-        if (this->select_()) {
-          this->search_();
-          if (wanted) {
-            group_(a);
-            group_(b);
-          }
-        } else {
-          this->changeAll_();
-        }
-      }
-      if (wanted) {
-        this->settle_(a, b);
-        this->settle_(b, a);
-        this->tell_();
       }
       return true;
     }
@@ -231,6 +219,62 @@ namespace fast_fs_hash {
     struct Group {
       int32_t at;
       int32_t size;
+    };
+
+    /** A text's groups while they are settled: the settled ones first, then free places, then from `next` on those to
+     *  come, each `lower` lines further down than it says. So a group replaced by several moves no other. */
+    struct Settling {
+      std::vector<Group> & groups;
+      size_t settled = 0;
+      size_t next = 0;
+      int32_t lower = 0;
+      int32_t changed = 0;  // the lines of the settled ones
+      uint64_t moves = 0;
+
+      bool more() const noexcept { return this->next < this->groups.size(); }
+      int32_t nextAt() const noexcept { return this->groups[this->next].at + this->lower; }
+      const Group & last() const noexcept { return this->groups[this->settled - 1]; }
+
+      Group take() noexcept {
+        const Group & group = this->groups[this->next++];
+        return {.at = group.at + this->lower, .size = group.size};
+      }
+
+      void put(Group group) {
+        if (this->settled == this->next) [[unlikely]] {
+          // As many places as groups to come, so that moving these is paid by those that fill them
+          const size_t coming = this->groups.size() - this->next;
+          const size_t places = std::max<size_t>(coming, 16);
+          this->groups.insert(this->groups.begin() + static_cast<ptrdiff_t>(this->next), places, Group{});
+          this->next += places;
+          this->moves += coming;
+        }
+        this->groups[this->settled++] = group;
+        this->changed += group.size;
+        ++this->moves;
+      }
+
+      Group drop() noexcept {
+        const Group group = this->groups[--this->settled];
+        this->changed -= group.size;
+        return group;
+      }
+
+      /** Has the last settled one come again. */
+      void back() noexcept {
+        const Group group = this->drop();
+        this->groups[--this->next] = {.at = group.at - this->lower, .size = group.size};
+        ++this->moves;
+      }
+
+      void close() {
+        if (this->settled != this->next || this->lower != 0) {
+          while (this->more()) {
+            this->put(this->take());
+          }
+          this->groups.resize(this->settled);
+        }
+      }
     };
 
     /** A text: the lines of data[begin, end) are compared, all before and after being the other's too. */
@@ -290,17 +334,63 @@ namespace fast_fs_hash {
     static constexpr uint32_t DROP_LACKED =
       (2 * FREQUENT_SHARE) + 1;  // the least lacked lines for that, itself counted twice
 
+    /** Counts the changed lines and, where wanted, groups them, none slid yet; false when the texts are the same. */
+    bool find_(std::string_view from, std::string_view to, GitLineAlgorithm algorithm) {
+      this->removed = 0;
+      this->added = 0;
+      Side & a = this->sides_[0];
+      Side & b = this->sides_[1];
+      a.data = from.data();
+      b.data = to.data();
+      a.size = static_cast<uint32_t>(from.size());
+      b.size = static_cast<uint32_t>(to.size());
+      const bool minimal = algorithm == GitLineAlgorithm::MINIMAL;
+      const bool anchored = algorithm == GitLineAlgorithm::PATIENCE || algorithm == GitLineAlgorithm::HISTOGRAM;
+      if (!this->cut_(anchored)) {
+        a.groups.clear();
+        b.groups.clear();
+        return false;
+      }
+      if (a.begin == a.end || b.begin == b.end) {
+        a.lines = git_count_lines(a.data, a.begin, a.end);
+        b.lines = git_count_lines(b.data, b.begin, b.end);
+        if (this->wanted_) {
+          this->starts_(a);
+          this->starts_(b);
+        }
+        this->changeAll_();
+        return true;
+      }
+      this->number_();
+      if (anchored) {
+        this->anchor_(algorithm == GitLineAlgorithm::PATIENCE);
+      } else if (this->select_(minimal)) {
+        this->search_(minimal);
+      } else {
+        this->changeAll_();
+        return true;
+      }
+      if (this->wanted_) {
+        group_(a);
+        group_(b);
+      }
+      return true;
+    }
+
     /** The power of two git takes for a square root. */
     static uint32_t root_(uint32_t n) noexcept { return 1U << ((std::bit_width(n) + 1) / 2); }
 
-    /** Leaves the lines both texts start and end with out of both; false when nothing else is there. */
-    bool cut_() {
+    /** Leaves the lines both texts start and end with out of both, unless `whole`; false when nothing else is there. */
+    bool cut_(bool whole) {
       Side & a = this->sides_[0];
       Side & b = this->sides_[1];
       const uint32_t least = std::min(a.size, b.size);
       uint32_t head = git_same_head(a.data, b.data, least);
       if (head == a.size && head == b.size) {
         return false;
+      }
+      while (head != 0 && a.data[head - 1] != '\n') {
+        --head;  // first: the bytes past whole lines may be the equal tail's
       }
       uint32_t tail = git_same_tail(a.data + a.size, b.data + b.size, this->trims_ ? least : least - head);
       if (this->trims_) {
@@ -313,14 +403,17 @@ namespace fast_fs_hash {
           a.size -= cut;
           b.size -= cut;
           tail -= cut;
+          head = std::min({head, a.size, b.size});  // which end a line
         }
       }
-      const uint32_t left = std::min(a.size, b.size);
-      head = std::min(head, left);
-      while (head != 0 && a.data[head - 1] != '\n') {
-        --head;
+      if (whole) {
+        a.begin = 0;
+        b.begin = 0;
+        a.end = a.size;
+        b.end = b.size;
+        return true;
       }
-      tail = std::min(tail, left - head);
+      tail = std::min(tail, std::min(a.size, b.size) - head);
       const uint32_t aTail = a.size - tail;
       const uint32_t bTail = b.size - tail;
       if (tail != 0 && ((aTail != head && a.data[aTail - 1] != '\n') || (bTail != head && b.data[bTail - 1] != '\n'))) {
@@ -421,7 +514,7 @@ namespace fast_fs_hash {
     }
 
     /** Takes the lines to search into `kept`, the others being changed; false when the texts share none. */
-    bool select_() {
+    bool select_(bool minimal) {
       bool shared = false;
       uint32_t alone[2] = {0, 0};  // the compared lines of each text the other's compared ones lack
       for (const Line & line : this->lines_) {
@@ -432,7 +525,7 @@ namespace fast_fs_hash {
       if (!shared) {
         return false;
       }
-      const bool drops = std::max(alone[0], alone[1]) >= DROP_LACKED;
+      const bool drops = !minimal && std::max(alone[0], alone[1]) >= DROP_LACKED;
       const uint32_t common = alone[0] + alone[1] != 0 ? this->countCommon_(drops) : 0;
       for (uint32_t s = 0; s < 2; ++s) {
         this->keep_(s, drops ? std::min(root_(this->sides_[s].lines + common), MANY_MAX) : UINT32_MAX);
@@ -566,19 +659,21 @@ namespace fast_fs_hash {
       }
     }
 
-    void search_() {
+    /** `minimal`: whatever it costs. */
+    void search_(bool minimal) {
       this->x_ = this->sides_[0].kept.data();
       this->y_ = this->sides_[1].kept.data();
       const auto n = static_cast<int32_t>(this->sides_[0].kept.size());
       const auto m = static_cast<int32_t>(this->sides_[1].kept.size());
-      this->limit_ = std::max(static_cast<int32_t>(root_(static_cast<uint32_t>(n + m + 3))), MIN_COST);
+      this->limit_ =
+        minimal ? INT32_MAX : std::max(static_cast<int32_t>(root_(static_cast<uint32_t>(n + m + 3))), MIN_COST);
       // A box searched whole is one a search of at most that cost has crossed, so none reaches further.
       this->middle_ = std::min(this->limit_, std::max(n, m)) + 2;
       for (auto & reached : this->reached_) {
         reached.resize((static_cast<size_t>(this->middle_) * 2) + 1);
       }
       this->boxes_.clear();
-      this->boxes_.push_back({.x0 = 0, .x1 = n, .y0 = 0, .y1 = m, .whole = false});
+      this->boxes_.push_back({.x0 = 0, .x1 = n, .y0 = 0, .y1 = m, .whole = minimal});
       while (!this->boxes_.empty()) {
         Box box = this->boxes_.back();
         this->boxes_.pop_back();
@@ -739,6 +834,69 @@ namespace fast_fs_hash {
       return {.x = tail ? n - x : x, .y = tail ? m - y : y, .headWhole = !tail, .tailWhole = tail};
     }
 
+    /** The search of patience or of histogram: Myers' only in the parts these leave, each as two texts of its own. */
+    void anchor_(bool patience) {
+      for (Side & side : this->sides_) {
+        side.changed.assign(this->wanted_ ? side.lines : 0, 0);
+      }
+      const auto change = [this](uint32_t s, uint32_t from, uint32_t count) {
+        (s == 0 ? this->removed : this->added) += count;
+        if (this->wanted_) {
+          std::fill_n(this->sides_[s].changed.begin() + from, count, uint8_t{1});
+        }
+      };
+      this->anchors_.run(
+        this->sides_[0].ids,
+        this->sides_[1].ids,
+        this->lines_.size(),
+        patience,
+        [&](const GitAnchors::Part & part) {
+          change(0, static_cast<uint32_t>(part.x0), static_cast<uint32_t>(part.x1 - part.x0));
+          change(1, static_cast<uint32_t>(part.y0), static_cast<uint32_t>(part.y1 - part.y0));
+        },
+        [&](const GitAnchors::Part & part) {
+          GitLineDiff & inner =
+            this->compareInner_(textOf_(this->sides_[0], part.x0, part.x1), textOf_(this->sides_[1], part.y0, part.y1));
+          if (!this->wanted_) {
+            this->removed += inner.removed;
+            this->added += inner.added;
+            return;
+          }
+          for (uint32_t s = 0; s < 2; ++s) {
+            auto at = static_cast<uint32_t>(s == 0 ? part.x0 : part.y0);
+            for (const Group & group : inner.sides_[s].groups) {
+              change(s, at + static_cast<uint32_t>(group.at), static_cast<uint32_t>(group.size));
+              at += static_cast<uint32_t>(group.size);
+            }
+          }
+        }
+      );
+    }
+
+    /** The compared lines [from, to) of a text. */
+    static std::string_view textOf_(const Side & side, int32_t from, int32_t to) noexcept {
+      return {side.data + side.starts[from], side.starts[to] - side.starts[from]};
+    }
+
+    /** Compares parts of both texts by Myers as two texts of their own, their groups, where wanted, in sides_[0] for
+     *  `from` and counted from the parts' first lines. */
+    GitLineDiff & compareInner_(std::string_view from, std::string_view to) {
+      if (!this->inner_) {
+        this->inner_ = std::make_unique<GitLineDiff>();
+      }
+      GitLineDiff & inner = *this->inner_;
+      inner.wanted_ = this->wanted_;
+      if (inner.find_(from, to, GitLineAlgorithm::MYERS) && this->wanted_) {
+        const auto head = static_cast<int32_t>(git_count_lines(from.data(), 0, inner.sides_[0].begin));
+        for (Side & side : inner.sides_) {
+          for (Group & group : side.groups) {
+            group.at += head;
+          }
+        }
+      }
+      return inner;
+    }
+
     static void group_(Side & side) {
       side.groups.clear();
       const uint8_t * const changed = side.changed.data();
@@ -796,52 +954,84 @@ namespace fast_fs_hash {
 
     /**
      * Slides each group to where git shows it: joined with those it can reach, then beside a change of the other text,
-     * else where its ends fit the indentation best, the lowest of equal places.
+     * else where its ends fit the indentation best, the lowest of equal places. `rematches`: one that slid beside a
+     * group it was not beside may hold lines equal to that one's: the two are compared again (git 2.54 and later).
      */
-    void settle_(Side & side, const Side & other) {
+    void settle_(uint32_t s, bool rematches) {
+      Side & side = this->sides_[s];
       this->before_.assign(1, side.begin);
       this->after_.assign(1, 0);
-      std::vector<Group> & groups = side.groups;
-      size_t kept = 0;
-      size_t beside = 0;  // the first group of the other text after this one's lowest place
-      int32_t above = 0;  // changed lines before the group
-      for (size_t next = 0; next < groups.size();) {
-        Group group = groups[next++];
+      Settling own{.groups = side.groups};
+      Settling other{.groups = this->sides_[1 - s].groups};  // settled: those not after this one's lowest place
+      while (own.more()) {
+        Group group = own.take();
+        const int32_t found = group.at;
         int32_t top = 0;
         int32_t size = 0;
         do {
           size = group.size;
-          while (this->sameLine_(side, above + group.at - 1, above + group.at + group.size - 1)) {
+          while (this->sameLine_(side, own.changed + group.at - 1, own.changed + group.at + group.size - 1)) {
             --group.at;
-            if (kept != 0 && groups[kept - 1].at == group.at) {
-              --kept;
-              group.size += groups[kept].size;
-              above -= groups[kept].size;
+            if (own.settled != 0 && own.last().at == group.at) {
+              group.size += own.drop().size;
             }
           }
           top = group.at;
-          while (this->sameLine_(side, above + group.at + group.size, above + group.at)) {
+          while (this->sameLine_(side, own.changed + group.at + group.size, own.changed + group.at)) {
             ++group.at;
-            if (next < groups.size() && groups[next].at == group.at) {
-              group.size += groups[next++].size;
+            if (own.more() && own.nextAt() == group.at) {
+              group.size += own.take().size;
             }
           }
         } while (size != group.size);
-        if (top != group.at) {
-          while (beside < other.groups.size() && other.groups[beside].at <= group.at) {
-            ++beside;
+        if (top != group.at || (rematches && group.at != found)) {
+          while (other.more() && other.nextAt() <= group.at) {
+            other.put(other.take());
           }
           // Two groups joined may not reach as low as the first one alone did.
-          while (beside != 0 && other.groups[beside - 1].at > group.at) [[unlikely]] {
-            --beside;
+          while (other.settled != 0 && other.last().at > group.at) [[unlikely]] {
+            other.back();
           }
-          group.at = beside != 0 && other.groups[beside - 1].at >= top ? other.groups[beside - 1].at
-                                                                       : this->bestPlace_(side, group, above, top);
+          if (other.settled != 0 && other.last().at >= top) {
+            group.at = other.last().at;
+            if (rematches && group.at != found) {
+              this->rematch_(s, group, own, other);
+              continue;
+            }
+          } else if (top != group.at && this->indents_) {
+            group.at = this->bestPlace_(side, group, own.changed, top);
+          }
         }
-        groups[kept++] = group;
-        above += group.size;
+        own.put(group);
       }
-      groups.resize(kept);
+      own.close();
+      other.close();
+      this->groupMoves += own.moves + other.moves;
+    }
+
+    /**
+     * Compares `group` of the text `s` with the one beside it in the other text, the last settled there: puts what is
+     * left of both, and has all groups after them follow. git takes the text whose groups slide for the old one, which
+     * decides between equal answers.
+     */
+    void rematch_(uint32_t s, const Group & group, Settling & own, Settling & other) {
+      const Group with = other.drop();
+      const int32_t begin = own.changed + group.at;
+      const int32_t withBegin = other.changed + with.at;
+      GitLineDiff & inner = this->compareInner_(
+        textOf_(this->sides_[s], begin, begin + group.size),
+        textOf_(this->sides_[1 - s], withBegin, withBegin + with.size)
+      );
+      const int32_t equal = group.size - static_cast<int32_t>(inner.removed);
+      this->removed -= static_cast<uint32_t>(equal);
+      this->added -= static_cast<uint32_t>(equal);
+      for (uint32_t i = 0; i < 2; ++i) {
+        Settling & left = i == 0 ? own : other;
+        for (const Group & part : inner.sides_[i].groups) {
+          left.put({.at = part.at + group.at, .size = part.size});
+        }
+        left.lower += equal;
+      }
     }
 
     /** How well a text reads when cut before a line: the lower the better. */
@@ -960,7 +1150,8 @@ namespace fast_fs_hash {
     }
 
     Side sides_[2];
-    bool wanted_ = false;  // the hunks are
+    bool wanted_ = false;  // the groups are: for hunks, and for histogram's counts
+    bool indents_ = true;  // GitLineRules'
     bool trims_ = false;  // as git -U0, of the equal end
     uint32_t head_ = 0;  // the lines before the first compared one, once the hunks are told
     std::vector<Line> lines_;  // by id
@@ -973,6 +1164,8 @@ namespace fast_fs_hash {
     int32_t middle_ = 0;  // of reached_: the diagonal 0
     std::vector<int32_t> reached_[2];  // how far each search is on each diagonal
     std::vector<Box> boxes_;
+    GitAnchors anchors_;
+    std::unique_ptr<GitLineDiff> inner_;  // of the parts anchors_ leaves
     std::vector<uint32_t> before_;  // where the last lines of the equal head begin, from its end back
     std::vector<uint32_t> after_;  // where the first lines of the equal tail begin, from its start
   };

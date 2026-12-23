@@ -76,10 +76,10 @@ namespace fast_fs_hash {
   struct GitDiffConfig {
     std::vector<std::string> order;  // diff.orderFile's patterns as wildmatch reads them, empty: none
     bool orderUnread = false;  // diff.orderFile names a file git fails to read, once a change is listed
-    bool countsDefault = true;  // diff.algorithm myers or default, the system file known
+    std::optional<GitLineAlgorithm> algorithm;  // diff.algorithm's; none: the system file, or its value, is not known
+    std::optional<bool> indentHeuristic = true;  // none: a value git refuses
     std::optional<uint64_t> bigFile;  // GitConfig's bigFileThreshold
     int maxTreeDepth = 0;  // GitConfig's
-    bool indentHeuristic = true;
     GitDiffSubmodule submodule = GitDiffSubmodule::SHORT;
     bool unread = false;  // git fails at the first content it reads, of a file or of a blob: at a `filter.*` value
     uint8_t tab = 8;  // core.whitespace's width of a tab
@@ -366,11 +366,22 @@ namespace fast_fs_hash {
     bool listed_ = false;  // the filter listed one
   };
 
+  /** The algorithm a config's word names, in any case; none where it names none. */
+  inline std::optional<GitLineAlgorithm> git_line_algorithm_(std::string_view word) {
+    using enum GitLineAlgorithm;
+    return git_config_is_word_(word, "myers") || git_config_is_word_(word, "default") ? std::optional(MYERS)
+      : git_config_is_word_(word, "minimal")                                          ? std::optional(MINIMAL)
+      : git_config_is_word_(word, "patience")                                         ? std::optional(PATIENCE)
+      : git_config_is_word_(word, "histogram")                                        ? std::optional(HISTOGRAM)
+                                                                                      : std::nullopt;
+  }
+
   /** What git's diff driver says of a file, and where moved lines are asked for its whitespace attribute; as made, that
    *  it cannot be told. */
   struct GitDiffDriver {
     GitRenames::Content binary = GitRenames::Content::UNKNOWN;  // AUTO: the content tells
-    bool otherAlgorithm = true;  // it may set one but git's default
+    bool algorithmTold = false;
+    std::optional<GitLineAlgorithm> algorithm;  // once told; none: git keeps the one it has
     GitHeadingRule rule = git_heading_untold_;  // what finds the headings of its hunks, null for git's default
     uint8_t tab = GIT_TAB_UNKNOWN;
   };
@@ -397,7 +408,7 @@ namespace fast_fs_hash {
     }
     // The drivers git has and those any diff.<name>.<key> describes, by the last one set of each key
     struct Driver : GitDiffDriver {
-      Driver() : GitDiffDriver{Content::AUTO, false, nullptr} {}
+      Driver() : GitDiffDriver{Content::AUTO, true, std::nullopt, nullptr} {}
 
       bool told = false;  // binary is set: a system config read before cannot change it
     };
@@ -425,8 +436,8 @@ namespace fast_fs_hash {
                                               : Content::UNKNOWN;  // git refuses it
         driver.told = true;
       } else if (name == "algorithm") {
-        driver.otherAlgorithm =
-          !value.has_value() || !(git_config_is_word_(text, "myers") || git_config_is_word_(text, "default"));
+        driver.algorithmTold = value.has_value();  // git refuses a bare key
+        driver.algorithm = git_line_algorithm_(text);
       } else if (name == "funcname" || name == "xfuncname") {
         driver.rule = git_heading_untold_;
       }
@@ -459,7 +470,7 @@ namespace fast_fs_hash {
           : is != nullptr && settings->systemKnown ? Content::AUTO
                                                    : Content::UNKNOWN;
         if (binary != Content::UNKNOWN) {
-          out[i] = {binary, driver.otherAlgorithm, driver.rule};
+          out[i] = {binary, driver.algorithmTold, driver.algorithm, driver.rule};
         }
         if (options.moved) {
           const std::string_view space = values.state(1);
@@ -515,17 +526,13 @@ namespace fast_fs_hash {
       patch_(git_diff_patches_(options.format)),
       data_(patch_ && options.binary) {}
 
-    /** False where only git can tell: then some records may be counted, others not. */
-    bool run(ThreadPool * pool) {
+    /** `listed`: the records written, in git's order. False where only git can tell: then some of them may be counted,
+     *  others not. */
+    bool run(const std::vector<uint32_t> & listed, ThreadPool * pool) {
       const std::vector<GitDiffRecord> & records = this->changes_.list;
-      std::vector<uint32_t> written;  // each takes its old path's driver's algorithm in git, an unmerged one too
-      for (uint32_t i = 0; i < records.size(); ++i) {
-        const GitDiffRecord & record = records[i];
-        if (!record.moved && GitDiffWriter::writes(this->options_.filter, record.status)) {
-          written.push_back(i);
-          if (record.status != 'U') {  // git counts nothing of an unmerged one: 0 and 0
-            this->items_.push_back({.record = i});
-          }
+      for (const uint32_t i : listed) {
+        if (records[i].status != 'U') {  // git counts nothing of an unmerged one: 0 and 0
+          this->items_.push_back({.record = i});
         }
       }
       if (this->items_.empty()) {
@@ -540,7 +547,7 @@ namespace fast_fs_hash {
           })) {
         return false;
       }
-      if (!config.countsDefault || (this->shows_ && !config.indentHeuristic)) {
+      if (!config.algorithm || !config.indentHeuristic) {
         return false;
       }
       if (this->shows_ && !this->patch_ && config.submodule == GitDiffSubmodule::DIFF) {
@@ -558,11 +565,21 @@ namespace fast_fs_hash {
       const std::shared_ptr<const GitSettings> settings =
         git_diff_settings_(this->repository_, this->options_.side, this->options_.status);
       this->drivers_ = git_diff_drivers_(this->repository_, settings, this->objects_, this->options_, names);
-      for (const uint32_t i : written) {
-        // git takes the algorithm of the old path's driver, then keeps it for every file counted after
-        const uint32_t source = records[i].source;
-        if (this->drivers_[source == GitDiffRecord::NONE ? i : source].otherAlgorithm) {
-          return false;
+      // git takes the algorithm of the old path's driver, then keeps it for every file after
+      GitLineRules rules{.algorithm = *config.algorithm, .indents = *config.indentHeuristic};
+      auto item = this->items_.begin();
+      for (const uint32_t i : listed) {
+        const bool unmerged = records[i].status == 'U';
+        if (!unmerged || !this->shows_) {  // git -p asks no driver of an unmerged one
+          const uint32_t source = records[i].source;
+          const GitDiffDriver & driver = this->drivers_[source == GitDiffRecord::NONE ? i : source];
+          if (!driver.algorithmTold) {
+            return false;
+          }
+          rules.algorithm = driver.algorithm.value_or(rules.algorithm);
+        }
+        if (!unmerged) {
+          (item++)->rules = rules;
         }
       }
       for (Item & item : this->items_) {
@@ -626,6 +643,7 @@ namespace fast_fs_hash {
 
     struct Item {
       uint32_t record;
+      GitLineRules rules;
       uint64_t weight = 0;  // both sides' bytes
       GitSizedObject from;  // as far as finding its size read it, while within GIT_LIMIT_DIFF_HELD
       GitSizedObject to;
@@ -914,7 +932,7 @@ namespace fast_fs_hash {
         return false;
       }
       if (this->patch_) {
-        const bool told = this->print_(item.record, thread, from, to, fromBinary, toBinary);
+        const bool told = this->print_(item, thread, from, to, fromBinary, toBinary);
         item.from = GitSizedObject();
         item.to = GitSizedObject();
         return told;
@@ -924,14 +942,16 @@ namespace fast_fs_hash {
         std::vector<GitHunk> & hunks = this->shown_.hunks[item.record];
         for (const bool added : {false, true}) {
           if (!(added ? toHeadless : fromHeadless)) {
-            if (!lines.run(added ? std::string_view() : from, added ? to : std::string_view(), GitLinesFor::HUNKS)) {
+            const std::string_view gone = added ? std::string_view() : from;
+            if (!lines.run(gone, added ? to : std::string_view(), GitLinesFor::HUNKS, item.rules)) {
               return false;
             }
             hunks.insert(hunks.end(), lines.hunks.begin(), lines.hunks.end());
           }
         }
       } else {
-        if (!record.binary && !same && !lines.run(from, to, this->shows_ ? GitLinesFor::HUNKS : GitLinesFor::COUNTS)) {
+        const GitLinesFor what = this->shows_ ? GitLinesFor::HUNKS : GitLinesFor::COUNTS;
+        if (!record.binary && !same && !lines.run(from, to, what, item.rules)) {
           return false;
         }
         if (this->shows_ && !fromHeadless && !toHeadless) {
@@ -947,9 +967,12 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The patch of the record `at`, or what it tells, of the texts `from` and `to`, each submodule's commit in it
+    /** The patch of `item`, or what it tells, of the texts `from` and `to`, each submodule's commit in it
      * whatever diff.submodule says. */
-    bool print_(uint32_t at, int thread, std::string_view from, std::string_view to, bool fromBinary, bool toBinary) {
+    bool print_(
+      const Item & item, int thread, std::string_view from, std::string_view to, bool fromBinary, bool toBinary
+    ) {
+      const uint32_t at = item.record;
       const GitDiffRecord & record = this->changes_.list[at];
       const size_t oidSize = this->objects_.oidSize;
       const uint32_t source = record.source == GitDiffRecord::NONE ? at : record.source;
@@ -984,6 +1007,7 @@ namespace fast_fs_hash {
             : this->data_ ? GitPatchAs::DATA
                           : GitPatchAs::BINARY,
           this->lines_[thread],
+          item.rules,
           this->options_.context,
           rule,
           this->shown_.patch.empty() ? nullptr : &this->shown_.patch[at].emplace_back(),
@@ -1064,21 +1088,18 @@ namespace fast_fs_hash {
       return std::nullopt;
     }
     GitDiffConfig config{.bigFile = settings->config.bigFileThreshold, .maxTreeDepth = settings->config.maxTreeDepth};
-    bool myers = true;
+    std::optional<GitLineAlgorithm> algorithm = GitLineAlgorithm::MYERS;
     const std::string & folder = git_diff_folder_(*settings, side, false);
     GitOrderFile order;
     for (const auto & [key, value] : settings->entries.list) {
       if (key == "diff.algorithm") {
-        const auto is = [&](std::string_view word) {
-          return value && git_config_is_word_(*value, word);
-        };
-        myers = is("myers") || is("default");
+        algorithm = value ? git_line_algorithm_(*value) : std::nullopt;
       } else if (key == "core.whitespace") {
         config.tab = git_tab_width_(value.value_or(std::string()));
       } else if (key == "diff.autorefreshindex") {
         config.refreshes = git_config_truth_(value).value_or(false);
       } else if (key == "diff.indentheuristic") {
-        config.indentHeuristic = git_config_truth_(value).value_or(false);
+        config.indentHeuristic = git_config_truth_(value);
       } else if (key == "diff.orderfile") {
         order.take(value, folder);
         if (order.fails) {
@@ -1096,7 +1117,7 @@ namespace fast_fs_hash {
       // between revisions it converts none
       config.unread = config.unread || (side != GitDiffSide::REVISION && git_filter_refused_(key, value));
     }
-    config.countsDefault = settings->systemKnown && myers;
+    config.algorithm = settings->systemKnown ? algorithm : std::nullopt;
     if (order.path) {
       git_diff_order_(*order.path, config);
     }
@@ -1443,7 +1464,7 @@ namespace fast_fs_hash {
     if (
       git_diff_counts_(options.format) &&
       ((!paired && !git_diff_own_(repository, objects, options, changes)) || (counted && !counted(listed)) ||
-       !GitDiffCounts(repository, objects, options, config, changes, disk, shown).run(pool))
+       !GitDiffCounts(repository, objects, options, config, changes, disk, shown).run(listed, pool))
     ) {
       return false;
     }
