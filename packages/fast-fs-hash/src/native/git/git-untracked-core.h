@@ -10,6 +10,7 @@
 #include "core/ListAhead.h"
 #include "core/NonCopyable.h"
 #include "core/ThreadPool.h"
+#include "core/WalkCrew.h"
 #include "core/glob.h"
 #include "git/GitIgnoreRules.h"
 #include "git/GitRepository.h"
@@ -427,6 +428,7 @@ namespace fast_fs_hash {
         });
       this->names_.reserve(entries.size() + (entries.size() / 8));
       this->above_.reserve(entries.size());
+      this->first_ = static_cast<uint32_t>(entries.begin() - index.entries().begin());
       this->folders_.emplace_back();
       std::string_view folder;  // the last entry's, its `/` kept
       uint32_t current = 0;
@@ -478,8 +480,12 @@ namespace fast_fs_hash {
     /** The top first. */
     const std::vector<Folder> & folders() const noexcept { return this->folders_; }
 
-    /** The folder holding the `entry`th of the index's entries, all of them read. */
-    uint32_t above(size_t entry) const noexcept { return this->above_[entry]; }
+    /** The first of the index's entries read, and the one after the last. */
+    uint32_t first() const noexcept { return this->first_; }
+    uint32_t end() const noexcept { return this->first_ + static_cast<uint32_t>(this->above_.size()); }
+
+    /** The folder holding the `entry`th of the index's entries, one of those read. */
+    uint32_t above(size_t entry) const noexcept { return this->above_[entry - this->first_]; }
 
     /** Gives the folders `name` lies in, itself too with a `/` at its end, the letters they have here. */
     void spell(std::string & name) const {
@@ -552,7 +558,8 @@ namespace fast_fs_hash {
     std::unordered_map<std::string_view, Held, GitStatusNameHash, GitStatusNameEqual> names_;
     std::unordered_set<std::string_view> others_;  // the entries folding to one of names_ spelled otherwise
     std::vector<Folder> folders_;
-    std::vector<uint32_t> above_;  // each entry's folder
+    std::vector<uint32_t> above_;  // the folder of each entry read
+    uint32_t first_ = 0;
   };
 
   inline std::string_view git_held_letters_(
@@ -572,6 +579,12 @@ namespace fast_fs_hash {
    *  under that very name, not one the volume folds to it. */
   class GitFullFolders : NonCopyable {
    public:
+    struct Task {
+      enum Kind : uint8_t { START, FOLDERS, FILES } kind = START;
+      uint32_t low = 0;  // in asked_, or files_
+      uint32_t high = 0;
+    };
+
     explicit GitFullFolders(const GitUntrackedIndex & index) :
       index_(index), taken_(index.folders().size()), more_(new std::atomic<bool>[index.folders().size()]()) {}
 
@@ -582,6 +595,47 @@ namespace fast_fs_hash {
 #else
       return false;
 #endif
+    }
+
+    /** All a walk asks of the disk by itself, where nothing else asks it for the files: each folder of `table`, the
+     *  index's, that `asks` holds of, by its name from the top, and its entries while it may be full. */
+    template <typename Asks>
+    void tell(const std::string & top, const GitIndexTable & table, ThreadPool & pool, const Asks & asks) {
+      uint32_t last = GitUntrackedIndex::NONE;
+      bool asked = false;
+      for (uint32_t i = this->index_.first(); i < this->index_.end(); ++i) {
+        const GitIndexTable::Entry & entry = table.entries()[i];
+        if ((entry.mode >> 12) == GIT_MODE_TYPE_FOLDER) [[unlikely]] {
+          continue;  // not on disk
+        }
+        const uint32_t at = this->index_.above(i);
+        if (at != last) {
+          last = at;
+          asked = asks(this->index_.folders()[at].name);
+          if (asked) {
+            this->take(i);
+          }
+        }
+        if (!asked || this->index_.folders()[at].names > FILES_MOST) {
+          this->open(at);
+        } else {
+          this->files_.push_back(i);
+        }
+      }
+      this->top_ = &top;
+      this->table_ = &table;
+      this->crew_ = new Crew(pool, *this);  // gone with its last thread
+      this->crew_->run({Task{}});
+      this->settle();
+    }
+
+    /** The crew's. */
+    void visit(const Task & task, int /*thread*/) noexcept {
+      switch (task.kind) {
+        case Task::START: this->start_(); break;
+        case Task::FOLDERS: this->ask(*this->top_, task.low, task.high); break;
+        case Task::FILES: this->askFiles_(task.low, task.high); break;
+      }
     }
 
     /** The folders above the index's `entry`th are to be asked of the disk: the walk opens any other it comes to. */
@@ -675,7 +729,57 @@ namespace fast_fs_hash {
     }
 
    private:
+    using Crew = WalkCrew<GitFullFolders, Task, 5>;
+    static constexpr uint32_t FILES_AT_ONCE = 256;
+    static constexpr uint32_t FOLDERS_AT_ONCE = 512;
+    // To open a folder costs less than to ask for more files: 1.5x the time at 64 a folder, 0.6x at 128 (APFS)
+    static constexpr uint32_t FILES_MOST = 64;
+
+    /** Queues all there is to ask. The newest is done first: of a folder with another number of names no file is asked.
+     */
+    void start_() {
+      std::vector<Task> tasks;
+      const auto ranges = [&tasks](Task::Kind kind, size_t count, uint32_t most) {
+        for (uint32_t low = 0; low < count; low += most) {
+          tasks.push_back({.kind = kind, .low = low, .high = std::min(low + most, static_cast<uint32_t>(count))});
+        }
+      };
+      ranges(Task::FILES, this->files_.size(), FILES_AT_ONCE);
+      ranges(Task::FOLDERS, this->asked_.size(), FOLDERS_AT_ONCE);
+      this->crew_->push(tasks);
+    }
+
+    /** Opens the folder of each of files_ from `low` to `high` that the disk has not under its very name, or has as a
+     *  folder of files. */
+    void askFiles_([[maybe_unused]] uint32_t low, [[maybe_unused]] uint32_t high) {
+#ifdef FSOPT_NOFOLLOW_ANY
+      std::string path = watch_below_prefix(*this->top_);
+      const size_t base = path.size();
+      std::string found;
+      for (uint32_t i = low; i < high; ++i) {
+        const uint32_t above = this->index_.above(this->files_[i]);
+        if (!this->full(above)) {
+          continue;
+        }
+        const GitIndexTable::Entry & entry = this->table_->entries()[this->files_[i]];
+        path.replace(base, std::string::npos, entry.text());
+        struct stat st;
+        uint32_t names = 0;
+        if (
+          git_lstat_apple_(path.c_str(), st, found, names) != 0 || !named(found, path) ||
+          (S_ISDIR(st.st_mode) && (entry.mode >> 12) != GIT_MODE_TYPE_GITLINK)
+        ) {
+          this->open(above);
+        }
+      }
+#endif
+    }
+
     const GitUntrackedIndex & index_;
+    const std::string * top_ = nullptr;  // tell()'s
+    const GitIndexTable * table_ = nullptr;  // tell()'s
+    Crew * crew_ = nullptr;  // tell()'s, while it runs
+    std::vector<uint32_t> files_;  // tell()'s, of the index's entries
     std::vector<bool> taken_;
     std::vector<uint32_t> asked_;  // those taken
     std::unique_ptr<std::atomic<bool>[]> more_;  // to open
@@ -731,8 +835,23 @@ namespace fast_fs_hash {
         );
         this->specs_.judge(*values, settings->top);
       }
-      return this->take(std::move(settings), index, objects, pathspecs) && this->list(nullptr, out) &&
-        this->specs_.told();
+      if (!this->take(std::move(settings), index, objects, pathspecs)) {
+        return false;
+      }
+      const std::string & top = this->settings_->top;
+      std::optional<GitFullFolders> full;
+      // Of names it opens few folders, which costs less than to ask every folder of the index
+      if (
+        this->pool_ != nullptr && (pathspecs != nullptr || this->options_.everything) &&
+        GitFullFolders::told(top, this->fold_)
+      ) {
+        full.emplace(*this->index_);
+        full->tell(top, index, *this->pool_, [pathspecs](std::string_view folder) {
+          return pathspecs == nullptr || folder.empty() ||
+            pathspecs->below(std::string(folder) + "/") != GitPathspecs::Share::NONE;
+        });
+      }
+      return this->list(full ? &*full : nullptr, out) && this->specs_.told();
     }
 
     /** `index` and its `objects`, kept by the caller while this lists, as the walk asks them; `pathspecs` in place of
