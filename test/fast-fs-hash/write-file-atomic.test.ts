@@ -86,6 +86,34 @@ describe.each(twins)("%s", (name, write) => {
     expect(wrote).toEqual([true, 0o666, true, 0o600, false, 0o640, 1_000_000]);
   });
 
+  posixTest("a new file's mode is set on one not there yet alone, and `mode` wins over it", async () => {
+    const file = path.join(dir, "new.txt");
+    const modes: number[] = [];
+    for (const data of ["a", "b", "b"]) {
+      await write(file, data, { newMode: 0o666 });
+      modes.push(modeOf(file));
+      chmodSync(file, 0o640);
+    }
+    await write(file, "c", { newMode: 0o666, mode: 0o600 });
+    modes.push(modeOf(file));
+    const other = path.join(dir, "other.txt");
+    await write(other, "c", { newMode: 0o666, mode: 0o600 });
+    modes.push(modeOf(other));
+    expect(modes).toEqual([0o666, 0o640, 0o640, 0o600, 0o600]);
+  });
+
+  posixTest("a new file's mode is for one put where a link led nowhere too, not for the target of a link", async () => {
+    const link = path.join(dir, "link.txt");
+    symlinkSync("target.txt", link);
+    await write(link, "a", { newMode: 0o666 });
+    const replaced = [lstatSync(link).isFile(), modeOf(link)];
+    rmSync(link);
+    writeFileSync(path.join(dir, "target.txt"), "old", { mode: 0o600 });
+    symlinkSync("target.txt", link);
+    await write(link, "b", { newMode: 0o666 });
+    expect([...replaced, lstatSync(link).isSymbolicLink(), modeOf(link)]).toEqual([true, 0o666, true, 0o600]);
+  });
+
   posixTest("writes through a link to a file, keeping the link", async () => {
     const target = path.join(dir, "target.txt");
     const link = path.join(dir, "link.txt");
@@ -152,6 +180,7 @@ describe.each(twins)("%s", (name, write) => {
       [file, "x", { mode: "600" }],
       [file, "x", { mode: 0o10000 }],
       [file, "x", { mode: 1.5 }],
+      [file, "x", { newMode: -1 }],
     ];
     for (const args of calls) {
       await expect(async () => Reflect.apply(write, undefined, args)).rejects.toThrow(TypeError);

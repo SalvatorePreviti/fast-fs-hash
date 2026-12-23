@@ -77,7 +77,7 @@ namespace fast_fs_hash {
 
 #ifndef _WIN32
   /** Where a write to `path` lands: a symlink's target when it is a regular file (`resolved`; the link stays), else
-   *  `path` (a link to anything else, or to nothing, is replaced); with the mode for the new file to keep (-1: none).
+   *  `path` (a link to anything else, or to nothing, is replaced); with the mode of the file it replaces (-1: none).
    */
   inline const char * fsh_write_target_(const char * path, char (&resolved)[PATH_MAX], int & mode) noexcept {
     mode = -1;
@@ -85,19 +85,17 @@ namespace fast_fs_hash {
     if (::lstat(path, &st) != 0) {
       return path;
     }
-    if (!S_ISLNK(st.st_mode)) {
-      // mode_t is 16 bits on macOS, unsigned int on Linux
-      // NOLINTNEXTLINE(readability-redundant-casting)
-      mode = static_cast<int>(st.st_mode & 07777);
+    const bool link = S_ISLNK(st.st_mode);
+    if (link && (::realpath(path, resolved) == nullptr || ::stat(resolved, &st) != 0)) {
       return path;
     }
-    if (::realpath(path, resolved) == nullptr || ::stat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (!S_ISREG(st.st_mode)) {
       return path;
     }
     // mode_t is 16 bits on macOS, unsigned int on Linux
     // NOLINTNEXTLINE(readability-redundant-casting)
     mode = static_cast<int>(st.st_mode & 07777);
-    return resolved;
+    return link ? resolved : path;
   }
 #endif
 
@@ -114,8 +112,9 @@ namespace fast_fs_hash {
   /**
    * Write `len` bytes to `path` so a concurrent reader, and the machine after a power cut, sees either the old file or
    * the new one, never a partial one: the bytes go to a temp file beside the target, are ordered on the disk before
-   * what follows, and the temp is renamed over it. On POSIX a link to a regular file is written through (its target
-   * replaced, the link kept), and the file has the mode `mode`, or with -1 the one it had.
+   * what follows (not without `flush`: then a power cut may leave it cut), and the temp is renamed over it. On POSIX a
+   * link to a regular file is written through (its target replaced, the link kept), and the file has the mode `mode`,
+   * with -1 the one it had, or where none was `newMode`.
    *
    * Beside it, because a rename is only atomic within a filesystem and a sibling always is — which is
    * also why the parent directory is created for the temp rather than for the target. The temp is created
@@ -125,7 +124,12 @@ namespace fast_fs_hash {
    * Any failure removes the temp file. Returns 0, or libuv's code of the system's error.
    */
   inline int fsh_write_file_atomic(
-    const char * path, const char * data, size_t len, [[maybe_unused]] int mode
+    const char * path,
+    const char * data,
+    size_t len,
+    [[maybe_unused]] int mode,
+    [[maybe_unused]] int newMode,
+    bool flush
   ) noexcept {
     if (path[0] == '\0') [[unlikely]] {
       return UV_ENOENT;
@@ -134,8 +138,9 @@ namespace fast_fs_hash {
     char resolved[PATH_MAX];
     int kept = -1;
     const char * const target = fsh_write_target_(path, resolved, kept);
-    const int newMode = mode >= 0 ? mode : kept;
-    const int tempMode = newMode >= 0 ? 0600 : 0666;  // never open wider than the file is to be
+    const int asked = mode < 0 && kept < 0 ? newMode : mode;
+    const int finalMode = asked >= 0 ? asked : kept;
+    const int tempMode = finalMode >= 0 ? 0600 : 0666;  // never open wider than the file is to be
 #else
     const char * const target = path;
     const int tempMode = 0666;
@@ -156,11 +161,12 @@ namespace fast_fs_hash {
     int error = file.write_all(reinterpret_cast<const uint8_t *>(data), len) ? 0 : fsh_last_system_error();
 #ifndef _WIN32
     // After the bytes, as a write clears the set-user-ID bit. The mode the file had is kept where it can be.
-    if (error == 0 && newMode >= 0 && ::fchmod(file.fd, static_cast<mode_t>(newMode)) != 0 && mode >= 0) [[unlikely]] {
+    if (error == 0 && finalMode >= 0 && ::fchmod(file.fd, static_cast<mode_t>(finalMode)) != 0 && asked >= 0)
+      [[unlikely]] {
       error = fsh_last_system_error();
     }
 #endif
-    if (error == 0 && !file.barrier()) [[unlikely]] {
+    if (error == 0 && flush && !file.barrier()) [[unlikely]] {
       error = fsh_last_system_error();
     }
     if (!file.close() && error == 0) [[unlikely]] {  // closed first: Windows cannot rename or delete an open file
@@ -178,8 +184,10 @@ namespace fast_fs_hash {
   /** One writeFileAtomic, on whichever thread runs it. */
   struct FshAtomicWrite {
     std::string path;
-    int mode = -1;  // -1: the one the file has, or a new file's default
+    int mode = -1;  // -1: the one the file has
+    int newMode = -1;  // where no file was and `mode` is -1; -1: 0666 less the umask
     bool onlyIfChanged = true;
+    bool flush = true;
 
     /** 1 when it wrote, 0 when the file held the bytes already, else libuv's code of the system's error. */
     int run(const char * data, size_t len) const noexcept {
@@ -187,7 +195,7 @@ namespace fast_fs_hash {
       if (this->onlyIfChanged && fsh_file_holds(at, data, len, this->mode)) {
         return 0;
       }
-      const int error = fsh_write_file_atomic(at, data, len, this->mode);
+      const int error = fsh_write_file_atomic(at, data, len, this->mode, this->newMode, this->flush);
       if (error == 0) [[likely]] {
         return 1;
       }

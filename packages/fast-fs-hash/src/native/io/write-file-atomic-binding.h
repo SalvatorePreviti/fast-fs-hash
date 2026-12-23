@@ -1,4 +1,4 @@
-/** napi bindings: writeFileAtomic{,Sync}(path, data, mode, onlyIfChanged). */
+/** napi bindings: writeFileAtomic{,Sync}(path, data, mode, newMode, onlyIfChanged, flush). */
 
 #ifndef _FAST_FS_HASH_WRITE_FILE_ATOMIC_BINDING_H
 #define _FAST_FS_HASH_WRITE_FILE_ATOMIC_BINDING_H
@@ -7,6 +7,20 @@
 #include "io/WriteFileAtomicWorker.h"
 
 namespace fast_fs_hash {
+
+  /** An optional mode into `mode`, left as it is when undefined. False with a TypeError pending. */
+  static bool write_atomic_mode_(Napi::Env env, const Napi::Value & value, const char * refusal, int & mode) {
+    if (value.IsUndefined()) {
+      return true;
+    }
+    const double number = value.IsNumber() ? value.As<Napi::Number>().DoubleValue() : -1;
+    if (!(number >= 0 && number <= 07777) || number != static_cast<int>(number)) [[unlikely]] {
+      napi_throw_type_error(env, nullptr, refusal);
+      return false;
+    }
+    mode = static_cast<int>(number);
+    return true;
+  }
 
   /** The arguments: `data` a string, its UTF-8 in `text`, or a view or an ArrayBuffer, its bytes borrowed. False with a
    *  TypeError pending. */
@@ -42,19 +56,18 @@ namespace fast_fs_hash {
       napi_throw_type_error(env, nullptr, "writeFileAtomic: data must be a string, a buffer or an ArrayBuffer");
       return false;
     }
-    if (!info[2].IsUndefined()) {
-      const double mode = info[2].IsNumber() ? info[2].As<Napi::Number>().DoubleValue() : -1;
-      if (!(mode >= 0 && mode <= 07777) || mode != static_cast<int>(mode)) [[unlikely]] {
-        napi_throw_type_error(env, nullptr, "writeFileAtomic: mode must be an integer from 0 to 0o7777");
-        return false;
-      }
-      write.mode = static_cast<int>(mode);
+    if (
+      !write_atomic_mode_(env, info[2], "writeFileAtomic: mode must be an integer from 0 to 0o7777", write.mode) ||
+      !write_atomic_mode_(env, info[3], "writeFileAtomic: newMode must be an integer from 0 to 0o7777", write.newMode)
+    ) [[unlikely]] {
+      return false;
     }
-    write.onlyIfChanged = info[3].IsUndefined() || arg_true_(info[3]);
+    write.onlyIfChanged = info[4].IsUndefined() || arg_true_(info[4]);
+    write.flush = info[5].IsUndefined() || arg_true_(info[5]);
     return !env.IsExceptionPending();
   }
 
-  /** writeFileAtomicSync(path, data, mode, onlyIfChanged) → boolean: whether it wrote */
+  /** writeFileAtomicSync(path, data, mode, newMode, onlyIfChanged, flush) → boolean: whether it wrote */
   static Napi::Value bindWriteFileAtomicSync(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     FshAtomicWrite write;
@@ -72,7 +85,7 @@ namespace fast_fs_hash {
     return Napi::Boolean::New(env, result == 1);
   }
 
-  /** writeFileAtomic(path, data, mode, onlyIfChanged) → Promise of writeFileAtomicSync's boolean */
+  /** writeFileAtomic(path, data, mode, newMode, onlyIfChanged, flush) → Promise of writeFileAtomicSync's boolean */
   static Napi::Value bindWriteFileAtomic(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     FshAtomicWrite write;

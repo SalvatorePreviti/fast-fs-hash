@@ -23,6 +23,7 @@ export const filesEqual: (pathA: string, pathB: string) => Promise<boolean> = bi
  *
  * The bytes go to a temp file beside the target, are put in order on the disk before the rename, and the temp is
  * renamed over the target. That is an order, not a wait: right after a power cut the file may still be the old one.
+ * It costs several times the write of a small file: `flush: false` leaves it out, for what can be made again.
  * Missing parent folders are created. A failure removes the temp file; a crash may leave one,
  * `<name>.<8 hex digits>.tmp`, which nothing removes.
  *
@@ -31,7 +32,7 @@ export const filesEqual: (pathA: string, pathB: string) => Promise<boolean> = bi
  *
  * @param path The file to write.
  * @param data Its whole content: text (written as UTF-8) or bytes, copied before this returns.
- * @param options The file's mode, and whether equal bytes are written again.
+ * @param options The file's mode, one for a new file alone, whether equal bytes are written again, and the order.
  * @returns Whether it wrote: `false` when the file already held these bytes. Rejects with the system's error (`code`,
  * `errno`, `syscall`, `path`) when the file could not be written.
  */
@@ -40,7 +41,7 @@ export function writeFileAtomic(
   data: string | ArrayBufferView | ArrayBuffer,
   options?: WriteFileAtomicOptions,
 ): Promise<boolean> {
-  return binding.writeFileAtomic(path, data, options?.mode, options?.onlyIfChanged);
+  return binding.writeFileAtomic(path, data, options?.mode, options?.newMode, options?.onlyIfChanged, options?.flush);
 }
 
 /**
@@ -52,5 +53,12 @@ export function writeFileAtomicSync(
   data: string | ArrayBufferView | ArrayBuffer,
   options?: WriteFileAtomicOptions,
 ): boolean {
-  return binding.writeFileAtomicSync(path, data, options?.mode, options?.onlyIfChanged);
+  return binding.writeFileAtomicSync(
+    path,
+    data,
+    options?.mode,
+    options?.newMode,
+    options?.onlyIfChanged,
+    options?.flush,
+  );
 }

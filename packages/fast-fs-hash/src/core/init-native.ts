@@ -421,14 +421,18 @@ export interface BindingExportNative {
     path: string,
     data: string | ArrayBufferView | ArrayBuffer,
     mode?: number,
+    newMode?: number,
     onlyIfChanged?: boolean,
+    flush?: boolean,
   ): Promise<boolean>;
   writeFileAtomicSync(
     this: void,
     path: string,
     data: string | ArrayBufferView | ArrayBuffer,
     mode?: number,
+    newMode?: number,
     onlyIfChanged?: boolean,
+    flush?: boolean,
   ): boolean;
   /** POSIX only. `out` needs `pathCount + 2` slots: [0] kept, [1] rejected, [2…] rejected input indices. */
   normalizeEncodePaths(this: void, rootPath: Uint8Array, rawPaths: Uint8Array, out: Int32Array): Buffer;

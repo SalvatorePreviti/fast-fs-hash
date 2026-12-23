@@ -1833,6 +1833,8 @@ writeFileAtomicSync("settings.json", JSON.stringify(settings), { mode: 0o600 });
 | --------------- | -------------- | --------------------------------------------------------------------------------- |
 | `onlyIfChanged` | `true`         | Write nothing when the file already holds these bytes; `false` always replaces it |
 | `mode`          | the file's own | Permissions, set exactly, on a file already there too. Ignored on Windows         |
+| `newMode`       | any new file's | Permissions of a new file alone, set exactly; unused where `mode` is given        |
+| `flush`         | `true`         | Order the bytes on the disk before the rename; `false` for a cache, see below     |
 
 A file that already holds the bytes keeps its **mtime**, which a watcher, a test runner and a reader's own reload key
 on; the call then costs one read and gives `false`. A `mode` that differs is still set. Pass `onlyIfChanged: false`
@@ -1845,6 +1847,8 @@ The bytes go to a temp file **beside** the target (missing parent folders are cr
 before the rename, and the temp is renamed over the target.
 
 - That is an order, not a wait for the disk: right after a power cut the file may still be the old one, whole.
+- The order costs several times the write of a small file. With `flush: false` there is none, for a cache or what can be
+  made again: a process that stops still leaves the file whole, a power cut or a system crash may leave it empty or cut.
 - A crash in the middle may leave the temp file, `<name>.<8 hex digits>.tmp`, which nothing removes.
 - On POSIX a link to a file is kept and its target replaced; a link to anything else, or to nothing, is replaced by the
   file. On Windows every link is replaced.
