@@ -1486,22 +1486,21 @@ namespace fast_fs_hash {
       }
     }
 
-    /** A folder whose rules moved, to `dirs` to judge again: itself in a tree, unless ignored, else the roots below it.
-     */
+    /** A folder whose rules moved, to `dirs` to judge again: itself where a tree's walk reaches it (not
+     *  through a link not followed), else the roots below it. */
     void ruledFolder_(const std::string & ruled, std::vector<std::string> & dirs) {
-      bool inTree = false;
       for (const std::string & root : *this->treeRoots_) {
-        const bool inRoot = watch_root_covers(root, ruled);
         // a tree root under the governed folder
         // NOLINTNEXTLINE(readability-suspicious-call-argument)
-        const bool rootInside = !inRoot && watch_root_covers(ruled, root);
-        if (inRoot) {
-          inTree = true;
-        } else if (rootInside) {
+        if (!watch_root_covers(root, ruled) && watch_root_covers(ruled, root)) {
           dirs.push_back(root);
         }
       }
-      if (inTree && !this->ignored_(ruled, true)) {
+      const auto kindOf = [this](const std::string & entry) {
+        return this->isLink_(entry) ? WatchEntryKind::Link
+                                    : WatchEntryKind::Other;  // one gone is still judged: its deletes
+      };
+      if (watch_tree_reaches(this->ignoreOrEmpty(), this->follow_, *this->treeRoots_, ruled, true, kindOf)) {
         dirs.push_back(ruled);
       }
     }
