@@ -25,6 +25,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -928,6 +929,9 @@ namespace fast_fs_hash {
         (left + right != 0 && ((left != 0 && right != 0) || this->next() == GitCommitTable::OUTSIDE));
     }
 
+    /** The next commit; there is one. */
+    uint32_t top() const noexcept { return this->queue_.top().commit; }
+
     /** The generation of the next commit; 0: there is none. */
     uint64_t next() const noexcept { return this->queue_.empty() ? 0 : this->queue_.top().generation; }
 
@@ -1295,6 +1299,117 @@ namespace fast_fs_hash {
     return read;
   }
 
+  /** Adds to `descends` the commits of `walked`, the newest first, that lead to one there by commits of `walked`; false
+   *  where one cannot be read. */
+  inline bool git_descend_(
+    GitCommitTable & commits, const std::vector<uint32_t> & walked, std::vector<bool> & descends
+  ) {
+    // The oldest first: another pass only where a clock puts a commit before its parent
+    for (bool found = true; found;) {
+      found = false;
+      for (size_t at = walked.size(); at-- > 0;) {
+        const uint32_t commit = walked[at];
+        if (descends[commit]) {
+          continue;
+        }
+        bool leads = false;
+        if (!commits.eachParent(commit, [&](uint32_t parent) {
+              leads = leads || descends[parent];
+            })) [[unlikely]] {
+          return false;
+        }
+        descends[commit] = leads;
+        found = found || leads;
+      }
+    }
+    return true;
+  }
+
+  /** For each of `asked` whether it is or descends from `commit`, into `out`; false where one cannot be read. */
+  inline bool git_containing_(
+    GitCommitTable & commits, uint32_t commit, const std::vector<uint32_t> & asked, std::vector<bool> & out
+  ) {
+    // What descends from `commit` never gets its mark, so all of it is taken with LEFT alone
+    GitCommitMarks marks(commits, false, GitCommitMarks::RIGHT);
+    for (const uint32_t one : asked) {
+      marks.mark(one, GitCommitMarks::LEFT);
+    }
+    marks.mark(commit, GitCommitMarks::RIGHT);
+    const uint64_t lowest = commits.generation(commit);
+    std::vector<uint32_t> walked;
+    while (marks.waiting(GitCommitMarks::LEFT) != 0 && marks.next() >= lowest) {
+      const uint32_t next = marks.top();
+      if (marks.side(next) == GitCommitMarks::LEFT) {
+        walked.push_back(next);
+      }
+      if (!marks.step()) {
+        break;
+      }
+    }
+    std::vector<bool> descends(commits.count());
+    descends[commit] = true;
+    if (marks.failed() || !git_descend_(commits, walked, descends)) {
+      return false;
+    }
+    out.clear();
+    for (const uint32_t one : asked) {
+      out.push_back(descends[one]);
+    }
+    return true;
+  }
+
+  /** Adds to `shown`, what git_log_ gave, the commits --boundary shows after them: each parent of theirs that is not
+   *  shown, no child after its parent, else the last met first. False where one cannot be read. */
+  inline bool git_log_boundary_(GitCommitTable & commits, std::vector<uint32_t> & shown) {
+    std::vector<bool> met(commits.count());  // the parents of a commit loaded are numbered
+    for (const uint32_t commit : shown) {
+      met[commit] = true;
+    }
+    std::vector<uint32_t> ready;  // the next is the last
+    for (const uint32_t commit : shown) {
+      if (!commits.eachParent(commit, [&](uint32_t parent) {
+            if (!met[parent]) {
+              met[parent] = true;
+              ready.push_back(parent);
+            }
+          })) [[unlikely]] {
+        return false;
+      }
+    }
+    std::unordered_map<uint32_t, uint32_t> children;  // of each, those not shown yet
+    for (const uint32_t commit : ready) {
+      children.emplace(commit, 0);
+    }
+    const auto eachParent = [&](uint32_t commit, const auto & visit) {
+      return commits.eachParent(commit, [&](uint32_t parent) {
+        if (const auto found = children.find(parent); found != children.end()) {
+          visit(parent, found->second);
+        }
+      });
+    };
+    for (const uint32_t commit : ready) {
+      if (!commits.load(commit) || !eachParent(commit, [](uint32_t /*parent*/, uint32_t & left) {
+            ++left;
+          })) [[unlikely]] {
+        return false;
+      }
+    }
+    std::erase_if(ready, [&](uint32_t commit) {
+      return children[commit] != 0;
+    });
+    while (!ready.empty()) {
+      const uint32_t commit = ready.back();
+      ready.pop_back();
+      shown.push_back(commit);
+      eachParent(commit, [&](uint32_t parent, uint32_t & left) {
+        if (--left == 0) {
+          ready.push_back(parent);
+        }
+      });
+    }
+    return true;
+  }
+
   /** git_log_ of --ancestry-path: those alone that descend from one of `without` by commits git_log_ gives for the
    *  walk's options, `before` among them; the other filters and the limit choose of these. False too with no
    *  `without`, which git refuses. */
@@ -1314,24 +1429,9 @@ namespace fast_fs_hash {
     for (const uint32_t commit : options.without) {
       descends[commit] = true;
     }
-    // The oldest first: another pass only where a clock puts a commit before its parent
-    for (bool found = true; found;) {
-      found = false;
-      for (size_t at = walked.size(); at-- > 0;) {
-        const uint32_t commit = walked[at];
-        if (descends[commit]) {
-          continue;
-        }
-        bool leads = false;
-        // every parent, with firstParent too, as git's limit_to_ancestry
-        if (!commits.eachParent(commit, [&](uint32_t parent) {
-              leads = leads || descends[parent];
-            })) [[unlikely]] {
-          return false;
-        }
-        descends[commit] = leads;
-        found = found || leads;
-      }
+    // by every parent, with firstParent too, as git's limit_to_ancestry
+    if (!git_descend_(commits, walked, descends)) [[unlikely]] {
+      return false;
     }
     GitObject object;
     for (size_t at = 0; at < walked.size() && out.size() < options.limit; ++at) {

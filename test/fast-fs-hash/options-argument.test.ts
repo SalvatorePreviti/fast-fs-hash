@@ -51,6 +51,8 @@ describe("a call whose options name the path", () => {
     // @ts-expect-error deliberate wrong type
     expect(() => repository.mergedIntoSync("HEAD", path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
+    expect(() => repository.refsContainingSync("HEAD", path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
     await expect(repository.tracked(path)).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(repository.untracked(path)).rejects.toThrow(TypeError);
@@ -111,6 +113,8 @@ describe("a call whose options name the path", () => {
       await expect(repository.refList(options)).rejects.toThrow(TypeError);
       expect(() => repository.mergedIntoSync("HEAD", options)).toThrow(TypeError);
       await expect(repository.mergedInto("HEAD", options)).rejects.toThrow(TypeError);
+      expect(() => repository.refsContainingSync("HEAD", options)).toThrow(TypeError);
+      await expect(repository.refsContaining("HEAD", options)).rejects.toThrow(TypeError);
     },
   );
 
@@ -141,6 +145,7 @@ describe("a call whose options name the path", () => {
     ["isAncestor", (git, r) => git.isAncestorSync("HEAD", r), (git, r) => git.isAncestor(r, "HEAD")],
     ["aheadBehind", (git, r) => git.aheadBehindSync(r, "HEAD"), (git, r) => git.aheadBehind("HEAD", r)],
     ["mergedInto", (git, r) => git.mergedIntoSync(r), (git, r) => git.mergedInto(r)],
+    ["refsContaining", (git, r) => git.refsContainingSync(r), (git, r) => git.refsContaining(r)],
     ["shortId", (git, r) => git.shortIdSync(r), (git, r) => git.shortId(r)],
     ["log from", (git, r) => git.logSync({ from: [r] }), (git, r) => git.log({ from: ["HEAD", r] })],
     ["log not", (git, r) => git.logSync({ not: ["HEAD", r] }), (git, r) => git.log({ not: [r] })],

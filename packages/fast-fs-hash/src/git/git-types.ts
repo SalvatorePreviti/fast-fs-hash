@@ -506,6 +506,11 @@ export interface GitLogOptions {
    *  parent, with `firstParent` too, by commits `before` and `since` leave. So a `since` later than the first commits
    *  after `not` leaves nothing, as in git. No answer without a commit in `not`. Default `false`. */
   ancestryPath?: boolean | undefined;
+  /** After the commits given, those that bound them too, as `--boundary`: each parent of one given that is not given
+   *  itself, whichever option left it out, `limit` too. {@link GitRepository.log} puts a `-` before the id of each, as
+   *  `git rev-list` does; {@link GitLogRecord} says it. They are in git's order, but several with `firstParent` may
+   *  not be. Default `false`. */
+  boundary?: boolean | undefined;
   /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing.
    *  Default all. */
   limit?: number | undefined;
@@ -536,6 +541,8 @@ export interface GitLogFile {
 export interface GitLogRecord {
   /** Its whole id, 40 or 64 hex digits. */
   readonly id: string;
+  /** Whether it is one that `boundary` added. */
+  readonly boundary: boolean;
   /** What it changed; empty for a merge, but with `firstParent`, and for a commit of no change. */
   readonly files: readonly GitLogFile[];
 }

@@ -33,14 +33,22 @@ afterAll(() => {
 const graphs = (dir: string) => join(dir, ".git/objects/info");
 const SIZE = 300;
 
+/** A commit as git log --name-status tells it. */
+interface NamedCommit {
+  readonly id: string;
+  readonly boundary: boolean;
+  readonly files: { status: string; path: string; oldPath: string | null }[];
+}
+
 /** What git log --name-status tells of the commits `args` ask for. */
 function named(dir: string, ...args: string[]) {
-  const text = git.run(dir, ["log", "--name-status", "-z", "--format=%x00%H", ...args]).toString();
+  const text = git.run(dir, ["log", "--name-status", "-z", "--format=%x00%m%H", ...args]).toString();
   const fields = text.split("\0").slice(0, -1);
-  const records: { id: string; files: { status: string; path: string; oldPath: string | null }[] }[] = [];
+  const records: NamedCommit[] = [];
   for (let at = 0; at < fields.length;) {
-    const files: (typeof records)[number]["files"] = [];
-    records.push({ id: fields[at + 1]!, files });
+    const files: NamedCommit["files"] = [];
+    const [mark, id] = [fields[at + 1]!.charAt(0), fields[at + 1]!.slice(1)];
+    records.push({ id, boundary: mark === "-", files });
     for (at += 2; at < fields.length && fields[at] !== "";) {
       const status = fields[at++]!.replace("\n", "").charAt(0); // the first after a line end
       const oldPath = status === "R" ? fields[at++]! : null;
@@ -66,10 +74,36 @@ interface Told {
   readonly since: readonly string[] | null;
   /** Of a range, --since, --ancestry-path and both; null as `since`, and where the clocks are skewed. */
   readonly ranges: readonly (readonly string[])[] | null;
+  /** Of each of {@link bounded}; null as `since`. */
+  readonly bounds: readonly (readonly string[])[] | null;
 }
 
 /** A time soon after that of `right`: a later one leaves few paths to it. */
 const soon = (times: readonly number[], right: number) => times[right]! + 4;
+
+/** Logs that commits bound, as logSync() and git are asked them; of a range but where the clocks are skewed. */
+function bounded({ ids, times }: History, one: number, other: number, skewed: boolean): [GitLogOptions, ...string[]][] {
+  const from = ids[Math.max(one, other)]!;
+  const older = Math.min(one, other);
+  const not = ids[older]!;
+  const [at, range] = [soon(times, older), [from, `^${not}`]];
+  const alone: [GitLogOptions, ...string[]][] = [
+    [{ from, limit: 5 }, "-5", from],
+    [{ from, limit: 9, maxParents: 1 }, "-9", "--no-merges", from],
+    [{ from, limit: 4, message: "word3" }, "-4", "-F", "--grep=word3", from],
+  ];
+  return skewed
+    ? alone
+    : [
+        ...alone,
+        [{ from, not }, ...range],
+        [{ from, not, limit: 7 }, "-7", ...range],
+        [{ from, not, firstParent: true }, "--first-parent", ...range],
+        [{ from, not, since: at * 1000 }, `--since=@${at} +0000`, ...range],
+        [{ from, not, before: at * 1000 }, `--before=@${at} +0000`, ...range],
+        [{ from, not, ancestryPath: true }, "--ancestry-path", ...range],
+      ];
+}
 
 function tell(dir: string, history: History, pairs: readonly (readonly [number, number])[], skewed = true): Told[] {
   const { ids, times } = history;
@@ -91,6 +125,10 @@ function tell(dir: string, history: History, pairs: readonly (readonly [number, 
             ["--ancestry-path"],
             ["--ancestry-path", `--since=@${soon(times, right)} +0000`],
           ].map((args) => git.lines(dir, "rev-list", ...args, ids[left]!, `^${ids[right]}`)),
+    bounds:
+      pair >= 10
+        ? null
+        : bounded(history, left, right, skewed).map(([, ...args]) => git.lines(dir, "rev-list", "--boundary", ...args)),
   }));
 }
 
@@ -152,6 +190,12 @@ function compare(dir: string, history: History, all: readonly Told[]): void {
     expect(git.open(dir).logSync({ from, not, since }), named).toEqual(ranges[0]);
     expect(git.open(dir).logSync({ from, not, ancestryPath: true }), named).toEqual(ranges[1]);
     expect(git.open(dir).logSync({ from, not, since, ancestryPath: true }), named).toEqual(ranges[2]);
+    for (const [i, bounds] of (told.bounds ?? []).entries()) {
+      const [options, ...args] = bounded(history, told.left, told.right, told.ranges === null)[i]!;
+      const given = git.open(dir).logSync({ ...options, boundary: true })!;
+      const ordered = (ids: readonly string[]) => (options.firstParent ? sorted(ids) : ids); // as git has read them
+      expect(ordered(given), args.join(" ")).toEqual(ordered(bounds));
+    }
   }
 }
 
@@ -273,7 +317,15 @@ describe("questions about pairs of commits", () => {
       expect(told[0]!.ranges === null || [0, 1, 2].every((i) => told.some((pair) => pair.ranges![i]!.length > 1))).toBe(
         true,
       );
+      const bounding = told.flatMap((pair) => pair.bounds ?? []).map((ids) => ids.filter((id) => id.startsWith("-")));
+      expect(bounding.filter((ids) => ids.length > 2).length).toBeGreaterThan(5);
       compare(dir, history, told);
+      const reached = reach(history.parents);
+      for (const { right } of told) {
+        const refs = git.open(dir).refsContainingSync(history.ids[right]!, { prefix: "refs/heads/" })!;
+        const expected = reached.flatMap((of, i) => (of.has(right) ? [`refs/heads/b${i}`] : []));
+        expect(sorted(refs.map((ref) => ref.name)), `${right}`).toEqual(sorted(expected));
+      }
     });
   });
 
@@ -772,6 +824,11 @@ describe("GitRepository.logRecords", () => {
     expect(repository.logRecordsSync({ firstParent: true })).toEqual(first);
     const some = repository.logRecordsSync({ not: "HEAD~3", maxParents: 1, limit: 1 });
     expect(some).toEqual(named(dir, "--no-renames", "--no-merges", "-1", "^HEAD~3", "HEAD"));
+    const bounded = repository.logRecordsSync({ not: "HEAD~3", boundary: true });
+    expect(bounded).toEqual(named(dir, "--no-renames", "--boundary", "^HEAD~3", "HEAD"));
+    expect(bounded!.map((record) => record.boundary)).toContain(true);
+    const merge = named(dir, "--no-renames", "--boundary", "--first-parent", "-1");
+    expect(repository.logRecordsSync({ firstParent: true, limit: 1, boundary: true })).toEqual(merge);
     expect(repository.logRecordsSync({ limit: 0 })).toEqual([]);
     expect(repository.logRecordsSync({ from: "none" })).toBeNull();
 
@@ -802,8 +859,8 @@ describe("GitRepository.logRecords", () => {
   });
 });
 
-describe("GitRepository.mergedInto", () => {
-  it.each(FORMATS)("lists the refs git for-each-ref --merged does, in %s", async (_, formats) => {
+describe("GitRepository.mergedInto, refsContaining", () => {
+  it.each(FORMATS)("list the refs git for-each-ref --merged, --contains do, in %s", async (_, formats) => {
     const dir = copied(
       kept(() => {
         const { parents, times } = shape(6, 100, true);
@@ -821,27 +878,34 @@ describe("GitRepository.mergedInto", () => {
     for (const state of NONE_AND_ONE) {
       putGraphs(dir, state);
       await keepAnswers(async () => {
-        for (const mergedInto of ["b99", "b98", "b50", "v1-again", "b0"]) {
+        for (const revision of ["b99", "b98", "b50", "v1-again", "b0"]) {
           for (const prefix of ["refs/", "refs/heads/", "refs/tags", "refs/heads/b4", "refs/none/"]) {
             const format = "--format=%(objectname) %(refname)";
-            const expected = git.lines(dir, "for-each-ref", format, `--merged=${mergedInto}`, prefix);
-            const refs = git.open(dir).mergedIntoSync(mergedInto, { prefix })!;
-            expect(
-              refs.map(({ oid, name }) => `${oid} ${name}`),
-              `${mergedInto} ${prefix}`,
-            ).toEqual(expected);
+            const merged = git.open(dir).mergedIntoSync(revision, { prefix })!;
+            const containing = git.open(dir).refsContainingSync(revision, { prefix })!;
+            for (const [option, refs] of Object.entries({ merged, contains: containing })) {
+              const args = [`--${option}=${revision}`, prefix];
+              expect(
+                refs.map(({ oid, name }) => `${oid} ${name}`),
+                args.join(" "),
+              ).toEqual(git.lines(dir, "for-each-ref", format, ...args));
+            }
           }
         }
       });
     }
     const repository = git.open(dir);
     expect(await repository.mergedInto("b99")).toEqual(repository.mergedIntoSync("b99"));
+    expect(await repository.refsContaining("b0")).toEqual(repository.refsContainingSync("b0"));
     const missing = git.line(dir, "commit-tree", "b1^{tree}", "-m", "missing");
     git.run(dir, ["update-ref", "refs/heads/missing", missing]);
     rmSync(join(dir, ".git/objects", missing.slice(0, 2), missing.slice(2)), { force: true });
     expect(repository.mergedIntoSync("b99")!.map((ref) => ref.name)).not.toContain("refs/heads/missing");
-    for (const mergedInto of ["tree", "none", ":/one"]) {
-      expect(git.open(dir).mergedIntoSync(mergedInto), mergedInto).toBeNull();
+    const held = repository.refsContainingSync("b0")!.map((ref) => ref.name);
+    expect(held).toEqual(git.lines(dir, "for-each-ref", "--format=%(refname)", "--contains=b0"));
+    for (const revision of ["tree", "none", ":/one"]) {
+      expect(git.open(dir).mergedIntoSync(revision), revision).toBeNull();
+      expect(git.open(dir).refsContainingSync(revision), revision).toBeNull();
     }
   });
 });
@@ -1012,6 +1076,7 @@ describe("a history cut or changed", () => {
     expect(git.ask(dir, ["merge-base", "--is-ancestor", "b2", "b3"])).toBeNull();
     expect(() => repository.aheadBehindSync("b3", "b0")).toThrow(damaged);
     expect(() => repository.mergedIntoSync("b3")).toThrow(damaged);
+    expect(() => repository.refsContainingSync("b0")).toThrow(damaged);
     // named itself, by a ref or its id, it is no object, as to git
     const asked = ["b1", gone, `${gone}^{commit}`, "b1^{tree}"];
     const parsed = asked.map((revision) => lines("rev-parse", "--verify", "-q", revision)?.[0] ?? null);
@@ -1022,7 +1087,7 @@ describe("a history cut or changed", () => {
     for (const root of [dir, graphed]) {
       expect(git.open(root).logSync({ from: "b3", limit: 2 }), root).toEqual([ids[3], ids[2]]);
       expect(git.open(root).logRecordsSync({ from: "b3", limit: 1 }), root).toEqual([
-        { id: ids[3], files: [{ status: "A", path: "f3", oldPath: null }] },
+        { id: ids[3], boundary: false, files: [{ status: "A", path: "f3", oldPath: null }] },
       ]);
     }
     const outcome = (root: string, options: GitLogOptions) => {

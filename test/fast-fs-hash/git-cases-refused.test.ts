@@ -343,6 +343,7 @@ describe("a config value git refuses", () => {
     isAncestor: [["merge-base", "--is-ancestor", "HEAD~1", "HEAD"], (git) => git.isAncestorSync("HEAD~1", "HEAD")],
     aheadBehind: [["rev-list", "--count", "HEAD...HEAD~1"], (git) => git.aheadBehindSync("HEAD", "HEAD~1")],
     mergedInto: [["for-each-ref", "--merged", "HEAD"], (git) => git.mergedIntoSync("HEAD")],
+    containing: [["for-each-ref", "--contains", "HEAD~1"], (git) => git.refsContainingSync("HEAD~1")],
     log: [["log", "--format=%H"], (git) => git.logSync()],
     local: [["config", "--local", "--list"], (git) => git.configSync({ local: true })],
     config: [["config", "--list"], (git) => git.configSync()],
@@ -367,7 +368,7 @@ describe("a config value git refuses", () => {
   const but = (...names: string[]) => ALL.filter((name) => !names.includes(name));
   const DIFFS = ["log", "status", "changes", "diffTrees", "diffIndex", "diff", "moved"];
   const COMPARES = DIFFS.filter((name) => name !== "log");
-  const WALKS = ["tree", "mergeBases", "isAncestor", "aheadBehind", "mergedInto"];
+  const WALKS = ["tree", "mergeBases", "isAncestor", "aheadBehind", "mergedInto", "containing"];
   const OPENS = but("local", "config");
   const INDEX = ["tracked", "others", "untracked", "attribute", "status", "changes", "diffIndex", "diff", "moved"];
   const SETTINGS = but("local", "config", "ignored");

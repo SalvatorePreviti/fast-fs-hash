@@ -108,7 +108,8 @@ export function linesOf(bytes: Buffer | null): string[] | null {
     : recordsOf(bytes, "\n", "latin1");
 }
 
-/** logRecords()'s answer: of each commit its id, the fields of git's name-status for each file, and an empty one. */
+/** logRecords()'s answer: of each commit its id, a boundary's after a `-`, the fields of git's name-status for each
+ *  file, and an empty one. */
 export function logRecordsOf(bytes: Buffer | null): GitLogRecord[] | null {
   if (bytes === null) {
     return null;
@@ -116,13 +117,14 @@ export function logRecordsOf(bytes: Buffer | null): GitLogRecord[] | null {
   const fields = recordsOf(bytes, "\0", "utf8");
   const records: GitLogRecord[] = [];
   for (let at = 0; at < fields.length;) {
-    const id = fields[at++]!;
+    const marked = fields[at++]!;
+    const boundary = marked.startsWith("-");
     const files: GitLogFile[] = [];
     for (let status = fields[at++]!; status !== ""; status = fields[at++]!) {
       const oldPath = status.length > 1 ? fields[at++]! : null; // a rename has its score
       files.push({ status: status.charAt(0) as GitLogFile["status"], path: fields[at++]!, oldPath });
     }
-    records.push({ id, files });
+    records.push({ id: boundary ? marked.slice(1) : marked, boundary, files });
   }
   return records;
 }

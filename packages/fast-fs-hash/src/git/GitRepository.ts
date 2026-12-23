@@ -95,6 +95,8 @@ const {
   gitRefList,
   gitRefListSync,
   gitRefs,
+  gitRefsContaining,
+  gitRefsContainingSync,
   gitRefsSync,
   gitResolve,
   gitResolveSync,
@@ -1440,6 +1442,31 @@ export class GitRepository {
     return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
   }
 
+  /**
+   * The refs of {@link refList} whose commit is that of `revision` or descends from it, as `git for-each-ref
+   * --contains` lists them: the other way round from {@link mergedInto}. A ref whose object is missing is left out, as
+   * git does. `null` as {@link mergeBases}. One walk answers for all the refs.
+   *
+   * @example
+   * ```ts
+   * // Whether a branch, remote branch or tag holds the commit
+   * const held = (await repository.refsContaining(id))?.some(({ name }) => /^refs\/(heads|remotes|tags)\//.test(name));
+   * ```
+   * @throws TypeError when `revision` or `prefix` is no string.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
+   */
+  public async refsContaining(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
+    const refs = await gitRefsContaining(this.#native, prefixOf(options), revision);
+    return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
+  }
+
+  /** {@link refsContaining} on the JS thread. */
+  public refsContainingSync(revision: string, options?: GitRefListOptions): GitRef[] | null {
+    const refs = gitRefsContainingSync(this.#native, prefixOf(options), revision);
+    return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
+  }
+
   #trackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs {
     const [folders, pathspecs] = askedOf(options);
     const indexFile = options?.indexFile;
@@ -1582,6 +1609,7 @@ export class GitRepository {
       before === undefined ? undefined : Math.floor(before / 1000),
       since === undefined ? undefined : Math.floor(since / 1000),
       options?.ancestryPath ?? false,
+      options?.boundary ?? false,
       names,
     ];
   }
