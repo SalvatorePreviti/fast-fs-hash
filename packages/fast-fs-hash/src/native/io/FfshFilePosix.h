@@ -534,6 +534,30 @@ namespace fast_fs_hash {
       return rc == 0;
     }
 
+    /** Waits until the bytes written so far are on the disk where `full`, else until the system handed them to it: a
+     *  power cut may then still lose them. */
+    bool sync(bool full) noexcept {
+#  ifdef __APPLE__
+      // Refused by some volumes, as barrier()'s
+      if (full && ::fcntl(this->fd, F_FULLFSYNC) != -1) {
+        return true;
+      }
+      if (full && errno == EIO) [[unlikely]] {
+        return false;
+      }
+#  elif defined(__linux__)
+      static constexpr unsigned ALL = SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER;
+      if (!full && ::sync_file_range(this->fd, 0, 0, ALL) == 0) {
+        return true;  // else a file system without it: the fsync below tells
+      }
+#  endif
+      int rc;
+      do {
+        rc = ::fsync(this->fd);
+      } while (rc != 0 && errno == EINTR);
+      return rc == 0;
+    }
+
     /** Close a raw fd. */
     static void close_fd(int fdToClose) noexcept { ::close(fdToClose); }
 

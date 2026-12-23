@@ -1,6 +1,6 @@
 /**
  * git-write-objects-core.h — objects written without a git process: a loose file each, or one pack (gitformat-pack(5)).
- * An object there loose is made young; one only a pack holds is written again, as a gc may be dropping that pack.
+ * One already there is made young, as git does. In a repository just made one only a pack holds is written again.
  */
 
 #ifndef _FAST_FS_HASH_GIT_WRITE_OBJECTS_CORE_H
@@ -14,6 +14,8 @@
 #include "git/git-objects-core.h"
 #include "git/git-reftable-core.h"
 #include "git/git-repository-core.h"
+#include "git/git-write-form-core.h"
+#include "io/FileMap.h"
 #include "io/FfshFile.h"
 #include "io/path-resolve.h"
 #include "io/write-file-atomic.h"
@@ -23,14 +25,18 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #ifndef _WIN32
@@ -315,22 +321,26 @@ namespace fast_fs_hash {
     return nullptr;
   }
 
-  /** Writes objects into the objects folder `folder`. */
+  /** The form for a repository just made: a pack, two files, from three on, as fewer files are quicker. */
+  inline constexpr GitWriteForm GIT_FRESH_FORM{.packFrom = 3};
+
+  /** The files synced so far, by whether in full: what tests see of it. */
+  inline std::atomic<uint32_t> git_syncs_[2];  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
+  /** Writes objects into the objects folder `folder`, a pack up to GIT_LIMIT_PACK. */
   class GitObjectWriter : NonCopyable {
    public:
-    // From this many on, a pack (two files) up to GIT_LIMIT_PACK each: fewer files, and quicker
-    static constexpr size_t PACK_FROM = 3;
-
-    GitObjectWriter(std::string folder, size_t oidSize, GitWriteAnswer & answer) :
-      folder_(std::move(folder)), oidSize_(oidSize), answer_(answer), deflater_(::libdeflate_alloc_compressor(1)) {}
+    GitObjectWriter(std::string folder, size_t oidSize, const GitWriteForm & form, GitWriteAnswer & answer) :
+      folder_(std::move(folder)),
+      oidSize_(oidSize),
+      form_(form),
+      answer_(answer),
+      deflater_(::libdeflate_alloc_compressor(1)) {}
 
     ~GitObjectWriter() { ::libdeflate_free_compressor(this->deflater_); }
 
-    /** Those of `objects`, each of its own id, that are not there loose; false where the system refused a file. */
+    /** `objects`, each of its own id; false where the system refused a file. */
     bool write(std::vector<const GitNewObject *> objects) {
-      std::erase_if(objects, [this](const GitNewObject * object) {
-        return this->touch_(this->loosePath_(*object));
-      });
       if (objects.empty()) {
         return true;
       }
@@ -338,34 +348,31 @@ namespace fast_fs_hash {
         errno = ENOMEM;
         return git_write_failed_(this->answer_, "write", this->folder_);
       }
-      if (objects.size() >= PACK_FROM) {
+      // What names another after it: where this ends half way, all that is there leads to what is there
+      std::ranges::stable_sort(objects, {}, [](const GitNewObject * object) {
+        return object->type == GIT_OBJECT_BLOB ? 0 : object->type == GIT_OBJECT_TREE ? 1 : object->type + 1;
+      });
+      if (this->form_.packFrom != 0 && objects.size() >= this->form_.packFrom) {
         return this->pack_(objects);
       }
-      return std::ranges::all_of(objects, [this](const GitNewObject * object) {
+      for (const GitNewObject * object : objects) {
         std::string bytes;
         this->deflate_(object->text, bytes);
         const std::string path = this->loosePath_(*object);
-        return this->put_(path.substr(0, path.rfind('/')) + "/tmp_obj_", path, bytes);
-      });
+        const GitSync batched = object == objects.back() ? GitSync::FULL : GitSync::WRITEOUT;
+        const GitSync sync = this->form_.loose == GitSync::BATCH ? batched : this->form_.loose;
+        if (!this->stage_(path.substr(0, path.rfind('/')) + "/tmp_obj_", path, bytes, sync)) [[unlikely]] {
+          return false;
+        }
+      }
+      return this->place_();
     }
 
-   private:
-    struct Packed {
-      const uint8_t * oid;
-      uint32_t offset;
-      uint32_t crc;
-    };
-
-    std::string loosePath_(const GitNewObject & object) const {
-      std::string path = this->folder_ + "/";
-      git_append_hex_(path, object.oid.data(), 1);
-      path += '/';
-      git_append_hex_(path, object.oid.data() + 1, this->oidSize_ - 1);
-      return path;
-    }
+    /** Whether `object` is loose in the folder, then made young. */
+    bool touchLoose(const GitNewObject & object) const { return touch(this->loosePath_(object)); }
 
     /** Gives the file at `path` the time now; false where there is none, or it is another user's. */
-    static bool touch_(const std::string & path) {
+    static bool touch(const std::string & path) {
 #ifdef _WIN32
       const HANDLE file = ::CreateFileW(
         fsh_win_file_path(path).c_str(),
@@ -389,6 +396,21 @@ namespace fast_fs_hash {
 #endif
     }
 
+   private:
+    struct Packed {
+      const uint8_t * oid;
+      uint32_t offset;
+      uint32_t crc;
+    };
+
+    std::string loosePath_(const GitNewObject & object) const {
+      std::string path = this->folder_ + "/";
+      git_append_hex_(path, object.oid.data(), 1);
+      path += '/';
+      git_append_hex_(path, object.oid.data() + 1, this->oidSize_ - 1);
+      return path;
+    }
+
     void deflate_(std::string_view bytes, std::string & out) {
       const size_t from = out.size();
       const size_t room = ::libdeflate_zlib_compress_bound(this->deflater_, bytes.size());
@@ -398,38 +420,79 @@ namespace fast_fs_hash {
       );
     }
 
-    /** `bytes` as the file `path`, whole or not at all: written beside it under a name starting with `temporary`, one
-     * git gc clears after two weeks where a crash leaves it, read-only as git's, then renamed. */
-    bool put_(std::string temporary, const std::string & path, const std::string & bytes) {
+    /** Writes `bytes` for the file `path`, which place_() makes of it: beside it, under a name starting with
+     * `temporary`, one git gc clears after two weeks where a crash leaves it, read-only as git's. */
+    bool stage_(std::string temporary, const std::string & path, const std::string & bytes, GitSync sync) {
       const uint64_t id = fsh_temp_id();
+      this->makeFolder_(temporary.substr(0, temporary.rfind('/')));
       git_append_hex_(temporary, reinterpret_cast<const uint8_t *>(&id), sizeof(id));
       FfshFile file = FfshFile::create_new(temporary.c_str());  // and the folder it is in
       if (!file) [[unlikely]] {
+        this->discard_(0);
         return git_write_failed_(this->answer_, "create", temporary);
       }
       bool written = file.write_all(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size());
 #ifndef _WIN32
       struct stat st{};
-      written = written && ::fstat(file.fd, &st) == 0 && ::fchmod(file.fd, st.st_mode & 0444) == 0;
+      written = written && ::fstat(file.fd, &st) == 0 &&
+        ::fchmod(file.fd, ((this->form_.sharedAlone ? 0U : st.st_mode) | this->form_.shared) & 0444U) == 0;
 #endif
+      if (written && sync != GitSync::NONE) {
+        written = file.sync(sync == GitSync::FULL);
+        git_syncs_[sync == GitSync::FULL ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
+      }
       if (!written) [[unlikely]] {
         git_write_failed_(this->answer_, "write", temporary);
       }
       if (!file.close() && written) [[unlikely]] {
         written = git_write_failed_(this->answer_, "write", temporary);
       }
-      if (written && !FfshFile::rename_file(temporary.c_str(), path.c_str())) [[unlikely]] {
-        written = git_write_failed_(this->answer_, "rename", temporary);
-        if (this->touch_(path)) {  // another writer's since, which Windows may not replace: the object is there
-          this->answer_ = GitWriteAnswer{.ids = std::move(this->answer_.ids)};
-          FfshFile::unlink_file(temporary.c_str());
-          return true;
-        }
-      }
+      this->staged_.push_back({.temporary = std::move(temporary), .path = path});
       if (!written) [[unlikely]] {
-        FfshFile::unlink_file(temporary.c_str());
+        this->discard_(0);
       }
       return written;
+    }
+
+    /** Gives each staged file its name, in their order: each is there whole or not at all. */
+    bool place_() {
+      for (size_t i = 0; i < this->staged_.size(); ++i) {
+        const auto & [temporary, path] = this->staged_[i];
+        if (FfshFile::rename_file(temporary.c_str(), path.c_str())) [[likely]] {
+          continue;
+        }
+        git_write_failed_(this->answer_, "rename", temporary);
+        if (!touch(path)) {
+          this->discard_(i);
+          return false;
+        }
+        // Another writer's since, which Windows may not replace: the object is there
+        this->answer_ = GitWriteAnswer{.ids = std::move(this->answer_.ids)};
+        FfshFile::unlink_file(temporary.c_str());
+      }
+      this->staged_.clear();
+      return true;
+    }
+
+    /** Removes the staged files from `first` on. */
+    void discard_(size_t first) {
+      for (size_t i = first; i < this->staged_.size(); ++i) {
+        FfshFile::unlink_file(this->staged_[i].temporary.c_str());
+      }
+      this->staged_.clear();
+    }
+
+    /** Makes `folder`, where it is missing and core.sharedRepository gives it another mode than the umask. */
+    void makeFolder_(const std::string & folder) const {
+#ifndef _WIN32
+      struct stat st{};
+      if (this->form_.shared == 0 || ::mkdir(folder.c_str(), 0777) != 0 || ::stat(folder.c_str(), &st) != 0) {
+        return;
+      }
+      const mode_t shared = this->form_.shared | ((this->form_.shared & 0444U) >> 2U);  // entered where it is read
+      const mode_t mode = (this->form_.sharedAlone ? 0U : st.st_mode & 07777U) | shared;
+      ::chmod(folder.c_str(), mode | ((shared & 060U) != 0 ? static_cast<mode_t>(S_ISGID) : 0U));
+#endif
     }
 
     bool pack_(const std::vector<const GitNewObject *> & objects) {
@@ -494,11 +557,11 @@ namespace fast_fs_hash {
       const std::string in = this->folder_ + "/pack/";
       std::string stem = in + "pack-";
       git_append_hex_(stem, reinterpret_cast<const uint8_t *>(name.data()) + name.size() - size, size);
-      if (!this->put_(in + "tmp_pack_", stem + ".pack", pack)) [[unlikely]] {
-        return false;
-      }
-      // Last: git finds a pack by its index
-      if (!this->put_(in + "tmp_idx_", stem + ".idx", index)) [[unlikely]] {
+      // The index last: git finds a pack by it
+      if (
+        !this->stage_(in + "tmp_pack_", stem + ".pack", pack, this->form_.pack) ||
+        !this->stage_(in + "tmp_idx_", stem + ".idx", index, this->form_.pack) || !this->place_()
+      ) [[unlikely]] {
         FfshFile::unlink_file((stem + ".pack").c_str());
         return false;
       }
@@ -507,20 +570,68 @@ namespace fast_fs_hash {
       return true;
     }
 
+    struct Staged {
+      std::string temporary;
+      std::string path;
+    };
+
     std::string folder_;
     size_t oidSize_;
+    const GitWriteForm form_;
+    std::vector<Staged> staged_;
     GitWriteAnswer & answer_;
     libdeflate_compressor * const deflater_;
   };
 
-  /** Writes `objects`; false where git opens no repository, or only git can. */
+  /** Whether a copy of `oid` git finds is in `store`, then made young: an empty loose file, as a power cut leaves, is
+   *  none, nor is one in a cruft pack, which keeps an age for each. `packs`: those asked before. */
+  inline bool git_freshened_(
+    GitObjectStore & store, const uint8_t * oid, std::unordered_map<std::string, bool> & packs
+  ) {
+    return store.heldBy(oid, [&packs](const std::string & path, bool loose) {
+      if (loose) {
+        const bool there = FileMap(path).size() != 0;
+        if (there) {
+          GitObjectWriter::touch(path);  // refused of another user's, which stays as old as it is
+        }
+        return there;
+      }
+      const auto [at, first] = packs.try_emplace(path, false);
+      if (first) {
+        const std::string ages = path.substr(0, path.rfind('.')) + ".mtimes";
+        at->second = git_entry_kind_(ages) == GitEntryKind::GONE && GitObjectWriter::touch(path);
+      }
+      return at->second;
+    });
+  }
+
+  /** Opens `repository` into `opened`, and how its config has objects written into `form`; false where git opens none,
+   * or only git can. */
+  inline bool git_open_to_write_(GitRepository & repository, GitRepositoryObjects & opened, GitWriteForm & form) {
+    std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_READS_DEFAULT);
+    if (settings == nullptr) {
+      return false;
+    }
+    if (!settings->systemKnown) {
+      return git_why_("config of the system");
+    }
+    const std::optional<GitWriteForm> told = git_write_form_(settings->entries.list);
+    if (told) {
+      form = *told;
+    }
+    return told && opened.open(repository, std::move(settings));
+  }
+
+  /** Writes `objects`, `fresh`: into a repository just made; false where git opens none, or only git can. */
   inline bool git_write_objects_run(
-    GitRepository & repository, std::vector<GitNewObject> & objects, GitWriteAnswer & answer
+    GitRepository & repository, std::vector<GitNewObject> & objects, bool fresh, GitWriteAnswer & answer
   ) {
     GitRepositoryObjects opened;
+    GitWriteForm form = GIT_FRESH_FORM;
     if (
-      !opened.open(repository, repository.open(GitConfigFiles::FORMAT)) ||
-      !repository.takes(*opened.settings, GIT_READS_DEFAULT)
+      fresh ? !opened.open(repository, repository.open(GitConfigFiles::FORMAT)) ||
+          !repository.takes(*opened.settings, GIT_READS_DEFAULT)
+            : !git_open_to_write_(repository, opened, form)
     ) {
       return false;
     }
@@ -548,7 +659,12 @@ namespace fast_fs_hash {
     const auto twice = std::ranges::unique(each, {}, &GitNewObject::oid);
     each.erase(twice.begin(), twice.end());
     std::ranges::sort(each);
-    GitObjectWriter(opened.store->folders().front(), size, answer).write(std::move(each));
+    GitObjectWriter writer(opened.store->folders().front(), size, form, answer);
+    std::unordered_map<std::string, bool> packs;
+    std::erase_if(each, [&](const GitNewObject * object) {
+      return fresh ? writer.touchLoose(*object) : git_freshened_(*opened.store, object->oid.data(), packs);
+    });
+    writer.write(std::move(each));
     return true;
   }
 

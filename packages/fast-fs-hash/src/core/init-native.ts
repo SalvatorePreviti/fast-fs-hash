@@ -280,7 +280,7 @@ type NativeGitHistoryPair = [...NativeGitHistoryArgs, left: string, right: strin
 export type NativeGitMergeTree = [...NativeGitHistoryPair, base: string | undefined, favorTheirs: boolean];
 export type NativeGitRevisions = [...NativeGitHistoryArgs, revisions: readonly string[]];
 /** `types`: git's numbers of them, 1 a commit, 2 a tree, 3 a blob, 4 a tag; `bodies`: a body for each. */
-export type NativeGitWriteObjects = [...NativeGitHistoryArgs, types: number[], bodies: Uint8Array[]];
+export type NativeGitWriteObjects = [...NativeGitHistoryArgs, types: number[], bodies: Uint8Array[], fresh: boolean];
 /** One of the two; `tree`: the id of one; `listed`: of each entry its mode, a space, its id, a tab, its path, a NUL. */
 export type NativeGitWriteIndex = [...NativeGitHistoryArgs, tree: string | null, listed: string | null];
 /** `code`: of the system's error, empty for what was refused before a write. */
@@ -653,6 +653,8 @@ export interface BindingExportNative {
    *  filter kept, read, text string, diff held, lines, start, thread object, diff room) to a positive
    *  integer; the limits in force, in that order. */
   gitLimitsForTests(this: void, limits?: readonly (number | undefined)[]): number[];
+  /** Tests alone: the files synced as they were written so far, handed to the disk and waited for in full. */
+  gitSyncsForTests(this: void): [handed: number, full: number];
   /** Tests alone: the small files (config, ignore rules, .git, HEAD, commondir) read whole for git's answers so far. */
   gitReadsForTests(this: void): number;
   /** Tests alone: the bytes V8 was told of beside its heap, what a GitRepository keeps among them. */

@@ -518,8 +518,7 @@ export interface GitNewObject {
 /** For {@link GitRepository.writeObjects}. */
 export interface GitWriteObjectsOptions {
   /** `true`: the repository is one the caller has just made, such as a test's fixture, so written the quickest way:
-   *  three new objects or more as a pack, no wait for the disk, `core.sharedRepository` not followed. Left out, it is
-   *  written the same for now; a later release writes there as git does in a repository people work in. */
+   *  three new objects or more as a pack, no wait for the disk, `core.sharedRepository` not followed. */
   readonly fresh?: boolean | undefined;
 }
 

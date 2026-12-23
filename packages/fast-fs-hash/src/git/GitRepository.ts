@@ -497,8 +497,6 @@ function diffFormat(options: GitDiffOptions | undefined): number {
 const REPOSITORY_OPTIONS: readonly string[] = ["root", "env", "revalidate", "filters", "onNull"];
 
 const NATIVE_WORK_TREE = 0;
-
-const REPOSITORY_OPTIONS: readonly string[] = ["root", "env", "revalidate", "filters", "onNull"];
 const NATIVE_INDEX = 1;
 const NATIVE_REVISION = 2;
 const NATIVE_INDEX_AND_WORK_TREE = 3;
@@ -1429,14 +1427,16 @@ export class GitRepository {
    * or tag may name objects of the same call, in any order, or of none: whether they are there is not checked, only its
    * form is, and its bytes are stored as given.
    *
-   * For now it is for a repository the caller has just made, such as a test's fixture: say so by `{ fresh: true }`,
-   * which keeps this form once the default is one for a repository in use. In one people work in, each call of three
-   * new objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
-   * `core.sharedRepository` is not followed; and no write waits for the disk, so that a power cut may lose or damage
-   * what was written just before. An object no ref leads to is deleted by git's upkeep after two weeks, as ever.
+   * It is written as git does in a repository in use: each new object as a file, or all as one pack from as many on as
+   * `fetch.unpackLimit` or `transfer.unpackLimit` says (100), synced as `core.fsync` and `core.fsyncMethod` say, with
+   * the modes of `core.sharedRepository`. By default a pack is synced and a file of its own is not, so such an object
+   * is no safer in a power cut than git's own. One already there is only made young, so that git's upkeep, which
+   * deletes an object no ref leads to after two weeks, starts to count anew. With `{ fresh: true }` a repository just
+   * made, such as a test's fixture, is written quicker, none of that followed.
    *
-   * Each file appears whole or not at all: where the process ends half way, git reads all it had, and passes over what
-   * is left behind. `null` where git finds no repository or only git can read it: then nothing is written.
+   * Each file appears whole or not at all, what names an object after it: where the process ends half way, git reads
+   * all it had, and passes over what is left behind. `null` where git finds no repository, refuses its config or only
+   * git can read it: then nothing is written.
    * @throws TypeError, before anything is written, for an object `git hash-object` refuses (a tree out of order, a
    *  commit without its author), one over 1 GiB, data that is no `Uint8Array`, or a `fresh` that is no boolean.
    * @throws Error with the system's `code` (`"ENOSPC"`, `"EACCES"`) where a file cannot be written: some of the
@@ -1892,7 +1892,8 @@ export class GitRepository {
     objects: readonly GitNewObject[],
     options: GitWriteObjectsOptions | undefined,
   ): NativeGitWriteObjects {
-    if (typeof (options?.fresh ?? false) !== "boolean") {
+    const fresh = options?.fresh ?? false;
+    if (typeof fresh !== "boolean") {
       throw new TypeError("writeObjects: fresh must be a boolean");
     }
     const types: number[] = [];
@@ -1914,7 +1915,7 @@ export class GitRepository {
     if (gone !== -1) {
       throw new TypeError(`writeObjects: objects[${gone}]: the buffer of data is detached`);
     }
-    return [this.#native, types, bodies];
+    return [this.#native, types, bodies, fresh];
   }
 
   #newIndexArgs(from: string | readonly GitNewIndexEntry[]): NativeGitWriteIndex {

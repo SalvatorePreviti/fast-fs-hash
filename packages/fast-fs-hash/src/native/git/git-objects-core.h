@@ -1664,6 +1664,22 @@ namespace fast_fs_hash {
       return std::memcmp(oid, this->emptyTree_(), this->oidSize_) == 0;
     }
 
+    /** Whether `takes`(path, loose) is true of a file with a copy of `oid`, itself and not what replaces it: the loose
+     * one of each folder, which may not be there, then each pack that lists it. */
+    template <typename Takes>
+    bool heldBy(const uint8_t * oid, const Takes & takes) {
+      const bool loose = std::ranges::any_of(this->folders_, [&](const Folder & folder) {
+        return takes(this->loosePath_(folder, oid), true);
+      });
+      if (loose) {
+        return true;
+      }
+      this->needPacks_();
+      return this->packs_->find(oid, [&](const GitPack & pack, uint64_t /*offset*/) {
+        return takes(pack.path(), false);
+      });
+    }
+
     /** The objects folders, the repository's own first. */
     std::vector<std::string> folders() const {
       std::vector<std::string> paths;
