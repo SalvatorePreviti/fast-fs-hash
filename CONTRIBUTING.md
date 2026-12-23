@@ -64,7 +64,7 @@ npm run typecheck  # all three tsconfig projects, in parallel
 The pre-commit hook (`.githooks/pre-commit`, which `npm install` sets as git's `core.hooksPath` when none is set; with another hooks path, `git config core.hooksPath .githooks`) checks the staged files, as staged, and writes nothing. When vp check or
 clang-format fails, run `npm run lint:fix`, stage the fixed lines (`git add -p` for a partly staged file) and
 commit again. A staged `LICENSE` or `NOTICES.md` needs its package copies staged with it: run
-`node scripts/build-readme.js` and stage them.
+`node scripts/update-versions.js` and stage them.
 
 ## Generated files
 
@@ -73,12 +73,10 @@ out of date.
 
 - `packages/fast-fs-hash/README.md` is the authored source. The repo root `README.md` is a landing page
   and is copied nowhere.
-- `build-readme.js` copies `LICENSE`/`NOTICES.md` into every publishable directory, and
-  `packages/fast-fs-hash/README.md` into the 10 `npm/<platform>` packages: those README copies are not
-  committed (ignored), written by `npm run build` and by the publish job.
+- Each `npm/<platform>` package has a short README of its own that links here; a new platform needs one.
 - `update-benchmarks.js` writes the benchmark tables into the package's README.
-- `update-versions.js` syncs `packages/fast-fs-hash/package.json`'s version and metadata out to the
-  platform packages.
+- `update-versions.js` copies `packages/fast-fs-hash/package.json`'s version and metadata to the platform packages,
+  and `LICENSE`/`NOTICES.md` to every published one.
 
 ## Releasing
 
