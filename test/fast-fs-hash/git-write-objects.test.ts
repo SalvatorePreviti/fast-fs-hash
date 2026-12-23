@@ -180,6 +180,9 @@ describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
       ...[
         "A <a> x +0000",
         "A <a> 01 +0000",
+        "A <a>  01 +0000",
+        "A <a>\t1 +0000",
+        "A <a>  ",
         "A <a> 1 0000",
         "A 1 +0000",
         "<a> 1 +0000",
@@ -222,7 +225,7 @@ describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
     expect(repository.writeObjectsSync([blob("fine")], { fresh: undefined })).toEqual([idOf(blob("fine"))]);
   });
 
-  it("takes names that only look like those", () => {
+  it("takes names that only look like those, and blanks before a date", () => {
     const id = "2".repeat(width);
     const names = [
       " .git",
@@ -237,7 +240,8 @@ describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
       "git~2",
     ];
     const late = commit(`tree ${id}\nauthor A <a> 9223372036854775807 +0000\ncommitter A <a> 0 +0000\n`);
-    const objects = [tree(...names.sort().map((name): [string, string, string] => ["100644", name, id])), late];
+    const spaced = commit(`tree ${id}\nauthor A <a>  1 +0000\ncommitter A <a> \t 0 +0000\n`);
+    const objects = [spaced, tree(...names.sort().map((name): [string, string, string] => ["100644", name, id])), late];
     expect(repository.writeObjectsSync(objects)).toEqual(objects.map(idOf));
     expectRead(objects);
   });

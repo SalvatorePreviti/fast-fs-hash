@@ -488,9 +488,9 @@ function diffFormat(options: GitDiffOptions | undefined): number {
   return format;
 }
 
-const NATIVE_WORK_TREE = 0;
-
 const REPOSITORY_OPTIONS: readonly string[] = ["root", "env", "revalidate", "filters", "onNull"];
+
+const NATIVE_WORK_TREE = 0;
 const NATIVE_INDEX = 1;
 const NATIVE_REVISION = 2;
 const NATIVE_INDEX_AND_WORK_TREE = 3;
@@ -1392,8 +1392,8 @@ export class GitRepository {
    * form is, and its bytes are stored as given.
    *
    * For now it is for a repository the caller has just made, such as a test's fixture: say so by `{ fresh: true }`,
-   * which keeps this form once the default is one for a repository in use. In one people work in, each call of three new
-   * objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
+   * which keeps this form once the default is one for a repository in use. In one people work in, each call of three
+   * new objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
    * `core.sharedRepository` is not followed; and no write waits for the disk, so that a power cut may lose or damage
    * what was written just before. An object no ref leads to is deleted by git's upkeep after two weeks, as ever.
    *
