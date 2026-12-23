@@ -1135,6 +1135,7 @@ describe("GitRepository: onNull", () => {
     resetWorkTree: ["1".repeat(40)],
     tree: ["HEAD"],
     mergeBases: ["HEAD", "HEAD"],
+    mergeTree: ["HEAD", "HEAD"],
     isAncestor: ["HEAD", "HEAD"],
     aheadBehind: ["HEAD", "HEAD"],
     log: [],

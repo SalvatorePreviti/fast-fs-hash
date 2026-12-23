@@ -1558,12 +1558,12 @@ export class GitRepository {
    * ```
    */
   public async mergeTree(ours: string, theirs: string, options?: GitMergeTreeOptions): Promise<GitMergedTree | null> {
-    return mergedTreeOf(await gitMergeTree(...this.#mergeTreeArgs(ours, theirs, options)));
+    return mergedTreeOf(this.#told("mergeTree", await gitMergeTree(...this.#mergeTreeArgs(ours, theirs, options))));
   }
 
   /** {@link mergeTree} on the JS thread. */
   public mergeTreeSync(ours: string, theirs: string, options?: GitMergeTreeOptions): GitMergedTree | null {
-    return mergedTreeOf(gitMergeTreeSync(...this.#mergeTreeArgs(ours, theirs, options)));
+    return mergedTreeOf(this.#told("mergeTree", gitMergeTreeSync(...this.#mergeTreeArgs(ours, theirs, options))));
   }
 
   /**
