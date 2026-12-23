@@ -6,13 +6,31 @@
 
 namespace fast_fs_hash {
 
+  /** Whether both arguments are strings; false with a TypeError pending. */
+  static bool files_equal_args_ok_(const Napi::CallbackInfo & info) {
+    return fsh_require_string(info.Env(), info[0], "filesEqual: pathA must be a string") &&
+      fsh_require_string(info.Env(), info[1], "filesEqual: pathB must be a string");
+  }
+
+  /** filesEqualSync(pathA, pathB) → boolean */
+  static Napi::Value bindFilesEqualSync(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    if (!files_equal_args_ok_(info)) {
+      return {env, nullptr};
+    }
+    bool same = false;
+    files_equal_run(
+      info[0].As<Napi::String>().Utf8Value(), info[1].As<Napi::String>().Utf8Value(), [&same](bool equal) noexcept {
+        same = equal;
+      }
+    );
+    return Napi::Boolean::New(env, same);
+  }
+
   /** filesEqual(pathA, pathB) → Promise<boolean> */
   static Napi::Value bindFilesEqual(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
-    if (
-      !fsh_require_string(env, info[0], "filesEqual: pathA must be a string") ||
-      !fsh_require_string(env, info[1], "filesEqual: pathB must be a string")
-    ) {
+    if (!files_equal_args_ok_(info)) {
       return {env, nullptr};
     }
     const auto deferred = Napi::Promise::Deferred::New(env);

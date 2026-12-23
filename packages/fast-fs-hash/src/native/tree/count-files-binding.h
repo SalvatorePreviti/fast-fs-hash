@@ -71,8 +71,8 @@ namespace fast_fs_hash {
     return deferred.Promise();
   }
 
-  /** dirStatsSync(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[], bytes, diskBytes) →
-   *  dir_stats_object */
+  /** dirStatsSync(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[], bytes, diskBytes,
+   * newestMtime) → dir_stats_object */
   static Napi::Value bindDirStatsSync(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (info.Length() < 1 || (!info[0].IsString() && !info[0].IsArray())) {
@@ -94,17 +94,18 @@ namespace fast_fs_hash {
       .skipHidden = arg_bool_(info, 6),
       .bytes = arg_bool_(info, 8),
       .diskBytes = arg_bool_(info, 9),
+      .newestMtime = arg_bool_(info, 10),
     };
     if (env.IsExceptionPending()) [[unlikely]] {
       return env.Undefined();  // reading an argument threw
     }
     DirStatsResult result;
     dir_stats_run(AddonData::get(env)->pool, dirs, opts, result);
-    return dir_stats_object(env, result, opts.bytes);
+    return dir_stats_object(env, result, opts.bytes, opts.newestMtime);
   }
 
-  /** dirStats(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[], bytes, diskBytes) →
-   *  Promise<dir_stats_object> */
+  /** dirStats(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[], bytes, diskBytes,
+   * newestMtime) → Promise<dir_stats_object> */
   static Napi::Value bindDirStats(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     const auto deferred = Napi::Promise::Deferred::New(env);
@@ -124,7 +125,8 @@ namespace fast_fs_hash {
       arg_bool_(info, 5),
       arg_bool_(info, 6),
       arg_bool_(info, 8),
-      arg_bool_(info, 9)
+      arg_bool_(info, 9),
+      arg_bool_(info, 10)
     );
     worker->Queue();
     return deferred.Promise();
