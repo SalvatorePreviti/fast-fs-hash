@@ -496,6 +496,7 @@ export interface BindingExportNative {
     exclude: readonly string[] | undefined,
     bytes: boolean,
     diskBytes: boolean,
+    newestMtime: boolean,
   ): Promise<DirStatsCounts>;
   dirStatsSync(
     this: void,
@@ -509,6 +510,7 @@ export interface BindingExportNative {
     exclude: readonly string[] | undefined,
     bytes: boolean,
     diskBytes: boolean,
+    newestMtime: boolean,
   ): DirStatsCounts;
   /** Absolute paths; `copyOnWrite` undefined: where the file system can. */
   cloneTree(

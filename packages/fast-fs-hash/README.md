@@ -2344,12 +2344,13 @@ const here = dirStatsSync(".");
 | `dirStatsSync(dir, options?)` | Breakdown + summed size synchronously → `DirStats`            |
 
 `DirStats` is `{ count: number; files: number; dirs: number; others: number; bytes: bigint }`. Beside the options of
-[`countFiles`](#count-files), two choose the figures that cost something; the counts come free with the listing:
+[`countFiles`](#count-files), three choose the figures that cost something; the counts come free with the listing:
 
-| Option      | Type      | Default | Description                                                                                                                                      |
-| ----------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `bytes`     | `boolean` | `true`  | Sum the files' sizes. `false` leaves `bytes` out and saves reading each size: most of the time on Linux, on macOS only in folders of many files. |
-| `diskBytes` | `boolean` | `false` | Add `diskBytes: bigint` and `unreadable: number`. Up to a third slower on macOS; on Linux, a read more per folder and link.                      |
+| Option        | Type      | Default | Description                                                                                                                                      |
+| ------------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bytes`       | `boolean` | `true`  | Sum the files' sizes. `false` leaves `bytes` out and saves reading each size: most of the time on Linux, on macOS only in folders of many files. |
+| `diskBytes`   | `boolean` | `false` | Add `diskBytes: bigint` and `unreadable: number`. Up to a third slower on macOS; on Linux, a read more per folder and link.                      |
+| `newestMtime` | `boolean` | `false` | Add `newestMtimeMs: number`. Free on macOS and Windows where sizes are read; on Linux, a read more per folder and link.                          |
 
 `diskBytes` is what the matched entries are allocated, as `du` counts it:
 
@@ -2359,6 +2360,9 @@ const here = dirStatsSync(".");
   then count in the other figures only.
 - An entry that is gone or cannot be read never throws: `unreadable` counts it, and each path given that does not exist.
 - On Windows both figures are absent.
+
+`newestMtimeMs` is the newest modification time of the entries `count` counts, as node's `mtimeMs`: files, folders and
+links alike, a link by its own time, unless `onlyFiles` or another filter leaves them out. It is `0` when none is after 1970. The folders given are not among them: an entry deleted right in one changes that folder's time alone.
 
 A tree of many folders is read by a few pool threads at once, unless `max` is set.
 

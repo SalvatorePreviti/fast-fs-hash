@@ -123,6 +123,11 @@ export interface DirStatsCounts {
    * looked up. Absent when `diskBytes` is.
    */
   unreadable?: number;
+  /**
+   * With {@link DirStatsOptions.newestMtime}: the newest modification time of the entries `count` counts, in
+   * milliseconds as node's `mtimeMs`; `0` when none is after 1970. Absent unless asked.
+   */
+  newestMtimeMs?: number;
 }
 
 /** Result of {@link dirStats} / {@link dirStatsSync}. */
@@ -186,6 +191,13 @@ export interface DirStatsOptions extends CountFilesOptions {
    * Not on Windows, where both figures are absent.
    */
   diskBytes?: boolean;
+  /**
+   * Give the newest modification time too, in {@link DirStats.newestMtimeMs}. The entries counted are those of `count`:
+   * files, directories and links alike, a link by its own time, unless `onlyFiles` or another filter leaves them out;
+   * with `recursive`, those of the whole tree. The directories given are not among them, so that an entry deleted right
+   * in one, which changes its time alone, does not show. Default `false`.
+   */
+  newestMtime?: boolean;
 }
 
 /** {@link DirStatsOptions} that keep {@link DirStats.bytes} in the result. */
