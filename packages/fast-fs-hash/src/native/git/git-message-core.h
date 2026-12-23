@@ -32,6 +32,23 @@
 
 namespace fast_fs_hash {
 
+#ifdef FFSH_GIT_SYSTEM_REGEX
+  /** The locale git's setlocale has for `name`, the caller's to free; null: no memory. With none of that name git stays
+   *  in C; but on macOS one whose gettext is GNU's, as Homebrew's, takes the user's own there: not `known` here. */
+  inline locale_t git_locale_(const std::optional<std::string> & name, bool & known) noexcept {
+    errno = 0;
+    const locale_t named = name ? ::newlocale(LC_CTYPE_MASK, name->c_str(), nullptr) : nullptr;
+    known = named != nullptr;
+    if (known || (name && errno == ENOMEM)) {
+      return named;
+    }
+#  ifdef __GLIBC__
+    known = true;
+#  endif
+    return ::newlocale(LC_CTYPE_MASK, "C", nullptr);
+  }
+#endif
+
   /** One `text`, asked of any number of commits: one with no special character is found as bytes, whatever git reads it
    *  by (object-name.c's get_oid_oneline). */
   class GitMessagePattern : NonCopyable {
@@ -56,7 +73,7 @@ namespace fast_fs_hash {
       this->plain_ = plain && (BYTES || git_is_ascii_(text));
       this->text_ = text;
 #ifdef FFSH_GIT_SYSTEM_REGEX
-      this->setLocale_(env.characters);
+      this->locale_ = git_locale_(env.characters, this->known_);
       this->state_ = this->plain_ ? GitFound::YES : this->compile_();
 #else
       this->state_ = this->plain_ ? GitFound::YES : GitFound::UNTOLD;
@@ -124,20 +141,6 @@ namespace fast_fs_hash {
      private:
       const locale_t before_;
     };
-
-    /** The locale git's setlocale has for `name`. With none of that name git stays in C; but on macOS one whose gettext
-     * is GNU's, as Homebrew's, takes the user's own there, which is not known here. */
-    void setLocale_(const std::optional<std::string> & name) noexcept {
-      errno = 0;
-      this->locale_ = name ? ::newlocale(LC_CTYPE_MASK, name->c_str(), nullptr) : nullptr;
-      this->known_ = this->locale_ != nullptr;
-      if (!name || (!this->known_ && errno != ENOMEM)) {
-        this->locale_ = ::newlocale(LC_CTYPE_MASK, "C", nullptr);
-#  ifdef __GLIBC__
-        this->known_ = true;
-#  endif
-      }
-    }
 
     /** Reads text_ for regexec; NONE where git refuses it. */
     GitFound compile_() {
