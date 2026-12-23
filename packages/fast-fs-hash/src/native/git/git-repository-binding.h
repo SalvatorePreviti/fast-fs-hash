@@ -482,9 +482,9 @@ namespace fast_fs_hash {
     }
   };
 
-  /** gitRepositoryCreate(root, env, revalidate, programs) → the handle, which a worker shares; reads no file.
+  /** gitRepositoryCreate(root, env, revalidate, programs, tells) → the handle, which a worker shares; reads no file.
    *  `programs`: whether a filter's program may be started (never on Windows), once bindGitRepositoryPrograms gave it
-   *  its environment. */
+   *  its environment. `tells`: whether a call gives a symbol of the reason in place of null (git_told_). */
   static Napi::Value bindGitRepositoryCreate(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (!info[0].IsString() || !info[1].IsObject()) {
@@ -506,7 +506,9 @@ namespace fast_fs_hash {
 #endif
     return git_handle_of_(
       env,
-      std::make_shared<GitRepository>(std::move(root), std::move(variables), arg_true_(info[2]), std::move(programs))
+      std::make_shared<GitRepository>(
+        std::move(root), std::move(variables), arg_true_(info[2]), std::move(programs), arg_true_(info[4])
+      )
     );
   }
 
@@ -588,7 +590,7 @@ namespace fast_fs_hash {
       git_release_(env, held);
       return env.Undefined();  // reading an argument threw
     }
-    GitDamage damage;
+    GitDamage damage(held->tells);
     {
       const GitDamageScope scope(&damage);
       call.run(*held, addon == nullptr ? nullptr : &addon->pool);
@@ -599,7 +601,7 @@ namespace fast_fs_hash {
     } else if (git_retries_<Call> && damage.lacked()) {
       answer = git_handle_of_(env, held);
     } else {
-      answer = call.result(env);
+      answer = git_told_(env, call.result(env), damage);
     }
     git_release_(env, held);
     if (damage.found()) [[unlikely]] {
