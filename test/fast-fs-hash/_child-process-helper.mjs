@@ -46,16 +46,21 @@ if (args.mode === "write-same-objects") {
   process.stdout.write("ready");
   readFileSync(0);
   for (const bodies of args.calls) {
-    repository.writeObjectsSync(bodies.map((body) => ({ type: "blob", data: Buffer.from(body) })));
+    repository.writeObjectsSync(
+      bodies.map((body) => ({ type: "blob", data: Buffer.from(body) })),
+      { fresh: args.fresh },
+    );
   }
 }
 
-// Writes packs of new objects into the repository at args.root until killed.
+// Writes packs of new objects into the repository at args.root until killed, or its parent is gone.
 if (args.mode === "write-objects") {
   const repository = new GitRepository({ root: args.root });
-  for (let call = 0; ; ++call) {
+  const parent = process.ppid;
+  for (let call = 0; process.ppid === parent; ++call) {
     repository.writeObjectsSync(
       [0, 1, 2, 3].map((i) => ({ type: "blob", data: Buffer.alloc(4 << 20, `${call} ${i} `) })),
+      { fresh: true },
     );
   }
 }

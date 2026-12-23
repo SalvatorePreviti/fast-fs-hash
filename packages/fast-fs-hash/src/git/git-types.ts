@@ -67,7 +67,8 @@ export interface GitRepositoryOptions {
    *  `in the way` or `platform`, as in `"config core.filemode"`, `"attribute filter a.bin"` or
    *  `"in the way src/new.ts"`. It is for a person or a log: what follows the first word may change in any release. It
    *  is `"unknown"`, never a guess, where the call cannot tell; for now that is every method but
-   *  {@link GitRepository.writeIndex} and {@link GitRepository.resetWorkTree}.
+   *  {@link GitRepository.writeIndex}, {@link GitRepository.resetWorkTree} and, for its config,
+   *  {@link GitRepository.writeObjects}.
    *
    *  What it throws, or a promise it returns rejects with, changes nothing of the answer: it is given to
    *  `process.emitWarning`. Not set, no reason is made. */
@@ -560,8 +561,7 @@ export interface GitNewObject {
 /** For {@link GitRepository.writeObjects}. */
 export interface GitWriteObjectsOptions {
   /** `true`: the repository is one the caller has just made, such as a test's fixture, so written the quickest way:
-   *  three new objects or more as a pack, no wait for the disk, `core.sharedRepository` not followed. Left out, it is
-   *  written the same for now; a later release writes there as git does in a repository people work in. */
+   *  three new objects or more as a pack, no wait for the disk, `core.sharedRepository` not followed. */
   readonly fresh?: boolean | undefined;
 }
 
