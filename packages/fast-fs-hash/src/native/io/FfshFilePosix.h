@@ -534,11 +534,40 @@ namespace fast_fs_hash {
       return rc == 0;
     }
 
+    /** Waits until the bytes written so far are on the disk where `full`, else until the system handed them to it: a
+     *  power cut may then still lose them. */
+    bool sync(bool full) noexcept {
+#  ifdef __APPLE__
+      // Refused by some volumes, as barrier()'s
+      if (full && ::fcntl(this->fd, F_FULLFSYNC) != -1) {
+        return true;
+      }
+      if (full && errno == EIO) [[unlikely]] {
+        return false;
+      }
+#  elif defined(__linux__)
+      static constexpr unsigned ALL = SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER;
+      if (!full && ::sync_file_range(this->fd, 0, 0, ALL) == 0) {
+        return true;
+      }
+      if (!full && errno == EIO) [[unlikely]] {
+        return false;  // the fsync below, for a file system without it, may not tell it again
+      }
+#  endif
+      int rc;
+      do {
+        rc = ::fsync(this->fd);
+      } while (rc != 0 && errno == EINTR);
+      return rc == 0;
+    }
+
     /** Close a raw fd. */
     static void close_fd(int fdToClose) noexcept { ::close(fdToClose); }
 
     /** Makes the folder `path` and its missing parents; one already there is the wanted state. */
-    static bool make_dirs(const char * path) noexcept { return mkdir_p(path, strlen(path)) == 0; }
+    static bool make_dirs(const char * path, mode_t mode = 0777) noexcept {
+      return mkdir_p(path, strlen(path), mode) == 0;
+    }
 
     /** Atomic replace. Only atomic within a filesystem — a temp file beside its target always is. */
     static bool rename_file(const char * from, const char * toPath) noexcept { return ::rename(from, toPath) == 0; }
@@ -996,7 +1025,7 @@ namespace fast_fs_hash {
       return open_eintr_(path, O_RDWR | O_CREAT | O_CLOEXEC | extra, static_cast<mode_t>(mode));
     }
 
-    static int mkdir_p(const char * path, size_t len) noexcept {
+    static int mkdir_p(const char * path, size_t len, mode_t mode = 0777) noexcept {
       char buf[FSH_MAX_PATH];
       if (len >= sizeof(buf)) {
         return -1;
@@ -1006,13 +1035,13 @@ namespace fast_fs_hash {
       for (size_t i = 1; i < len; ++i) {
         if (buf[i] == '/') {
           buf[i] = '\0';
-          if (::mkdir(buf, 0777) != 0 && errno != EEXIST) {
+          if (::mkdir(buf, mode) != 0 && errno != EEXIST) {
             return -1;
           }
           buf[i] = '/';
         }
       }
-      return (::mkdir(buf, 0777) == 0 || errno == EEXIST) ? 0 : -1;
+      return (::mkdir(buf, mode) == 0 || errno == EEXIST) ? 0 : -1;
     }
 
     static int open_rw_mkdir_fd_(const char * path, int extra = 0, int mode = 0666) noexcept {

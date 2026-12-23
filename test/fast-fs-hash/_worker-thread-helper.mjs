@@ -45,6 +45,11 @@ if (!isMainThread && parentPort && workerData) {
     }
     parentPort.postMessage(read);
     setTimeout(() => {}, 2147483647);
+  } else if (workerData.mode === "git-reset") {
+    // Resets a work tree by a filter that ends only with this thread.
+    await new GitRepository({ root: workerData.root, env: workerData.env, filters: true }).resetWorkTree(
+      workerData.tree,
+    );
   } else if (workerData.mode === "git-work-tree") {
     // Reads the work tree of a repository the parent keeps too, then holds it until terminated.
     const repository = new GitRepository({ root: workerData.root, env: workerData.env });
@@ -111,18 +116,40 @@ if (!isMainThread && parentPort && workerData) {
     parentPort.postMessage((await external()) - before);
     setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "lock-file") {
-    // Holds the lock `hold` and waits for `wait`, or blocks for `block`; until terminated.
+    // Holds the lock `hold` and waits for `wait`, or blocks for `block`; until terminated, or `flag`, an Int32Array, is
+    // set. With `until`, a lock file: once this process waits in it, removes or renames a file, then frees `hold`.
     const { LockFile } = await import("fast-fs-hash");
-    const { path: file, hold, wait, block, maxHeldMs } = workerData;
+    const { path: file, hold, wait, block, maxHeldMs, flag, until, removes, renames } = workerData;
     const locks = new LockFile(file);
     if (block) {
       locks.lockSync(block, { onWait: () => parentPort.postMessage("blocking") });
     }
     const lock = locks.tryLock(hold, { maxHeldMs });
+    const abort = new AbortController();
     if (wait) {
-      void locks.lock(wait);
+      void locks.lock(wait, { signal: abort.signal, orState: true });
     }
     parentPort.postMessage(lock.state);
+    if (flag) {
+      Atomics.wait(flag, 0, 0);
+      Atomics.wait(flag, 0, 1, 20); // real wait: nothing tells that the one that set it blocks by now
+      abort.abort();
+      lock.release();
+    }
+    if (until) {
+      const fs = await import("node:fs");
+      const its = new LockFile(until);
+      while (!its.waits(process.pid)) {
+        // real wait: a wait tells nobody that it began
+        await new Promise((done) => setTimeout(done, 1));
+      }
+      if (removes) {
+        fs.rmSync(removes);
+      } else if (renames) {
+        fs.renameSync(...renames);
+      }
+      lock.release();
+    }
     setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "lock-and-hang") {
     const cache = new FileHashCache({

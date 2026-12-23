@@ -284,10 +284,15 @@ export interface NativeGitInfo {
 export type NativeGitHistoryArgs = [repository: NativeGitRepository];
 
 type NativeGitHistoryPair = [...NativeGitHistoryArgs, left: string, right: string];
-export type NativeGitMergeTree = [...NativeGitHistoryPair, base: string | undefined, favorTheirs: boolean];
+export type NativeGitMergeTree = [
+  ...NativeGitHistoryPair,
+  base: string | undefined,
+  favorTheirs: boolean,
+  write: boolean,
+];
 export type NativeGitRevisions = [...NativeGitHistoryArgs, revisions: readonly string[]];
 /** `types`: git's numbers of them, 1 a commit, 2 a tree, 3 a blob, 4 a tag; `bodies`: a body for each. */
-export type NativeGitWriteObjects = [...NativeGitHistoryArgs, types: number[], bodies: Uint8Array[]];
+export type NativeGitWriteObjects = [...NativeGitHistoryArgs, types: number[], bodies: Uint8Array[], fresh: boolean];
 /** One of the two; `tree`: the id of one; `listed`: of each entry its mode, a space, its id, a tab, its path, a NUL. */
 export type NativeGitWriteIndex = [...NativeGitHistoryArgs, tree: string | null, listed: string | null];
 /** `code`: of the system's error, empty for what was refused before a write. */
@@ -665,6 +670,8 @@ export interface BindingExportNative {
    *  filter kept, read, text string, diff held, lines, start, thread object, diff room) to a positive
    *  integer; the limits in force, in that order. */
   gitLimitsForTests(this: void, limits?: readonly (number | undefined)[]): number[];
+  /** Tests alone: the files synced as they were written so far, handed to the disk and waited for in full. */
+  gitSyncsForTests(this: void): [handed: number, full: number];
   /** Tests alone: the small files (config, ignore rules, .git, HEAD, commondir) read whole for git's answers so far. */
   gitReadsForTests(this: void): number;
   /** Tests alone: the bytes V8 was told of beside its heap, what a GitRepository keeps among them. */
@@ -815,8 +822,11 @@ export interface BindingExportNative {
   gitReset(
     this: void,
     ...args: [...NativeGitHistoryArgs, tree: string]
-  ): Promise<string | NativeGitWriteFailure | null>;
-  gitResetSync(this: void, ...args: [...NativeGitHistoryArgs, tree: string]): string | NativeGitWriteFailure | null;
+  ): Promise<string | NativeGitWriteFailure | NativeGitRepository | null>;
+  gitResetSync(
+    this: void,
+    ...args: [...NativeGitHistoryArgs, tree: string]
+  ): string | NativeGitWriteFailure | NativeGitRepository | null;
   gitTree(this: void, ...args: NativeGitTree): Promise<Buffer | null>;
   gitTreeSync(this: void, ...args: NativeGitTree): Buffer | null;
   /** An id a line. */
@@ -857,19 +867,34 @@ export interface BindingExportNative {
   fileLockTake(this: void, path: number, key: string, shared: boolean): number;
   /** A number for one fileLockWait, no other's in this process. */
   fileLockWaitId(this: void): number;
-  /** As fileLockTake, once the lock is had or cannot be, and after one that answered 0; `id`: for fileLockCancel. */
-  fileLockWait(this: void, path: number, key: string, shared: boolean, id: number): Promise<number>;
+  /**
+   * As fileLockTake, once the lock is had or cannot be, and after one that answered 0; `id`: for fileLockCancel.
+   * `mark`: a slot held, shared, while it waits, in whichever file that is.
+   */
+  fileLockWait(this: void, path: number, key: string, shared: boolean, id: number, mark: number): Promise<number>;
   /** The wait resolves to 0, unless it was settled before. */
   fileLockCancel(this: void, key: string, id: number): void;
   /**
    * As fileLockWait, blocking `ms` at most (under 0: no limit). `nothing`, called now and then, does nothing: a call
    * that fails tells that this code was cut (a worker ended, a vm's timeout), and then nothing is held.
+   * `-EDEADLK` at once for a lock this thread has itself.
    */
-  fileLockBlock(this: void, path: number, key: string, shared: boolean, ms: number, nothing: () => void): number;
+  fileLockBlock(
+    this: void,
+    path: number,
+    key: string,
+    shared: boolean,
+    ms: number,
+    nothing: () => void,
+    mark: number,
+  ): number;
   /** Two keys of one slot are one lock. */
   fileLockSlot(this: void, key: string): number;
-  /** The holder's pid, its negative when this thread is the holder; 0 when none is or the system cannot tell. */
-  fileLockHolder(this: void, path: number, key: string): number;
+  /**
+   * The holder's pid, its negative when this thread is the holder; 0 when none is or the system cannot tell. `anew`:
+   * the file its path names now is opened first where it is not open yet, never made; without, after a take.
+   */
+  fileLockHolder(this: void, path: number, key: string, anew: boolean): number;
   fileLockRelease(this: void, token: number): void;
   poolTrim(this: void): void;
   lz4CompressBlock(this: void, input: Uint8Array, offset?: number, length?: number): Buffer;

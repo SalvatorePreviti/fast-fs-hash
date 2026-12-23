@@ -10,8 +10,8 @@ export interface GitRepositoryOptions {
    *  one git would be started in. Default the working directory. */
   root?: string | undefined;
   /** The environment git would run with, read as the object is made and at {@link GitRepository.clear}; what a
-   *  filter's program gets of it, as the first one is needed after that, or at the first `blobIds` where the config
-   *  names one. Default `process.env`. */
+   *  filter's program gets of it, as the first one is needed after that, or at the first `blobIds` or `resetWorkTree`
+   *  where the config names one. Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
   /** Whether each call looks on disk whether what the object keeps still holds, and reads again what does not. `false`,
    *  for many questions on one moment, never one before the object was made: it stays as first read until
@@ -30,10 +30,16 @@ export interface GitRepositoryOptions {
   revalidate?: boolean | undefined;
   /** Whether a file under a `filter` attribute may be told by the program git's config names for it,
    *  `filter.<name>.clean` or `filter.<name>.process`, started as git starts it (gitattributes(5)): as the user, in
-   *  the work tree's top, with {@link env} and this process's stderr. Nothing else is ever started: no smudge filter,
-   *  diff driver, `textconv` or hook. Default `false`: no program is started, and a touched file under such a filter
-   *  has no answer, `"unknown"`, a `null` of its own (`blobIds`) or one for the whole call. One of Git LFS is told
-   *  without its program in both cases, unless only that can tell it.
+   *  the work tree's top, with {@link env} and this process's stderr. Nothing else is ever started but what the next
+   *  paragraph says: no diff driver, `textconv` or hook. Default `false`: no program is started, and a touched file
+   *  under such a filter has no answer, `"unknown"`, a `null` of its own (`blobIds`) or one for the whole call. One of
+   *  Git LFS is told without its program in both cases, unless only that can tell it.
+   *
+   *  **It starts smudge filters too**, not only those that tell whether a file changed:
+   *  {@link GitRepository.resetWorkTree} runs `filter.<name>.smudge` once for each file it writes, or one `process` for
+   *  them all. One that fails leaves the file as the repository has it; where `filter.<name>.required` is set, or a
+   *  `process` breaks git's protocol, the call ends there with an error of the code `"EIO"`, the files before it
+   *  written. A process ended meanwhile, by a signal or `process.exit()`, leaves `.git/index.lock`: delete it.
    *
    *  Only `true` turns them on, and nothing in git's config does: a repository's own can name any command. git, and
    *  this, take no config of a repository another user owns (`safe.directory`), but one unpacked or copied as your own
@@ -44,12 +50,12 @@ export interface GitRepositoryOptions {
    *  On Windows none is started, as by `false`. The object's own: another on the same repository that may start them
    *  does not make this one start any.
    *
-   *  One is started only where git would, for a file whose stat the index does not settle (for `blobIds`, which asks
-   *  no index, for each): once a call, unless the file
-   *  changes meanwhile or what the programs gave the call passes 64 MiB. One run of a `process` serves the call's files
-   *  and ends with it. One that fails leaves the file as it is on disk; where `filter.<name>.required` is set the
-   *  file, or the whole call, has no answer. What git asks only to refresh its index, its answer already given, is not
-   *  asked: where that alone fails, git ends with an error and this answers.
+   *  To tell a file, one is started only where git would, for a file whose stat the index does not settle (for
+   *  `blobIds`, which asks no index, for each): once a call, unless the file changes meanwhile or what the programs
+   *  gave the call passes 64 MiB. One run of a `process` serves the call's files and ends with it. One that fails
+   *  there leaves the file as it is on disk; where `filter.<name>.required` is set the file, or the whole call, has no
+   *  answer. What git asks only to refresh its index, its answer already given, is not asked: where that alone fails,
+   *  git ends with an error and this answers.
    *
    *  `null` too for a diff or changes where a `process` gives up (`status=abort`) and a file it had converted was
    *  compared by likeness for a rename, or is too long to be kept: git reads such a file again, as it is.
@@ -67,7 +73,8 @@ export interface GitRepositoryOptions {
    *  `in the way` or `platform`, as in `"config core.filemode"`, `"attribute filter a.bin"` or
    *  `"in the way src/new.ts"`. It is for a person or a log: what follows the first word may change in any release. It
    *  is `"unknown"`, never a guess, where the call cannot tell; for now that is every method but
-   *  {@link GitRepository.writeIndex} and {@link GitRepository.resetWorkTree}.
+   *  {@link GitRepository.writeIndex}, {@link GitRepository.resetWorkTree} and, for the config it writes by,
+   *  {@link GitRepository.writeObjects} and {@link GitRepository.mergeTree} with `write`.
    *
    *  What it throws, or a promise it returns rejects with, changes nothing of the answer: it is given to
    *  `process.emitWarning`. Not set, no reason is made. */
@@ -560,8 +567,7 @@ export interface GitNewObject {
 /** For {@link GitRepository.writeObjects}. */
 export interface GitWriteObjectsOptions {
   /** `true`: the repository is one the caller has just made, such as a test's fixture, so written the quickest way:
-   *  three new objects or more as a pack, no wait for the disk, `core.sharedRepository` not followed. Left out, it is
-   *  written the same for now; a later release writes there as git does in a repository people work in. */
+   *  three new objects or more as a pack, no wait for the disk, `core.sharedRepository` not followed. */
   readonly fresh?: boolean | undefined;
 }
 
@@ -572,6 +578,10 @@ export interface GitMergeTreeOptions {
   /** As `-X theirs`: where texts conflict, the lines of `theirs`, with no marker and no conflict told. A file deleted
    *  on one side and changed on the other is still one. */
   readonly favor?: "theirs" | undefined;
+  /** Writes the tree, the folders in it the merge made and the merged texts, those with markers too, as
+   *  {@link GitRepository.writeObjects} does by default, so that the tree can be read or committed. Nothing is written
+   *  where the answer is `null`. Default `false`. */
+  readonly write?: boolean | undefined;
 }
 
 /** The answer of {@link GitRepository.mergeTree}. */

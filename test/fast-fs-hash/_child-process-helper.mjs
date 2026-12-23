@@ -46,16 +46,21 @@ if (args.mode === "write-same-objects") {
   process.stdout.write("ready");
   readFileSync(0);
   for (const bodies of args.calls) {
-    repository.writeObjectsSync(bodies.map((body) => ({ type: "blob", data: Buffer.from(body) })));
+    repository.writeObjectsSync(
+      bodies.map((body) => ({ type: "blob", data: Buffer.from(body) })),
+      { fresh: args.fresh },
+    );
   }
 }
 
-// Writes packs of new objects into the repository at args.root until killed.
+// Writes packs of new objects into the repository at args.root until killed, or its parent is gone.
 if (args.mode === "write-objects") {
   const repository = new GitRepository({ root: args.root });
-  for (let call = 0; ; ++call) {
+  const parent = process.ppid;
+  for (let call = 0; process.ppid === parent; ++call) {
     repository.writeObjectsSync(
       [0, 1, 2, 3].map((i) => ({ type: "blob", data: Buffer.alloc(4 << 20, `${call} ${i} `) })),
+      { fresh: true },
     );
   }
 }
@@ -91,15 +96,16 @@ if (args.mode === "lock-and-hang") {
 if (args.mode === "lock-file") {
   process.channel.unref();
   const onWait = (pid) => process.send({ pid });
-  const lock = await new LockFile(args.path).lock(args.key, { onWait, maxHeldMs: args.maxHeldMs });
+  const { path, key, maxHeldMs } = args;
+  const lock = await new LockFile(path).lock(key, { onWait, maxHeldMs });
   process.send({ state: lock.state });
 }
 
-// Holds the lock `key` and sends the pid of a child that lives as long as the stdin it shares with us.
+// Holds the lock `key` and sends the pid of a child that lives as long as the pipe its maker gave us as descriptor 4.
 if (args.mode === "lock-file-parent") {
   const childProcess = await import("node:child_process");
   const lock = new LockFile(args.path).tryLock(args.key);
-  const started = childProcess.spawn("cat", { stdio: ["inherit", "ignore", "ignore"] });
+  const started = childProcess.spawn("cat", { stdio: [4, "ignore", "ignore"] });
   if (lock.state === "held") {
     process.send(started.pid);
   }

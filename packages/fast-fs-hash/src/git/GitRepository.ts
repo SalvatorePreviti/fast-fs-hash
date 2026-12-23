@@ -159,7 +159,7 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
   "absent",
 ];
 
-type NativeGitAnswer = string | Buffer | NativeGitDiffRecords | null;
+type NativeGitAnswer = string | Buffer | NativeGitDiffRecords | NativeGitWriteFailure | null;
 
 /** Whether a call's answer is a handle to ask again on (GitRepository's #ask), not the answer itself. */
 function isHandle(answer: NativeGitAnswer | NativeGitRepository): answer is NativeGitRepository {
@@ -1486,14 +1486,17 @@ export class GitRepository {
    * or tag may name objects of the same call, in any order, or of none: whether they are there is not checked, only its
    * form is, and its bytes are stored as given.
    *
-   * For now it is for a repository the caller has just made, such as a test's fixture: say so by `{ fresh: true }`,
-   * which keeps this form once the default is one for a repository in use. In one people work in, each call of three
-   * new objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
-   * `core.sharedRepository` is not followed; and no write waits for the disk, so that a power cut may lose or damage
-   * what was written just before. An object no ref leads to is deleted by git's upkeep after two weeks, as ever.
+   * It is written as git does in a repository in use: each new object as a file, or all as one pack from as many on as
+   * `fetch.unpackLimit` or `transfer.unpackLimit` says (100), synced as `core.fsync` and `core.fsyncMethod` say, with
+   * the modes of `core.sharedRepository`. By default a pack is synced and a file of its own is not, so such an object
+   * is no safer in a power cut than git's own. One already there is only made young, so that git's upkeep, which
+   * deletes an object no ref leads to after two weeks, starts to count anew; it is written again where it cannot be
+   * made young, or where a power cut left its file empty or its pack cut. With `{ fresh: true }` a repository just
+   * made, such as a test's fixture, is written quicker, none of that followed.
    *
-   * Each file appears whole or not at all: where the process ends half way, git reads all it had, and passes over what
-   * is left behind. `null` where git finds no repository or only git can read it: then nothing is written.
+   * Each file appears whole or not at all: blobs, then trees, commits and tags, those of a type in the order given.
+   * Where the process ends half way, git reads all it had, and passes over what is left behind. `null` where git finds
+   * no repository, refuses its config or only git can read it: then nothing is written.
    * @throws TypeError, before anything is written, for an object `git hash-object` refuses (a tree out of order, a
    *  commit without its author), one over 1 GiB, data that is no `Uint8Array`, or a `fresh` that is no boolean.
    * @throws Error with the system's `code` (`"ENOSPC"`, `"EACCES"`) where a file cannot be written: some of the
@@ -1564,33 +1567,38 @@ export class GitRepository {
    * tree's, the answer is `null`, though git would delete it; so it is of a file or a link put where the index lists a
    * submodule, in the way or not.
    *
-   * `null` is for git to do: nothing was changed. It is the answer for a file to write whose `filter` attribute names
-   * one the config has, `core.fileMode` or `core.symlinks` false, `core.ignoreStat`, `index.maxPathLen`, a sparse
-   * checkout, a hook `post-index-change`, a submodule, or a folder holding one, that becomes a file, any under
-   * `submodule.recurse`, a changed file marked assume-unchanged or skip-worktree that is to become another or to go
-   * (git refuses it), a replaced object, one gone that a partial clone may fetch, a repository inside a folder to
-   * write in, and names git refuses or that may be one file on disk (on macOS any name that is not ASCII); where
-   * `root` is below the work tree's top, or not the top the config names; and on Windows.
+   * `null` is for git to do: nothing was changed. It is the answer for a file to write by a `filter` whose `smudge` or
+   * `process` {@link GitRepositoryOptions.filters} does not let start (or a `clean`, where that alone tells whether
+   * the file changed), or that is `required` and has neither, `core.fileMode` or `core.symlinks` false,
+   * `core.ignoreStat`, `index.maxPathLen`, a sparse checkout, a hook `post-index-change`, a submodule, or a folder
+   * holding one, that becomes a file, any under `submodule.recurse`, a changed file marked assume-unchanged or
+   * skip-worktree that is to become another or to go (git refuses it), a replaced object, one gone that a partial
+   * clone may fetch, a repository inside a folder to write in, and names git refuses or that may be one file on disk
+   * (on macOS any name that is not ASCII); where `root` is below the work tree's top, or not the top the config names;
+   * and on Windows.
    *
    * A file the tree does not have that the system will not delete stays, untracked, and the call goes on, as git's.
    *
    * It is for a repository the caller has just made, such as a test's fixture. No other program may change the work
-   * tree meanwhile, and no write waits for the disk.
+   * tree meanwhile, and no write waits for the disk. A process that ends meanwhile, by a signal or `process.exit()`,
+   * leaves `.git/index.lock`, as any writer killed: delete it. A worker thread that ends leaves none.
    * @throws TypeError, before anything is changed, where `tree` is no tree of the repository.
    * @throws Error with the `code` `"EEXIST"`, before anything is changed, where the index is locked, `"ENOENT"` where
    *  its folder is not there; with the system's where a file cannot be written half way: as with git, the files done so
    *  far stay so under the index of before, and git's own `read-tree --reset -u` finishes the work.
+   * @throws Error with the `code` `"EIO"`, half way too, where a filter that is `required` fails, or the `process` of
+   *  any breaks git's protocol: git fails there as well.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists), an object the tree names that is gone too: before anything is changed,
    *  but for a blob in a pack whose head alone reads, met half way.
    */
   public async resetWorkTree(tree: string): Promise<true | null> {
-    return wrote(this.#told("resetWorkTree", await gitReset(this.#native, treeId(tree)))) === null ? null : true;
+    return wrote(this.#told("resetWorkTree", await this.#ask(gitReset, treeId(tree)))) === null ? null : true;
   }
 
   /** {@link resetWorkTree} on the JS thread. */
   public resetWorkTreeSync(tree: string): true | null {
-    return wrote(this.#told("resetWorkTree", gitResetSync(this.#native, treeId(tree)))) === null ? null : true;
+    return wrote(this.#told("resetWorkTree", this.#askSync(gitResetSync, treeId(tree)))) === null ? null : true;
   }
 
   /**
@@ -1631,7 +1639,8 @@ export class GitRepository {
 
   /**
    * The tree a merge of `theirs` into `ours` gives, as `git merge-tree --write-tree` works it out, and the paths in
-   * conflict. No ref, index or file of the work tree changes, and nothing is written.
+   * conflict. No ref, index or file of the work tree changes. The tree's id may name no object of the repository, as
+   * nothing is written unless `write` asks for it.
    *
    * `ours` and `theirs` are each a commit, by any name {@link resolve} takes (a branch, an id, `HEAD~2`; one starting
    * with a dash too), merged from their merge base. With `base` the merge starts from that, and each of the three may
@@ -1647,12 +1656,15 @@ export class GitRepository {
    * - for a text both sides changed: a `merge` attribute that names a driver, `union` or `binary` too,
    *   `merge.default`, `merge.renormalize`, and `merge.conflictStyle` other than `merge` where it conflicts;
    * - a path in conflict that is no UTF-8;
+   * - with `write`, a config {@link writeObjects} is `null` for, or a merged text of about 1 GiB or more;
    * - a tree git would refuse or write otherwise: out of order, a name twice, an entry of the null id, and a folder one
    *   side alone changed whose own entries have modes of old git (`100664`) or an empty folder.
    *
    * Below such a folder only what its side changed is read, and only where that side lacks a file or folder of the
    * base, as git goes there for one renamed: runs beside git found no other case.
-   * @throws TypeError when `ours`, `theirs` or `base` is no string, or `favor` is not `"theirs"`.
+   * @throws TypeError when `ours`, `theirs` or `base` is no string, `favor` is not `"theirs"`, or `write` is no
+   *  boolean.
+   * @throws Error with `write`, as {@link writeObjects} with the system's `code`, where a file cannot be written.
    * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    *
@@ -1974,7 +1986,8 @@ export class GitRepository {
     objects: readonly GitNewObject[],
     options: GitWriteObjectsOptions | undefined,
   ): NativeGitWriteObjects {
-    if (typeof (options?.fresh ?? false) !== "boolean") {
+    const fresh = options?.fresh ?? false;
+    if (typeof fresh !== "boolean") {
       throw new TypeError("writeObjects: fresh must be a boolean");
     }
     const types: number[] = [];
@@ -1996,7 +2009,7 @@ export class GitRepository {
     if (gone !== -1) {
       throw new TypeError(`writeObjects: objects[${gone}]: the buffer of data is detached`);
     }
-    return [this.#native, types, bodies];
+    return [this.#native, types, bodies, fresh];
   }
 
   #newIndexArgs(from: string | readonly GitNewIndexEntry[]): NativeGitWriteIndex {
@@ -2038,7 +2051,11 @@ export class GitRepository {
     if (favor !== undefined && favor !== "theirs") {
       throw new TypeError('mergeTree: favor must be "theirs"');
     }
-    return [this.#native, ours, theirs, base, favor === "theirs"];
+    const write = options?.write ?? false;
+    if (typeof write !== "boolean") {
+      throw new TypeError("mergeTree: write must be a boolean");
+    }
+    return [this.#native, ours, theirs, base, favor === "theirs", write];
   }
 
   #logRecordsArgs(options: GitLogRecordsOptions<GitLogField> | undefined, fields: number): NativeGitLog {

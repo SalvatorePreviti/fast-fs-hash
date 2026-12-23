@@ -579,9 +579,9 @@ namespace fast_fs_hash {
     bool told = false;
   };
 
-  /** (handle, types[], bodies[]); types: GIT_OBJECT_* */
+  /** (handle, types[], bodies[], fresh); types: GIT_OBJECT_* */
   struct GitWriteObjectsCall : GitWriteCall {
-    explicit GitWriteObjectsCall(const Napi::CallbackInfo & info) {
+    explicit GitWriteObjectsCall(const Napi::CallbackInfo & info) : fresh(arg_true_(info[3])) {
       const auto types = info[1].As<Napi::Array>();
       const auto bodies = info[2].As<Napi::Array>();
       this->objects.resize(types.Length());
@@ -601,14 +601,15 @@ namespace fast_fs_hash {
     }
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
-      this->told = git_write_objects_run(repository, this->objects, this->answer);
+      this->told = git_write_objects_run(repository, this->objects, this->fresh, this->answer);
     }
 
     std::vector<GitNewObject> objects;
+    bool fresh;
   };
 
-  /** (handle, ours, theirs, base or undefined, favorTheirs) → GitWriteCall's, its string the tree's id, then each path
-   *  in conflict after a NUL */
+  /** (handle, ours, theirs, base or undefined, favorTheirs, write) → GitWriteCall's, its string the tree's id, then
+   *  each path in conflict after a NUL */
   struct GitMergeTreeCall : GitWriteCall {
     static const char * refusal(const Napi::CallbackInfo & info) { return git_revisions_refusal_<0, 2>(info); }
 
@@ -617,7 +618,8 @@ namespace fast_fs_hash {
       theirs(git_text_(info[2])),
       base(git_text_(info[3])),
       based(info[3].IsString()),
-      favorTheirs(arg_true_(info[4])) {}
+      favorTheirs(arg_true_(info[4])),
+      writes(arg_true_(info[5])) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) { this->told = this->merge_(repository); }
 
@@ -626,6 +628,7 @@ namespace fast_fs_hash {
     const std::string base;
     const bool based;
     const bool favorTheirs;
+    const bool writes;
 
    private:
     using Oid = GitTreeMerge::Oid;
@@ -639,6 +642,10 @@ namespace fast_fs_hash {
       if (settings == nullptr) {
         return false;
       }
+      const std::optional<GitWriteForm> form = this->writes ? git_form_to_write_(*settings) : GIT_FRESH_FORM;
+      if (!form) {
+        return false;
+      }
       GitNameComposer composer(settings->config.precomposeUnicode);
       Oid trees[3];  // the base's, ours and theirs
       if (
@@ -648,7 +655,7 @@ namespace fast_fs_hash {
         return false;
       }
       const GitMergeMarks marks{.ours = this->ours, .theirs = this->theirs, .favorTheirs = this->favorTheirs};
-      GitTreeMerge merge(repository, git.opened(), settings, marks);
+      GitTreeMerge merge(repository, git.opened(), settings, marks, this->writes);
       Oid tree{};
       if (!merge.run(trees[0], trees[1], trees[2], tree)) {
         return false;
@@ -656,6 +663,9 @@ namespace fast_fs_hash {
       git_append_hex_(this->answer.ids, tree.data(), git.objects().oidSize());
       for (const std::string & path : merge.conflicts) {
         this->answer.ids.append(1, '\0').append(path);
+      }
+      if (this->writes) {
+        git_write_each_(git.objects(), merge.made, *form, false, this->answer);
       }
       return true;
     }
@@ -714,6 +724,8 @@ namespace fast_fs_hash {
 
   /** (handle, tree) */
   struct GitResetCall : GitWriteCall {
+    static constexpr bool RETRIES = true;  // git_retries_
+
     explicit GitResetCall(const Napi::CallbackInfo & info) : id(info[1].As<Napi::String>().Utf8Value()) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
@@ -723,8 +735,17 @@ namespace fast_fs_hash {
     std::string id;
   };
 
+  static Napi::Value bindGitSyncsForTests(const Napi::CallbackInfo & info) {
+    const auto syncs = Napi::Array::New(info.Env(), std::size(git_syncs_));
+    for (uint32_t i = 0; i < std::size(git_syncs_); ++i) {
+      syncs.Set(i, git_syncs_[i].load(std::memory_order_relaxed));
+    }
+    return syncs;
+  }
+
   static void git_history_exports(Napi::Object & exports) {
     using For = GitRevisions::For;
+    exports.Set("gitSyncsForTests", Napi::Function::New(exports.Env(), bindGitSyncsForTests));
     git_export_<GitHistoryCall<git_resolve_call_, GIT_REV_PARSE>>(exports, "gitResolve");
     git_export_<GitReadCall>(exports, "gitRead");
     git_export_<GitWriteObjectsCall>(exports, "gitWriteObjects");

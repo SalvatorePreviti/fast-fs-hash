@@ -58,7 +58,7 @@
 namespace fast_fs_hash {
 
   /** The environment of the programs git starts, given only once a call met a file one of them must tell, or as
-   *  git_blob_ids_run finds one named in the config: few do, and it is the whole environment. */
+   *  git_blob_ids_run or git_reset_run finds one named in the config: few do, and it is the whole environment. */
   class GitProgramEnv : NonCopyable {
    public:
     /** Each `NAME=value` and a NUL; null where not given yet: the call that met a file a program must tell reports it

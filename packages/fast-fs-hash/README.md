@@ -752,7 +752,7 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 ```
 
 The `env` option (default `process.env`, read at the construction and at `clear()`; what the programs of
-[git filters](#git-filters) get of it, at the first need of one, or the first `blobIds()` where the config names one) is the environment git would run with. `GIT_DIR`,
+[git filters](#git-filters) get of it, at the first need of one, or the first `blobIds()` or `resetWorkTree()` where the config names one) is the environment git would run with. `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REF_STORAGE_FORMAT` (`GIT_REFERENCE_BACKEND` before git 2.98, still read), `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_BASENAME_FACTOR`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
 repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`
@@ -884,13 +884,15 @@ const repository = new GitRepository({
 ```
 
 The reason starts with what stands in the way (`config` and the key where one is known, `attribute`, `index`, `in the way` and the path…); the
-rest of it is for a person or a log, and may change in any release. It is `"unknown"`, never a guess, where the call cannot
-tell: for now, in every method but `writeIndex()` and `resetWorkTree()`. What `onNull` throws goes to
-`process.emitWarning`, and the answer stays `null`.
+rest of it is for a person or a log, and may change in any release. It is `"unknown"`, never a guess, where the call
+cannot tell: for now, in every method but `writeIndex()`, `resetWorkTree()` and, for the config it writes by,
+`writeObjects()` and `mergeTree()` with `write`. What `onNull` throws goes to `process.emitWarning`, and the answer stays
+`null`.
 
 #### Git filters
 
-A file under a `filter` attribute is what `filter.<name>.clean` or `filter.<name>.process` of git's config makes of it.
+A file under a `filter` attribute is what `filter.<name>.clean` or `filter.<name>.process` of git's config makes of it
+(to write one, `filter.<name>.smudge` or that `process`).
 **No such program is started unless you ask**, as a repository's own config can name any command:
 
 ```ts
@@ -908,14 +910,22 @@ in a repository you trust alone.
 after all. In a repository you do not trust, leave the answer unknown and do not ask git. Its ownership check does not
 help there: a repository you unpacked or copied is your own.
 
-With `filters: true`, `blobIds()` starts that program for each such file; `status()`, `changes()` and `diff()` start it as git 2.98 does, for a
-file whose size or time is not the index's (an older `git status` starts none where the size moved), once a
-call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one `process` serves all
-files of a call and ends with it. It is the only thing ever started: no smudge filter, diff driver, `textconv` or hook.
-A filter that fails leaves the file as it is on disk; one of `filter.<name>.required` leaves the question with no
-answer, as git ends there. `diff()` and `changes()` are `null` too where a `process` gives up
-(`status=abort`) and a file it had converted was compared by likeness for a rename, or is too long to be kept (64 MiB a
-call): git reads such a file again, as it is.
+With `filters: true`, `blobIds()` starts that program for each such file; `status()`, `changes()` and `diff()` start
+it as git 2.98 does, for a file whose size or time is not the index's (an older `git status` starts none where the
+size moved), once a call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one
+`process` serves all files of a call and ends with it.
+
+**`filters: true` starts smudge filters too**, not only those that tell whether a file changed: `resetWorkTree()`
+runs `filter.<name>.smudge` once for each file it writes, or one `process` for them all. One that fails leaves the
+file as the repository has it; where `filter.<name>.required` is set, or a `process` breaks git's protocol, the call
+ends there with an error of the code `"EIO"`, the files before it written.
+
+For those questions a filter that fails leaves the file as it is on disk; one of `filter.<name>.required` leaves the
+question with no answer, as git ends there. `diff()` and `changes()` are `null` too where a `process` gives up
+(`status=abort`) and a file it had converted was compared by likeness for a rename, or is too long to be kept (64 MiB
+a call): git reads such a file again, as it is.
+
+Nothing else is ever started: no diff driver, `textconv` or hook.
 
 A program that hangs hangs the call, as it does git; a `…Sync` method waits for it on the JS thread. Each call that waits
 for one keeps a thread of the native pool, of at most 32, from everything else this library does. A program still running
@@ -1153,7 +1163,8 @@ const merged = await repository.mergeTree("main", "feature");
 - A text in conflict is in the tree with git's markers, labelled with the names you gave. `favor: "theirs"`
   (`-X theirs`) takes the lines of `theirs` there; a file deleted on one side and changed on the other stays a conflict.
 - Nothing is written: **the id may name no object of the repository**. It tells whether the merge gives a tree you know,
-  such as the target's own.
+  such as the target's own. To read the tree or commit it, ask with `write: true`: the objects the merge makes are
+  written as `writeObjects()` writes by default, texts with markers too, and none where the answer is `null`.
 - `null` is for git to do: several merge bases or none, a rename the answer hangs on, a file added in a folder the other
   side deleted, a symlink, submodule or binary file changed on both sides, a file against a folder, a `merge` driver,
   `merge.default`, `merge.renormalize`, conflicts under another `merge.conflictStyle`, and trees of old git with modes
@@ -1173,13 +1184,18 @@ const [tree] = repository.writeObjectsSync([{ type: "tree", data: entry }])!;
 - `data` is stored byte for byte. What `git hash-object` refuses (a tree out of order, a commit without its author, an
   entry macOS or Windows may take for `.git`) and an object over 1 GiB throw a `TypeError` before anything is written. Whether the objects a tree, commit or tag names
   are there is not checked: they may come in the same call, in any order.
-- One or two new objects are a file each; three or more are one pack, two files, a new pack begun past 64 MiB.
+- It writes as git does in a repository in use: a file for each new object, or one pack from `fetch.unpackLimit` or
+  `transfer.unpackLimit` (100) on, synced as `core.fsync` and `core.fsyncMethod` say, with `core.sharedRepository`'s
+  modes. By default git syncs a pack and not a file of one object, which a power cut may then lose; so here.
+- An object already there, in a pack or an alternate too, is not written but made young, as git's upkeep deletes one no
+  ref leads to once it is two weeks old. It is written again where it cannot be made young (another user's file, a cruft
+  pack), or where a power cut left its file empty or its pack cut.
+- `{ fresh: true }` is for a repository you have just made, such as a test's fixture: three new objects or more are one
+  pack, two files, nothing waits for the disk, and that config is not followed. In a repository in use many small packs
+  would pile up.
+- A pack ends past 64 MiB, and another begins.
 - A file that cannot be written throws an `Error` with the system's `code`; the call may be made again. Where the process
   is killed half way, git reads all it had.
-- For now it is for a repository you have just made, such as a test's fixture: say so with `{ fresh: true }`, which keeps
-  this quick form once the default is one for a repository in use. In one people work in, many small packs may
-  pile up until git's upkeep joins them, `core.sharedRepository` is not followed, and a power cut may lose or damage what
-  was written just before, as no write waits for the disk.
 
 #### Git index written
 
@@ -1197,8 +1213,8 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 - Write the objects first: an entry whose blob is not in the repository throws a `TypeError` before anything is written,
   as does a path git refuses. A submodule's commit need not be there. Where a tree, one of a folder in it or
   an entry's blob is gone that a partial clone may fetch, the answer is `null` and nothing is written.
-- For now it is for a repository you have just made, as `writeObjects()` is: a sparse checkout is not
-  followed, and a file only a filter's program can tell looks changed until `git status` or
+- For now it is for a repository you have just made: a sparse checkout is not followed, and a file only a filter's
+  program can tell looks changed until `git status` or
   `git update-index --refresh` has asked it.
 
 #### Git work tree reset
@@ -1219,17 +1235,23 @@ if (repository.resetWorkTreeSync(commit) === null) {
 - Of a submodule, only its folder is made, and removed where empty: what it holds is never changed. A file or a link
   put in its place gives `null`.
 - A file marked skip-worktree that is the tree's by the index is left as it is, as by git: a change of it stays.
-- `null`, with nothing changed, for a file whose filter the config has, submodules under `submodule.recurse` or that
-  become a file, as a folder holding one, a sparse checkout, a `post-index-change` hook, `core.ignoreStat`, a changed
-  file marked assume-unchanged or skip-worktree that would be replaced or deleted, replaced objects, names that may
-  be one file on disk (on macOS any that is not ASCII); where an object is gone that a partial clone may fetch; where
-  `root` is below the work tree's top; and always on Windows.
+- `null`, with nothing changed, for a file whose filter has a `smudge` or a `process` and `filters` is not `true` (or
+  a `clean` alone, where only that can tell whether the file changed), or is `required` and has neither, submodules
+  under `submodule.recurse` or that become a file, as a folder holding one, a sparse checkout, a `post-index-change`
+  hook, `core.ignoreStat`, a changed file marked assume-unchanged or skip-worktree that would be replaced or deleted,
+  replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an object is gone that
+  a partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
 - [`onNull`](#git-why-null) tells which of these it was.
 - An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`, an object the tree
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an
-  `Error` with its `code`: the files done so far stay, the index is the one of before, as git leaves them.
+  `Error` with its `code`: the files done so far stay, the index is the one of before, as git leaves them. So does,
+  with the code `"EIO"`, a filter that is `required` and fails, or any whose `process` breaks git's protocol: git fails
+  there too, so mend the filter first.
+- A process that ends meanwhile, by a signal or `process.exit()`, leaves `.git/index.lock`, as any writer killed:
+  delete it, or the next call throws `"EEXIST"`. A smudge filter's program can make that a long while. A worker thread
+  that ends leaves none.
 - A file the tree does not have that the system will not delete stays, untracked, and the call goes on, as git's does.
-- It is for a repository you have just made, as `writeObjects()` is, with no other program changing the tree meanwhile.
+- It is for a repository you have just made, with no other program changing the tree meanwhile.
 
 #### Git pathspecs
 
@@ -2957,48 +2979,69 @@ import { LockFile } from "fast-fs-hash";
 
 const locks = new LockFile("/path/to/data/locks");
 
-const lock = await locks.lock("settings", { timeoutMs: 5_000 });
+const lock = await locks.lock("settings", { timeoutMs: 5_000 }); // held, or this throws
 try {
-  if (lock.state === "busy") {
-    throw new Error("another process is changing the settings");
-  }
-  // "held": change them. "unavailable": change them too, without a lock
+  // change the settings
 } finally {
   lock.release();
 }
 ```
 
-A lock never throws for what it meets, it says it in `lock.state`:
+| API                                   | Description                                                                                       |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `new LockFile(path)`                  | Touches no file yet. The first lock makes the file, and the folders it lacks with mode `0700`.    |
+| `await locks.lock(key, options?)`     | Waits its turn and gives the lock, held, or throws. No thread of the pool is kept while it waits. |
+| `locks.lockSync(key, options?)`       | The same, blocking this thread. Refused at once for a lock this thread has itself.                |
+| `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` of one file never deadlock.             |
+| `await locks.run(key, options?, fn)`  | Calls `fn(lock)` with the lock, frees it however `fn` ends, and gives what `fn` gives.            |
+| `locks.tryLock(key, options?)`        | One look, synchronous. Never throws for a lock it cannot have: look at `lock.state`.              |
+| `locks.holder(key)`                   | The pid of a process that has the lock, or `null`. Takes nothing.                                 |
+| `locks.waits(pid)`                    | Whether that process waits for any lock of the file. Takes nothing.                               |
+| `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block.      |
 
-| `state`         | Meaning                                                                                                            |
-| --------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `"held"`        | It is yours, until you release it or your thread or process ends.                                                  |
-| `"busy"`        | Another has it, or the wait timed out.                                                                             |
-| `"unavailable"` | No lock can be had: a missing folder, a file you may not write, a disk without locks. `lock.error` has the `code`. |
-| `"released"`    | It was held, and you released it.                                                                                  |
-| `"expired"`     | It was held, and freed at the end of its `maxHeldMs`.                                                              |
-
-| API                                   | Description                                                                                  |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `new LockFile(path)`                  | Touches no file yet.                                                                         |
-| `locks.tryLock(key, options?)`        | One look, synchronous.                                                                       |
-| `await locks.lock(key, options?)`     | Waits its turn. No thread of the pool is kept, however many wait.                            |
-| `locks.lockSync(key, options?)`       | Waits, blocking this thread. `"busy"` at once for a lock this thread has itself.             |
-| `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` of one file never deadlock.        |
-| `await locks.run(key, options?, fn)`  | Calls `fn(lock)`, frees the lock however `fn` ends, and gives what `fn` gives.               |
-| `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block. |
-
-`run` calls `fn` **without** the lock too, when it is busy after `timeoutMs` or unavailable: look at
-`lock.state` there.
+A **key** is any string, or `{ path }` for a lock on a path: one lock under every spelling of the path's folder,
+whether the file is there or not, and no file is made there. The folder itself must be there, else the lock is
+`"unavailable"` (`"ENOENT"`), and must stay while the lock is held: lock nothing by a path in a folder that is deleted
+and made anew meanwhile, as a build's output.
 
 ```ts
-await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
+using lock = locks.tryLock({ path: "data/report.json" });
+if (lock.state === "held") {
+  await writeReport();
+} else {
+  console.log(`process ${locks.holder({ path: "data/report.json" })} is at it`);
+}
+```
+
+`lock`, `lockSync`, `lockAll` and `run` throw a **`FileLockError`** when they end without the lock. `error.code` says
+why, and `error.state` is the state the lock would have:
+
+| `code`                      | `state`         | Meaning                                                                                                                                              |
+| --------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"ETIMEDOUT"`               | `"busy"`        | Another still had it after `timeoutMs`.                                                                                                              |
+| `"ABORT_ERR"`               | `"busy"`        | Its `signal` ended the wait; `error.cause` is the signal's reason.                                                                                   |
+| `"EDEADLK"`                 | `"busy"`        | `lockSync` of a lock this very thread has.                                                                                                           |
+| the system's, as `"EACCES"` | `"unavailable"` | No lock can be had: a lock file you may not write, a disk without locks, a `{ path }` whose folder is missing. `error.cause` has the system's error. |
+
+With `orState: true` they give the lock in that state in place of throwing, as `tryLock` does: for a caller that goes on
+without it. `run` then calls `fn` without the lock too.
+
+```ts
+await locks.run("index", { timeoutMs: 1_000, orState: true }, async (lock) => {
   if (lock.state === "busy") {
     return; // another process is at it
   }
-  await rebuildIndex();
+  await rebuildIndex(); // "held", or "unavailable": without a lock
 });
 ```
+
+| `state`         | Meaning                                                                        |
+| --------------- | ------------------------------------------------------------------------------ |
+| `"held"`        | It is yours, until you release it or your thread or process ends.              |
+| `"busy"`        | Another has it, or the wait for it ended first.                                |
+| `"unavailable"` | No lock can be had; `lock.error` says why. It tells nothing of another holder. |
+| `"released"`    | It was held, and you released it.                                              |
+| `"expired"`     | It was held, and freed at the end of its `maxHeldMs`.                          |
 
 | Option      | Of                                   | Default | Description                                                                            |
 | ----------- | ------------------------------------ | ------- | -------------------------------------------------------------------------------------- |
@@ -3006,14 +3049,23 @@ await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
 | `maxHeldMs` | all                                  | `-1`    | Frees the lock after this long, its state then `"expired"`. `-1`: no limit.            |
 | `timeoutMs` | `lock`, `lockSync`, `lockAll`, `run` | `-1`    | How long to wait: `-1` for ever, `0` not at all.                                       |
 | `onWait`    | `lock`, `lockSync`, `lockAll`, `run` |         | Called once before a wait, with the pid of the holder, or `null` when it is not known. |
-| `signal`    | `lock`, `lockAll`, `run`             |         | Ends the wait: the promise rejects with the signal's reason, and nothing is held.      |
+| `orState`   | `lock`, `lockSync`, `lockAll`, `run` | `false` | Gives the lock's state in place of throwing.                                           |
+| `signal`    | `lock`, `lockAll`, `run`             |         | Ends the wait.                                                                         |
 
 ### File Locks notes
 
-- Callers share a lock when they give the same file and the same key. For a lock on a path, give its real path.
+- Callers share a lock when they give the same file and the same key.
+- A `{ path }` is told by its folder's device and inode numbers and its base name as written. So `A` and `a` are two
+  locks also where the disk takes them for one name, and on a network disk two machines may not share the lock.
+- **The folder of a `{ path }` must stay while its lock is held**: once it is deleted, moved or replaced and made anew,
+  the same path is another lock, and a second process has it too.
 - **Never delete, move or replace the lock file, nor its folder, while a lock in it is held**: who takes one after that
   takes it in a new file. So keep it out of folders that are swept, and on a local disk.
 - A lock guards nothing by itself: a write needs none, and goes on working where none can be had.
+- What `holder` and `waits` answer may be over by the time you read it: they are for messages and for telling a wait
+  from a hang. `holder` gives this process's own pid when any thread or `LockFile` of it has the lock.
+- `holder` gives the process that took the lock. A child given its open lock file (by `stdio`, or forked with no exec)
+  keeps the lock when that process ends, and the pid stays the first one's. Children that Node starts are given none.
 - **`maxHeldMs` is a timer of the holder's own thread**; no other process ever frees a lock. A thread that does not
   return to its event loop keeps the lock past that time. A `state` read as `"held"` holds for the synchronous code
   after it, but an asynchronous write under way when the time ends goes on without the lock.
@@ -3024,7 +3076,7 @@ await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
   waiting.
 - `lockAll` takes its keys in one order, the same for every caller. Two of them nested, on two lock files, can deadlock.
 - To wait until a lock is free without keeping it, take it `shared` and release it.
-- On Windows and FreeBSD every lock is `"unavailable"` for now, with the code `"ENOTSUP"`.
+- On Windows and FreeBSD no lock can be had for now, the code being `"ENOTSUP"`, and `holder` gives `null`.
 
 ---
 

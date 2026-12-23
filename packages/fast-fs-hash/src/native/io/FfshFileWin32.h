@@ -653,6 +653,9 @@ namespace fast_fs_hash {
     /** Puts the bytes written so far on the disk, so that no rename of the file comes before them. */
     bool barrier() noexcept { return ::FlushFileBuffers(this->get_handle()) != 0; }
 
+    /** Waits until the bytes written so far are on the disk, `full` or not. */
+    bool sync(bool /*full*/) noexcept { return this->barrier(); }
+
     /** Close a raw fd. */
     static inline void close_fd(int f) noexcept { ::_close(f); }
 

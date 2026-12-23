@@ -411,15 +411,7 @@ namespace fast_fs_hash {
         if (whole && git_load32_(bytes + 4) != 2 && git_load32_(bytes + 4) != 3) {
           return;  // of a version git does not write: only git can tell what it holds
         }
-        if (
-          !whole ||
-          (this->indexed_.load(std::memory_order_acquire) &&  // the .idx names the pack it was made for
-           std::memcmp(
-             bytes + map.size() - this->oidSize_,
-             this->index_.data() + this->index_.size() - (2 * this->oidSize_),
-             this->oidSize_
-           ) != 0)
-        ) [[unlikely]] {
+        if (!whole || (this->indexed_.load(std::memory_order_acquire) && !this->isIndexed_(map))) [[unlikely]] {
           this->damaged_.store(there && !this->failed(), std::memory_order_release);  // cut short, or another's
           return;
         }
@@ -427,6 +419,15 @@ namespace fast_fs_hash {
       });
       const size_t size = this->data_.size();
       return {reinterpret_cast<const char *>(this->data_.data()), size == 0 ? 0 : size - this->oidSize_};
+    }
+
+    /** Whether the pack's file, as it is now and not as data() may have it from before, starts as a pack and ends as
+     *  its .idx says. */
+    bool stands() {
+      const bool indexed = this->hasIndex();
+      const FileMap map(this->stem_ + ".pack");
+      return map.size() >= 12 + this->oidSize_ && std::memcmp(map.data(), "PACK", 4) == 0 &&
+        (!indexed || this->isIndexed_(map));
     }
 
     /** Whether the .idx reads as one (gitformat-pack(5), version 2, or 1: each id after its offset); where not,
@@ -505,6 +506,12 @@ namespace fast_fs_hash {
     std::string indexPath() const { return this->stem_ + ".idx"; }
 
    private:
+    /** Whether `map`, of the pack, ends in the checksum the .idx, read, names: it is the pack that was made for. */
+    bool isIndexed_(const FileMap & map) const noexcept {
+      const uint8_t * const named = this->index_.data() + this->index_.size() - (2 * this->oidSize_);
+      return std::memcmp(map.data() + map.size() - this->oidSize_, named, this->oidSize_) == 0;
+    }
+
     static constexpr size_t FANOUT = size_t{256} * 4;
 
     /** `there`: whether the file is there, one that does not map now included. */
@@ -1662,6 +1669,22 @@ namespace fast_fs_hash {
 
     bool isEmptyTree(const uint8_t * oid) const noexcept {
       return std::memcmp(oid, this->emptyTree_(), this->oidSize_) == 0;
+    }
+
+    /** Whether `takes`(path, pack) is true of a file with a copy of `oid`, itself and not what replaces it: the loose
+     * one of each folder, its pack null, which may not be there, then each pack that lists it. */
+    template <typename Takes>
+    bool heldBy(const uint8_t * oid, const Takes & takes) {
+      const bool loose = std::ranges::any_of(this->folders_, [&](const Folder & folder) {
+        return takes(this->loosePath_(folder, oid), nullptr);
+      });
+      if (loose) {
+        return true;
+      }
+      this->needPacks_();
+      return this->packs_->find(oid, [&](GitPack & pack, uint64_t /*offset*/) {
+        return takes(pack.path(), &pack);
+      });
     }
 
     /** The objects folders, the repository's own first. */
