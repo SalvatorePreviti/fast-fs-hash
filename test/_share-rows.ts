@@ -7,13 +7,14 @@ type GlobTestFiles = TestProject["globTestFiles"];
 /** The end of the name a share of a file's rows is listed by: which, and of how many. */
 export const SHARE = /\?rows=(\d+)of(\d+)$/;
 
-/** The processes the rows of a git test file are shared among: they wait for git and the disk, one after another. */
+/** The processes the rows of a {@link SHARED} test file are shared among: they wait for git, for the disk and for its
+ *  events, one after another. */
 const SHARES = Math.min(8, availableParallelism());
 
-const SHARED = /\/git-[^/]*\.test\.ts$/;
+const SHARED = /\/(git-[^/]*|watcher-(git-[^/]*|flush|ignore|presence))\.test\.ts$/;
 
-/** Lists a git test file once a share, as `<file>?rows=<share>of<shares>`, whose rows _rows-runner.ts keeps. Not in a
- *  sequencer: a tool running Vitest through its API is given the modules as they run. */
+/** Lists each {@link SHARED} test file once a share, as `<file>?rows=<share>of<shares>`, whose rows _rows-runner.ts
+ *  keeps. Not in a sequencer: a tool running Vitest through its API is given the modules as they run. */
 export function shareRows(): Vite.Plugin & { configureVitest(context: VitestPluginContext): void } {
   return {
     name: "share-rows",
@@ -29,7 +30,8 @@ export function shareRows(): Vite.Plugin & { configureVitest(context: VitestPlug
   };
 }
 
-/** `globTestFiles`, the git test files among its answer in shares unless `whole`; a filter may name a share. */
+/** `globTestFiles`, the {@link SHARED} test files among its answer in shares unless `whole`; a filter may name a
+ *  share. */
 export function listShares(globTestFiles: GlobTestFiles, whole: boolean): GlobTestFiles {
   return async (filters = []) => {
     const asked = filters.map((filter) => {

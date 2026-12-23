@@ -20,6 +20,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-
 import { FORMATS } from "./_git-cases";
 import { gitIs } from "./_git-version";
 import { keeper, madeIn } from "./_kept";
+import { KeptGit } from "./_kept-git";
 import { readGit, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
@@ -48,7 +49,8 @@ Object.assign(ENV, {
 
 const git = (cwd: string, args: readonly string[], input?: string | Buffer) => runGit(cwd, args, { env: ENV, input });
 
-const { kept, shared } = keeper(import.meta.filename);
+const { kept, next, shared, copied, keepAnswers, answers } = keeper(import.meta.filename);
+const keptGit = new KeptGit(TMP_DIR, answers);
 let seq = 0;
 
 function init(...args: readonly string[]): string {
@@ -86,8 +88,8 @@ function commitAll(dir: string): void {
 
 const lines = (list: Buffer | null) => list && list.toString().split("\0");
 
-/** What git prints for the same options, an item per entry and an empty one. Not through `git -c`, which would hand the
- *  commands git status runs a config of their own, so not by runGit. */
+/** What git prints for the same options, an item per entry and an empty one, kept where `dir` is a kept fixture. Not
+ *  through `git -c`, which would hand the commands git status runs a config of their own, so not by runGit. */
 function printed(
   dir: string,
   { untracked = "normal", folders = [], ignoreSubmodules }: GitChangesOptions = {},
@@ -95,7 +97,8 @@ function printed(
 ): string[] {
   const args = ["--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", `--untracked-files=${untracked}`];
   const submodules = ignoreSubmodules === undefined ? [] : [`--ignore-submodules=${ignoreSubmodules}`];
-  return lines(readGit(dir, [...args, ...submodules, "--", ...folders], { env }))!;
+  const all = [...args, ...submodules, "--", ...folders];
+  return lines(answers(dir) === undefined ? readGit(dir, all, { env }) : keptGit.run(dir, all, undefined, env))!;
 }
 
 const changed = (dir: string, options?: GitChangesOptions, env = ENV) =>
@@ -470,15 +473,15 @@ describe.each(FORMATS)("GitRepository.changes: %s", (name, format) => {
 });
 
 describe("GitRepository.changes: submodules", () => {
-  let dir: string;
+  /** A kept repository with submodules in every state. */
+  const submodules = () => shared("submodules", makeSubmodules);
 
-  const commitIn = (name: string) => git(join(dir, name), ["commit", "-qam", "c", "--allow-empty"]);
-
-  beforeAll(() => {
+  function makeSubmodules(): string {
+    const commitIn = (name: string) => git(join(dir, name), ["commit", "-qam", "c", "--allow-empty"]);
     const module = init();
     put(module, { file: "1\n", "in/file": "1\n" });
     commitAll(module);
-    dir = init();
+    const dir = init();
     const embed = (...names: readonly string[]) => {
       for (const name of names) {
         cpSync(module, join(dir, "sub", name), { recursive: true });
@@ -520,9 +523,11 @@ describe("GitRepository.changes: submodules", () => {
     if (!isWindows) {
       symlinkSync("moved", join(dir, "sub/becomes-link"));
     }
-  });
+    return dir;
+  }
 
   it.each(MODES)("prints what git status does with untracked files: %s", async (untracked) => {
+    const dir = submodules();
     const expected = printed(dir, { untracked });
     expect(changed(dir, { untracked })).toEqual(expected);
     // Variables that name the one repository, not the submodules'
@@ -572,6 +577,7 @@ describe("GitRepository.changes: submodules", () => {
   });
 
   it("passes over what ignoreSubmodules says of a submodule, whatever is configured", () => {
+    const dir = submodules();
     const all = configured("diff.ignoreSubmodules", "all");
     for (const ignoreSubmodules of ["none", "untracked", "dirty"] as const) {
       for (const untracked of MODES) {
@@ -593,25 +599,31 @@ describe("GitRepository.changes: submodules", () => {
   });
 
   it("answers for a submodule that replaces objects, GIT_NO_REPLACE_OBJECTS set or not", () => {
-    const top = init();
-    const inner = join(top, "sub");
-    const module = init();
-    put(module, { file: "1\n" });
-    commitAll(module);
-    cpSync(module, inner, { recursive: true });
-    commitAll(top);
+    const asMade = kept(() => {
+      const top = init();
+      const module = init();
+      put(module, { file: "1\n" });
+      commitAll(module);
+      cpSync(module, join(top, "sub"), { recursive: true });
+      commitAll(top);
+      return top;
+    });
     const env = { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" };
-    expect(changed(top, {}, env)).toEqual([""]);
+    expect(changed(asMade, {}, env)).toEqual([""]);
 
-    const id = (args: readonly string[]) => git(inner, args).toString().trim();
-    git(inner, ["replace", id(["rev-parse", "HEAD^{tree}"]), id(["mktree"])]);
+    const top = next(asMade, (now) => {
+      const inner = join(now, "sub");
+      const id = (args: readonly string[]) => git(inner, args).toString().trim();
+      git(inner, ["replace", id(["rev-parse", "HEAD^{tree}"]), id(["mktree"])]);
+    });
     expect(printed(top, {}, env)).toEqual([" M sub", ""]); // git unsets the variable for the git it starts there
     expect(changed(top, {}, env)).toEqual([" M sub", ""]);
     expect(printed(top)).toEqual([" M sub", ""]);
     expect(changed(top)).toEqual([" M sub", ""]);
   });
 
-  it("answers for a submodule with no commit, and those config has git pass over", () => {
+  it("answers for a submodule with no commit, and those config has git pass over", async () => {
+    const dir = copied(submodules());
     const modules = join(dir, ".gitmodules");
     const config = join(dir, ".git/config");
     const before = changed(dir);
@@ -625,37 +637,47 @@ describe("GitRepository.changes: submodules", () => {
     ] as const) {
       const held = readFileSync(file, "utf8");
       writeFileSync(file, file.endsWith("HEAD") ? text : held + text);
-      for (const untracked of MODES) {
-        expect(changed(dir, { untracked }), text).toEqual(printed(dir, { untracked }));
-      }
+      await keepAnswers(async () => {
+        for (const untracked of MODES) {
+          expect(changed(dir, { untracked }), text).toEqual(printed(dir, { untracked }));
+        }
+      });
       writeFileSync(file, held);
       expect(changed(dir), text).toEqual(before);
     }
     const inner = join(dir, "sub/all/.git/config");
     writeFileSync(inner, `${readFileSync(inner, "utf8")}[status]\n\tshowUntrackedFiles = bogus\n`);
-    for (const untracked of MODES) {
-      expect(() => printed(dir, { untracked })).toThrow("Invalid untracked files mode");
-      expect(changed(dir, { untracked })).toBeNull();
-    }
+    await keepAnswers(async () => {
+      for (const untracked of MODES) {
+        expect(() => printed(dir, { untracked })).toThrow("Invalid untracked files mode");
+        expect(changed(dir, { untracked })).toBeNull();
+      }
+    });
     rmSync(join(dir, "sub/all"), { recursive: true });
     rmSync(modules);
-    expect(changed(dir)).toEqual(printed(dir));
+    await keepAnswers(async () => expect(changed(dir)).toEqual(printed(dir)));
   });
 
   it("passes over a submodule gone or replaced where config has git do so", () => {
-    const top = init();
-    put(top, { "sub/file": "1\n" });
-    git(join(top, "sub"), ["init", "-q"]);
-    commitAll(join(top, "sub"));
-    commitAll(top);
-    remove(top, "sub");
+    const gone = kept(() => {
+      const top = init();
+      put(top, { "sub/file": "1\n" });
+      git(join(top, "sub"), ["init", "-q"]);
+      commitAll(join(top, "sub"));
+      commitAll(top);
+      remove(top, "sub");
+      return top;
+    });
+    const replaced = next(gone, (top) => put(top, { sub: "1\n" }));
     const ignoring = configured("diff.ignoreSubmodules", "all");
-    for (const letter of ["D", "T"]) {
+    for (const [letter, top] of [
+      ["D", gone],
+      ["T", replaced],
+    ] as const) {
       expect(printed(top)).toEqual([` ${letter} sub`, ""]);
       expect(changed(top)).toEqual([` ${letter} sub`, ""]);
       expect(printed(top, {}, ignoring)).toEqual([""]);
       expect(changed(top, {}, ignoring)).toEqual([""]);
-      put(top, { sub: "1\n" });
     }
   });
 });
