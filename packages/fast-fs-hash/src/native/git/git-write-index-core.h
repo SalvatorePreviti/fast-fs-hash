@@ -216,11 +216,7 @@ namespace fast_fs_hash {
             })) {
           return this->refuse_("an entry of the null id", entry.name);  // git writes no index that holds one
         }
-        GitObject object;
-        if (
-          entry.mode != GIT_MODE_GITLINK &&
-          (!this->opened_.store->readSize(entry.oid.data(), object) || object.type != GIT_OBJECT_BLOB)
-        ) {
+        if (entry.mode != GIT_MODE_GITLINK && this->opened_.store->typeOf(entry.oid.data()) != GIT_OBJECT_BLOB) {
           return this->refuse_("an entry whose blob is not in the repository", entry.name);
         }
         last = name;

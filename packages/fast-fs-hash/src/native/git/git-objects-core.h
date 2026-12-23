@@ -1060,22 +1060,10 @@ namespace fast_fs_hash {
         }
         const bool whole = type >= GIT_OBJECT_COMMIT && type <= GIT_OBJECT_TAG;
         if (sizeOnly && whole) {
-          out = GitObject{.size = static_cast<size_t>(size)};
+          out = GitObject{.size = static_cast<size_t>(size), .type = type};
           return true;
         }
-        uint64_t base = GitPack::NOT_HERE;
-        if (type == GIT_PACKED_OFS_DELTA) {
-          uint64_t back = 0;
-          if (git_next_offset_(at, end, back) && back != 0 && back < offset) [[likely]] {
-            base = offset - back;
-          }
-        } else if (type == GIT_PACKED_REF_DELTA) {
-          if (static_cast<size_t>(end - at) < this->oidSize_) [[unlikely]] {
-            return false;
-          }
-          base = pack.offsetOf(at);
-          at += this->oidSize_;
-        }
+        const uint64_t base = whole ? GitPack::NOT_HERE : this->deltaBase_(pack, offset, type, at, end);
         if (!whole && base == GitPack::NOT_HERE) [[unlikely]] {
           return false;
         }
@@ -1136,6 +1124,30 @@ namespace fast_fs_hash {
       return true;
     }
 
+    /** The type of the object at `offset` of `pack`, a delta's that of the whole object its chain ends at; 0 where a
+     *  head of the chain does not read. */
+    uint8_t typeAt(GitPack & pack, uint64_t offset) const {
+      const std::string_view view = pack.data();
+      const auto * const data = reinterpret_cast<const uint8_t *>(view.data());
+      const uint8_t * const end = data + view.size();
+      for (size_t deltas = 0; deltas <= GIT_CHAIN_MAX; ++deltas) {
+        if (offset < 12 || offset >= view.size()) [[unlikely]] {
+          return 0;  // NOT_HERE too
+        }
+        const uint8_t * at = data + offset;
+        uint8_t type = 0;
+        uint64_t size = 0;
+        if (!packedHead(at, end, type, size)) [[unlikely]] {
+          return 0;
+        }
+        if (type >= GIT_OBJECT_COMMIT && type <= GIT_OBJECT_TAG) {
+          return type;
+        }
+        offset = this->deltaBase_(pack, offset, type, at, end);
+      }
+      return 0;
+    }
+
     /** The head of the packed object at `at`: its type and size, `at` moved past it. */
     static bool packedHead(const uint8_t *& at, const uint8_t * end, uint8_t & type, uint64_t & size) noexcept {
       uint8_t byte = *at++;
@@ -1168,6 +1180,21 @@ namespace fast_fs_hash {
     };
 
     static constexpr size_t DELTA_MIN = 4;  // git refuses a smaller one
+
+    /** Where in `pack` the base of the delta at `offset` is, `at` moved from past its head to its deflated bytes;
+     *  NOT_HERE where it names none there, or `type` is no delta's. */
+    uint64_t deltaBase_(GitPack & pack, uint64_t offset, uint8_t type, const uint8_t *& at, const uint8_t * end) const {
+      if (type == GIT_PACKED_OFS_DELTA) {
+        uint64_t back = 0;
+        return git_next_offset_(at, end, back) && back != 0 && back < offset ? offset - back : GitPack::NOT_HERE;
+      }
+      if (type != GIT_PACKED_REF_DELTA || static_cast<size_t>(end - at) < this->oidSize_) [[unlikely]] {
+        return GitPack::NOT_HERE;
+      }
+      const uint64_t base = pack.offsetOf(at);
+      at += this->oidSize_;
+      return base;
+    }
 
     bool makeDeltaRoom_(size_t size) {
       if (this->deltaRoom_ < size) {
@@ -1399,8 +1426,24 @@ namespace fast_fs_hash {
     /** As read, but as git streams a blob out (cat-file): a loose one with bytes after its stream reads. */
     bool readStreamed(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false, true); }
 
-    /** The size of the object `oid`, whatever it is, into `out`; its bytes too where finding it read them all. */
+    /** The size of the object `oid`, whatever it is, into `out`; its bytes too where finding it read them all. Its type
+     *  is 0 for a delta: typeOf tells it. */
     bool readSize(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, true); }
+
+    /** The type of the object `oid`; 0 where it does not read. */
+    uint8_t typeOf(const uint8_t * oid) {
+      GitObject object;
+      if (!this->readSize(oid, object)) [[unlikely]] {
+        return 0;
+      }
+      if (object.type == 0) {
+        this->packs_->find(this->plain() ? oid : this->real(oid), [&](GitPack & pack, uint64_t offset) {
+          object.type = this->reader_.typeAt(pack, offset);
+          return object.type != 0;
+        });
+      }
+      return object.type;
+    }
 
     /** As readSize, a delta it inflates kept in `out`. */
     bool readSize(const uint8_t * oid, GitSizedObject & out) { return this->find_(oid, out, true, false, &out.start); }
