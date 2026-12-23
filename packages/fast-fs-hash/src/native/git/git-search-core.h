@@ -19,13 +19,16 @@
 #include "git/git-objects-core.h"
 #include "git/git-pathspec-core.h"
 #include "git/git-repository-core.h"
+#include "git/git-revision-core.h"
 #include "git/git-status-core.h"
+#include "git/git-tree-core.h"
 #include "git/git-untracked-core.h"
 #include "io/FfshFile.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -42,6 +45,7 @@ namespace fast_fs_hash {
   struct GitSearchOptions {
     std::vector<std::string> texts;  // each of one line
     bool allTexts = false;  // each of them in a file, whatever the lines; else any
+    std::optional<std::string> revision;  // the content of the commit it names alone
     bool index = false;  // the index's content alone
     bool untracked = false;
     bool words = false;
@@ -274,8 +278,8 @@ namespace fast_fs_hash {
     /** The settings, the index and what reads the objects. */
     bool open_() {
       const bool indexed = this->options_.index;
-      if (indexed && this->options_.untracked) {
-        return false;  // git refuses the two together
+      if (int{indexed} + int{this->options_.untracked} + int{this->options_.revision.has_value()} > 1) {
+        return false;  // git refuses any two together
       }
       const std::shared_ptr<const GitSettings> settings =
         this->repository_.openTree(GitConfigFiles::ALL, GIT_DECIDES_FILES | GitDecides::LINES | GitDecides::STATS);
@@ -298,8 +302,49 @@ namespace fast_fs_hash {
       return true;
     }
 
+    /** The entries of the commit asked for into committed_; false where its name leads to none. */
+    bool readCommit_() {
+      GitObjectStore & store = *this->objects_.store;
+      GitRevisions revisions(this->repository_, this->objects_);
+      uint8_t oid[GIT_OID_MAX];
+      GitObject object;
+      if (
+        revisions.resolve(*this->options_.revision, oid) != GitFound::YES ||
+        revisions.peel(oid, 0, object, false, false) != GitFound::YES || object.type != GIT_OBJECT_COMMIT ||
+        !store.readTree(oid, object, oid, false, false) ||
+        !GitTreeList(store, true, false, true, {}, false).run(std::move(object), oid, this->tree_)
+      ) {
+        return false;
+      }
+      const size_t digits = this->objects_.oidSize * 2;
+      for (size_t at = 0; at < this->tree_.size();) {  // mode, type and id, a tab, the name, NUL
+        const size_t tab = this->tree_.find('\t', at);
+        const size_t end = this->tree_.find('\0', tab);
+        uint32_t mode = 0;
+        std::from_chars(this->tree_.data() + at, this->tree_.data() + at + 6, mode, 8);
+        char * const id = this->tree_.data() + tab - digits;
+        auto * const entryOid = reinterpret_cast<uint8_t *>(id);
+        git_parse_oid_({id, digits}, this->objects_.oidSize, entryOid);  // over its own digits, each read before
+        this->committed_.push_back({
+          .name = this->tree_.data() + tab + 1,
+          .size = static_cast<uint32_t>(end - tab - 1),
+          .mode = mode,
+          .oid = entryOid,
+          .flags = 0,
+          .extended = 0,
+          .stage = 0,
+        });
+        at = end + 1;
+      }
+      return true;
+    }
+
     /** The files to search into files_. */
     bool list_() {
+      const bool commit = this->options_.revision.has_value();
+      if (commit && !this->readCommit_()) {
+        return false;
+      }
       const GitSettings & settings = this->settings_();
       GitTrackedFolders folders;
       GitPathspecs specs;
@@ -312,9 +357,9 @@ namespace fast_fs_hash {
       }
       std::optional<GitPathspecEntries> asked;
       if (pathspecs != nullptr) {
-        asked.emplace(*pathspecs);
+        asked.emplace(*pathspecs, commit);
       }
-      const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
+      const std::vector<GitIndexTable::Entry> & entries = commit ? this->committed_ : this->objects_.index.entries();
       this->files_.reserve(entries.size());
       for (const GitIndexTable::Entry & entry : entries) {
         const std::string_view name = entry.text();
@@ -388,7 +433,7 @@ namespace fast_fs_hash {
     bool searchFile_(Reader & reader, File & file) {
       reader.path.replace(reader.base, std::string::npos, file.name);
       reader.held.assign(this->options_.allTexts ? this->sought_.size() : 0, false);
-      if (this->options_.index) {
+      if (this->options_.index || this->options_.revision) {
         return this->searchBlob_(reader, file, nullptr);
       }
       std::optional<GitIndexEntry> entry;
@@ -611,7 +656,6 @@ namespace fast_fs_hash {
           file.found = Found::NO;
         } else if (file.found == Found::BINARY) {
           file.text = true;
-          file.found = Found::NO;
           if (!this->searchFile_(this->reader_(0), file)) {
             return false;
           }
@@ -630,6 +674,8 @@ namespace fast_fs_hash {
     std::vector<GitSearchText> sought_;
     size_t longest_ = 0;
     std::string untracked_;  // the names of those in files_
+    std::string tree_;  // git ls-tree's records of the commit asked for, which hold the names and ids of committed_
+    std::vector<GitIndexTable::Entry> committed_;
     std::vector<File> files_;
     std::vector<std::string> rows_;  // with `lines`, those of each of files_
     std::shared_ptr<const GitPackSet> packs_;  // null: each object is the store's to read

@@ -23,6 +23,7 @@ function gitPrints(
   texts: readonly string[],
   options: GitSearchOptions,
 ): Buffer | null {
+  const revision = options.revision;
   const { code, out } = cases.askSync(dir, [
     "grep",
     ...form,
@@ -35,10 +36,17 @@ function gitPrints(
     ...(options.binary === false ? ["-I"] : []),
     ...(options.allTexts === true ? ["--all-match"] : []),
     ...texts.flatMap((text) => ["-e", text]),
+    ...(revision === undefined ? [] : [revision]),
     "--",
     ...(options.pathspecs ?? []),
   ]);
-  return code > 1 ? null : out;
+  if (code > 1 || revision === undefined) {
+    return code > 1 ? null : out;
+  }
+  // git names a commit's file `HEAD:name`
+  const end = form.includes("-n") ? "\n" : "\0";
+  const records = out.toString("latin1").split(end);
+  return Buffer.from(records.map((record) => record.slice(revision.length + 1)).join(end), "latin1");
 }
 
 /** What git grep names in `dir`; null where it fails. */
@@ -531,6 +539,7 @@ describe("GitRepository.search", () => {
         new Uint8Array([stop]),
         false,
         false,
+        undefined,
       ] as const;
     expect(namesIn(await binding.gitSearch(native, ...ask(0)))).toEqual(["f"]);
     expect(await binding.gitSearch(native, ...ask(1))).toBeNull();
@@ -680,6 +689,96 @@ describe("GitRepository.search", () => {
       "farther|262146|one",
       "together|1|two one",
     ]);
+  });
+
+  it.each(BOTH_FORMATS)(
+    "searches what a commit has in %s, whatever the index and the disk have since",
+    async (_, init) => {
+      const dir = cases.kept(() => {
+        const made = aged(
+          {
+            "app/[id]/a.ts": "needle",
+            "app/[id]/b.md": "needle",
+            "app/x.ts": "needle",
+            bin: "\0needle",
+            changed: "x\na needle b\nneedles\n",
+            "f.no": "needle",
+            gone: "needle",
+            two: "needle\nthread\n",
+          },
+          ...init,
+        );
+        const id = cases.git(made, "rev-parse", "HEAD");
+        const link = cases.blob(made, "needle");
+        cases.gitIn(made, `160000 ${id}\tsub\x00120000 ${link}\tlink\0`, "update-index", "-z", "--index-info");
+        cases.git(made, "commit", "-q", "-m", "links");
+        cases.git(made, "tag", "-a", "-m", "tag", "v1");
+        cases.puts(made, { changed: "later needle", later: "needle" });
+        cases.git(made, "add", "changed", "later");
+        cases.git(made, "commit", "-q", "-m", "later");
+        cases.git(made, "rm", "-q", "-f", "gone");
+        cases.puts(made, { ".gitattributes": "*.no -diff\n", changed: "none", new: "needle", staged: "needle" });
+        cases.git(made, "add", "staged");
+        return made;
+      });
+      const first = ["app/[id]/a.ts", "app/[id]/b.md", "app/x.ts", "bin", "changed", "f.no", "gone", "two"];
+      for (const revision of ["HEAD~1", "v1", cases.git(dir, "rev-parse", "HEAD~1")]) {
+        expect(await expectSearch(dir, "needle", { revision })).toEqual(first);
+      }
+      expect(await expectSearch(dir, "needle", { revision: "HEAD" })).toEqual([...first.slice(0, 7), "later", "two"]);
+      const names = await expectSearch(dir, "needle", { revision: "HEAD~1", binary: false });
+      expect(names).toEqual(first.filter((name) => name !== "bin" && name !== "f.no"));
+      expect(await expectSearch(dir, ["needle", "thread"], { revision: "HEAD", allTexts: true })).toEqual(["two"]);
+      expect(await expectLines(dir, "needle", { revision: "v1", words: true, pathspecs: ["changed"] })).toEqual([
+        "changed|2|a needle b",
+      ]);
+      for (const pathspecs of [
+        ["app/[id]/*.ts"],
+        ["*.ts", ":!app/x.ts"],
+        ["app/"],
+        [":(glob)*/*.ts"],
+        ["gone", "sub"],
+      ]) {
+        await expectSearch(dir, "needle", { revision: "HEAD~1", pathspecs });
+      }
+      using repository = cases.repository(dir);
+      const own = { revision: "HEAD~1", folders: ["app/[id]", "gone"] };
+      expect(namesIn(await repository.search("needle", own))).toEqual(["app/[id]/a.ts", "app/[id]/b.md", "gone"]);
+    },
+  );
+
+  it("has no answer for a revision that is no commit's, nor beside the index or the untracked files", async () => {
+    const dir = cases.kept(() => aged({ f: "needle" }));
+    for (const revision of ["nope", "", "0".repeat(40)]) {
+      expect(await expectSearch(dir, "needle", { revision }), revision).toBeNull();
+    }
+    expect(await expectSearch(dir, "needle", { revision: "HEAD", index: true })).toBeNull();
+    expect(await expectSearch(dir, "needle", { revision: "HEAD", untracked: true })).toBeNull();
+    using repository = cases.repository(dir);
+    for (const revision of ["HEAD^{tree}", "HEAD:f"]) {
+      expect(await repository.search("needle", { revision }), revision).toBeNull(); // git's answer has other attributes
+    }
+    using unborn = cases.repository(cases.kept(() => cases.init()));
+    expect(await unborn.search("needle", { revision: "HEAD" })).toBeNull();
+    for (const revision of [5, null, ["HEAD"]]) {
+      // @ts-expect-error deliberate wrong type
+      const wrong: string = revision;
+      await expect(repository.search("needle", { revision: wrong })).rejects.toThrow(TypeError);
+      expect(() => repository.searchLinesSync("needle", { revision: wrong })).toThrow(TypeError);
+    }
+  });
+
+  it("throws where a blob or a tree of the commit is gone, whatever the disk has", async () => {
+    const dir = cases.looseRepo({ "in/f": "needle", top: "needle" });
+    using repository = cases.repository(dir);
+    const ids = ["HEAD:in/f", "HEAD:in"].map((name) => cases.git(dir, "rev-parse", name));
+    for (const object of ids) {
+      rmSync(`${dir}/.git/objects/${object.slice(0, 2)}/${object.slice(2)}`);
+      const lost = expect.objectContaining({ code: "EDAMAGED", object });
+      await expect(repository.search("needle", { revision: "HEAD" })).rejects.toThrow(lost);
+      expect(() => repository.searchLinesSync("needle", { revision: "HEAD" })).toThrow(lost);
+    }
+    expect(namesIn(await repository.search("needle"))).toEqual(["in/f", "top"]);
   });
 
   it("rejects with its signal's reason, aborted before or meanwhile", async () => {

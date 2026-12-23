@@ -657,25 +657,31 @@ namespace fast_fs_hash {
     return true;
   }
 
-  /** Pathspecs asked about the entries of an index, in their order: each folder once. */
+  /** Pathspecs asked about the entries of an index, or with `inTree` a tree's, in their order: each folder once. */
   class GitPathspecEntries : NonCopyable {
    public:
-    explicit GitPathspecEntries(const GitPathspecs & specs) : specs_(specs), share_(specs.below(std::string())) {}
+    explicit GitPathspecEntries(const GitPathspecs & specs, bool inTree = false) :
+      specs_(specs), share_(specs.below(std::string())), inTree_(inTree) {}
 
-    /** GitPathspecs::matches. */
+    /** GitPathspecs::matches, or matchesInTree. */
     bool hold(std::string_view name, bool gitlink) {
       const std::string_view folder = name.substr(0, name.rfind('/') + 1);
       if (folder != this->folder_) {
         this->folder_ = folder;
         this->share_ = this->specs_.below(this->folder_);
       }
-      return this->share_ == GitPathspecs::Share::SOME ? this->specs_.matches(this->name_.assign(name), gitlink)
-                                                       : this->share_ == GitPathspecs::Share::ALL;
+      if (this->share_ != GitPathspecs::Share::SOME) {
+        return this->share_ == GitPathspecs::Share::ALL;
+      }
+      this->name_.assign(name);
+      return this->inTree_ ? this->specs_.matchesInTree(this->name_, gitlink)
+                           : this->specs_.matches(this->name_, gitlink);
     }
 
    private:
     const GitPathspecs & specs_;
     GitPathspecs::Share share_;  // of the last entry's folder
+    bool inTree_;
     std::string folder_;
     std::string name_;
   };

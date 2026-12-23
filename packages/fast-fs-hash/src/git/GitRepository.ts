@@ -1586,6 +1586,10 @@ export class GitRepository {
     stop?: Uint8Array,
   ): NativeGitSearchArgs {
     const [folders, pathspecs] = askedOf(options);
+    const revision: unknown = options?.revision;
+    if (revision !== undefined && typeof revision !== "string") {
+      throw new TypeError("search: expected revision to be a string");
+    }
     return [
       textsOf(texts),
       options?.index ?? false,
@@ -1598,6 +1602,7 @@ export class GitRepository {
       stop,
       lines,
       options?.allTexts ?? false,
+      revision,
     ];
   }
 

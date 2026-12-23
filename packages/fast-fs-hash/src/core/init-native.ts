@@ -185,6 +185,8 @@ export type NativeGitSearchArgs = [
   lines: boolean,
   /** Each of them in a file, in place of any. */
   allTexts: boolean,
+  /** `undefined` = none: the index and the work tree. */
+  revision: string | undefined,
 ];
 
 /** One gitUntracked call's, as gitTracked's. */

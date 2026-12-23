@@ -925,7 +925,7 @@ const left = await repository.untracked({ ignored: true, directory: true });
 | `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                                                                                                                                                                                                                                                                                                         |
 
 `search` names the files whose text holds one of some strings, or each of them on any of its lines (`allTexts`): whole words (`words`), in any ASCII case (`ignoreCase`),
-without the binary files (`binary: false`), in the index's content (`index`) or with the untracked files (`untracked`),
+without the binary files (`binary: false`), in the index's content (`index`) or with the untracked files (`untracked`), or in a commit (`revision: "HEAD"`, its files named without git's `HEAD:`),
 stopped by a `signal`. A file whose stat is the index's is searched in the blob a pack has, not opened:
 
 ```ts
