@@ -543,11 +543,20 @@ namespace fast_fs_hash {
       };
       std::vector<Check> checks;
       GitRootTrees::Held held;
+      bool led = false;  // a root a link led into a work tree is watched no more
       {
         const std::scoped_lock lk(this->mu_);
         GitRootTrees::Held dropped;
         held = this->rootTops_.hold(treeRoots, &dropped);
         this->letGo_(dropped, treeRoots);
+        for (const auto & [root, found] : dropped) {
+          // Judged again now: the next lookup would forget it unsaid, and take a change of its rules for no change
+          const auto it = this->folders_.find(root);
+          if (it != this->folders_.end() && this->compareLed_(it->second, root)) {
+            governed.push_back(root);
+            led = true;
+          }
+        }
         const auto filesOf = [&](const std::string & folder, const Folder & state, std::string skip = {}) {
           if (state.held.files != nullptr && state.held.files->reads.size() != 0) {
             checks.push_back(
@@ -652,10 +661,10 @@ namespace fast_fs_hash {
         }
       }
       if (changed.empty() && moved.empty()) [[likely]] {
-        return false;
+        return led;
       }
       const std::scoped_lock lk(this->mu_);
-      bool any = this->applyMovedLocked_(moved, treeRoots);
+      bool any = this->applyMovedLocked_(moved, treeRoots) || led;
       for (const Check * check : changed) {
         if (check->kind == Kind::EXCLUDES) {
           if (const auto it = this->shared_.find(check->path); it != this->shared_.end()) {
@@ -1066,14 +1075,16 @@ namespace fast_fs_hash {
     }
 
     /** Forgets what `folder` and those below say where it was read led elsewhere than the answer held for it, a root,
-     *  leads now; no such root, no link. */
-    void compareLed_(Folder & state, const std::string & folder) {
+     *  leads now; no such root, no link. Whether it did. */
+    bool compareLed_(Folder & state, const std::string & folder) {
       const GitRootTrees::Found * found = this->rootTops_.linked(folder);
       const std::string_view at = found != nullptr ? std::string_view(found->at) : std::string_view();
       if (state.at != at) [[unlikely]] {
         this->dropTree_(folder);
         state.at = at;
+        return true;
       }
+      return false;
     }
 
     /** The frames of the folders down to `path[0, len)` from the innermost top git started in the root
