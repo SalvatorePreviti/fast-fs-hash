@@ -851,13 +851,25 @@ export interface BindingExportNative {
   fileLockCancel(this: void, key: string, id: number): void;
   /**
    * As fileLockWait, blocking `ms` at most (under 0: no limit). `nothing`, called now and then, does nothing: a call
-   * that fails tells that this code was cut (a worker ended, a vm's timeout), and then nothing is held.
+   * that fails tells that this code was cut (a worker ended, a vm's timeout), and then nothing is held. `mark`: a key
+   * held, shared, meanwhile.
    */
-  fileLockBlock(this: void, path: number, key: string, shared: boolean, ms: number, nothing: () => void): number;
+  fileLockBlock(
+    this: void,
+    path: number,
+    key: string,
+    shared: boolean,
+    ms: number,
+    nothing: () => void,
+    mark: string | undefined,
+  ): number;
   /** Two keys of one slot are one lock. */
   fileLockSlot(this: void, key: string): number;
-  /** The holder's pid, its negative when this thread is the holder; 0 when none is or the system cannot tell. */
-  fileLockHolder(this: void, path: number, key: string): number;
+  /**
+   * The holder's pid, its negative when this thread is the holder; 0 when none is or the system cannot tell. `anew`:
+   * the file its path names now is opened first where it is not open yet, never made; without, after a take.
+   */
+  fileLockHolder(this: void, path: number, key: string, anew: boolean): number;
   fileLockRelease(this: void, token: number): void;
   poolTrim(this: void): void;
   lz4CompressBlock(this: void, input: Uint8Array, offset?: number, length?: number): Buffer;

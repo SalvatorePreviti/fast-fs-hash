@@ -56,8 +56,9 @@ namespace fast_fs_hash {
     return env.Undefined();
   }
 
-  /** fileLockBlock(path, key, shared, ms, nothing) → number as fileLockTake. `nothing` is a function that does nothing:
-   *  its call fails once JavaScript is cut, which no other call of N-API tells. */
+  /** fileLockBlock(path, key, shared, ms, nothing, mark) → number as fileLockTake. `nothing` is a function that does
+   *  nothing: its call fails once JavaScript is cut, which no other call of N-API tells. `mark`: a key held, shared,
+   *  while it blocks, freed here as code that is cut runs no more. */
   static Napi::Value bindFileLockBlock(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     const uint64_t slot = FileLocks::slot(env, info[1]);
@@ -68,15 +69,25 @@ namespace fast_fs_hash {
       napi_value returned;
       return napi_call_function(env, env.Undefined(), nothing, 0, nullptr, &returned) == napi_ok;
     };
-    const int64_t result =
-      FileLocks::block(file_lock_path_(info), slot, arg_bool_(info, 2), AddonData::get(env), ms, goesOn);
+    AddonData * const addonData = AddonData::get(env);
+    const uint32_t path = file_lock_path_(info);
+    const int64_t mark =
+      info[5].IsString() ? FileLocks::take(path, FileLocks::slot(env, info[5]), true, addonData) : int64_t{0};
+    const int64_t result = FileLocks::block(path, slot, arg_bool_(info, 2), addonData, ms, goesOn);
+    if (mark > 0) {
+      FileLocks::release(static_cast<uint64_t>(mark));
+    }
     return Napi::Number::New(env, static_cast<double>(result));
   }
 
-  /** fileLockHolder(path, key) → number: the holder's pid, its negative when this thread is the holder, or 0 */
+  /** fileLockHolder(path, key, anew) → number: the holder's pid, its negative when this thread is the holder, or 0 */
   static Napi::Value bindFileLockHolder(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
-    const int64_t pid = FileLocks::holder(file_lock_path_(info), FileLocks::slot(env, info[1]), AddonData::get(env));
+    if (!file_lock_key_(info)) [[unlikely]] {
+      return {env, nullptr};
+    }
+    const uint64_t slot = FileLocks::slot(env, info[1]);
+    const int64_t pid = FileLocks::holder(file_lock_path_(info), slot, AddonData::get(env), arg_bool_(info, 2));
     return Napi::Number::New(env, static_cast<double>(pid));
   }
 

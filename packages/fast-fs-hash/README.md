@@ -2945,48 +2945,67 @@ import { LockFile } from "fast-fs-hash";
 
 const locks = new LockFile("/path/to/data/locks");
 
-const lock = await locks.lock("settings", { timeoutMs: 5_000 });
+const lock = await locks.lock("settings", { timeoutMs: 5_000 }); // held, or this throws
 try {
-  if (lock.state === "busy") {
-    throw new Error("another process is changing the settings");
-  }
-  // "held": change them. "unavailable": change them too, without a lock
+  // change the settings
 } finally {
   lock.release();
 }
 ```
 
-A lock never throws for what it meets, it says it in `lock.state`:
+| API                                   | Description                                                                                       |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `new LockFile(path, options?)`        | Touches no file yet. The first lock makes the file, and the folders it lacks with mode `0700`.    |
+| `await locks.lock(key, options?)`     | Waits its turn and gives the lock, held, or throws. No thread of the pool is kept while it waits. |
+| `locks.lockSync(key, options?)`       | The same, blocking this thread. Refused at once for a lock this thread has itself.                |
+| `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` of one file never deadlock.             |
+| `await locks.run(key, options?, fn)`  | Calls `fn(lock)` with the lock, frees it however `fn` ends, and gives what `fn` gives.            |
+| `locks.tryLock(key, options?)`        | One look, synchronous. Never throws for a lock it cannot have: look at `lock.state`.              |
+| `locks.holder(key)`                   | The pid of a process that has the lock, or `null`. Takes nothing.                                 |
+| `locks.waits(pid)`                    | Whether that process waits for any lock of the file, by a `LockFile` made with `tellWaits: true`. |
+| `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block.      |
 
-| `state`         | Meaning                                                                                                            |
-| --------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `"held"`        | It is yours, until you release it or your thread or process ends.                                                  |
-| `"busy"`        | Another has it, or the wait timed out.                                                                             |
-| `"unavailable"` | No lock can be had: a missing folder, a file you may not write, a disk without locks. `lock.error` has the `code`. |
-| `"released"`    | It was held, and you released it.                                                                                  |
-| `"expired"`     | It was held, and freed at the end of its `maxHeldMs`.                                                              |
-
-| API                                   | Description                                                                                  |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `new LockFile(path)`                  | Touches no file yet.                                                                         |
-| `locks.tryLock(key, options?)`        | One look, synchronous.                                                                       |
-| `await locks.lock(key, options?)`     | Waits its turn. No thread of the pool is kept, however many wait.                            |
-| `locks.lockSync(key, options?)`       | Waits, blocking this thread. `"busy"` at once for a lock this thread has itself.             |
-| `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` of one file never deadlock.        |
-| `await locks.run(key, options?, fn)`  | Calls `fn(lock)`, frees the lock however `fn` ends, and gives what `fn` gives.               |
-| `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block. |
-
-`run` calls `fn` **without** the lock too, when it is busy after `timeoutMs` or unavailable: look at
-`lock.state` there.
+A **key** is any string, or `{ path }` for a lock on a path: one lock under every spelling of the path's folder,
+whether the file is there or not, and no file is made there.
 
 ```ts
-await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
+using lock = locks.tryLock({ path: "build/output" });
+if (lock.state === "held") {
+  await rebuild();
+} else {
+  console.log(`process ${locks.holder({ path: "build/output" })} is at it`);
+}
+```
+
+`lock`, `lockSync`, `lockAll` and `run` throw a **`FileLockError`** when they end without the lock. `error.code` says
+why, and `error.state` is the state the lock would have:
+
+| `code`                      | `state`         | Meaning                                                                                                   |
+| --------------------------- | --------------- | --------------------------------------------------------------------------------------------------------- |
+| `"ETIMEDOUT"`               | `"busy"`        | Another still had it after `timeoutMs`.                                                                   |
+| `"ABORT_ERR"`               | `"busy"`        | Its `signal` ended the wait; `error.cause` is the signal's reason.                                        |
+| `"EDEADLK"`                 | `"busy"`        | `lockSync` of a lock this very thread has.                                                                |
+| the system's, as `"EACCES"` | `"unavailable"` | No lock can be had: a file you may not write, a disk without locks. `error.cause` has the system's error. |
+
+With `orState: true` they give the lock in that state in place of throwing, as `tryLock` does: for a caller that goes on
+without it. `run` then calls `fn` without the lock too.
+
+```ts
+await locks.run("index", { timeoutMs: 1_000, orState: true }, async (lock) => {
   if (lock.state === "busy") {
     return; // another process is at it
   }
-  await rebuildIndex();
+  await rebuildIndex(); // "held", or "unavailable": without a lock
 });
 ```
+
+| `state`         | Meaning                                                                        |
+| --------------- | ------------------------------------------------------------------------------ |
+| `"held"`        | It is yours, until you release it or your thread or process ends.              |
+| `"busy"`        | Another has it, or the wait for it ended first.                                |
+| `"unavailable"` | No lock can be had; `lock.error` says why. It tells nothing of another holder. |
+| `"released"`    | It was held, and you released it.                                              |
+| `"expired"`     | It was held, and freed at the end of its `maxHeldMs`.                          |
 
 | Option      | Of                                   | Default | Description                                                                            |
 | ----------- | ------------------------------------ | ------- | -------------------------------------------------------------------------------------- |
@@ -2994,14 +3013,22 @@ await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
 | `maxHeldMs` | all                                  | `-1`    | Frees the lock after this long, its state then `"expired"`. `-1`: no limit.            |
 | `timeoutMs` | `lock`, `lockSync`, `lockAll`, `run` | `-1`    | How long to wait: `-1` for ever, `0` not at all.                                       |
 | `onWait`    | `lock`, `lockSync`, `lockAll`, `run` |         | Called once before a wait, with the pid of the holder, or `null` when it is not known. |
-| `signal`    | `lock`, `lockAll`, `run`             |         | Ends the wait: the promise rejects with the signal's reason, and nothing is held.      |
+| `orState`   | `lock`, `lockSync`, `lockAll`, `run` | `false` | Gives the lock's state in place of throwing.                                           |
+| `signal`    | `lock`, `lockAll`, `run`             |         | Ends the wait.                                                                         |
+| `tellWaits` | `new LockFile`                       | `false` | Lets `waits` of any process see this one's waits. Each wait then costs a few µs more.  |
 
 ### File Locks notes
 
-- Callers share a lock when they give the same file and the same key. For a lock on a path, give its real path.
+- Callers share a lock when they give the same file and the same key.
+- A `{ path }` is told by its folder's device and inode numbers and its base name as written. So `A` and `a` are two
+  locks also where the disk takes them for one name, and on a network disk two machines may not share the lock.
 - **Never delete, move or replace the lock file, nor its folder, while a lock in it is held**: who takes one after that
   takes it in a new file. So keep it out of folders that are swept, and on a local disk.
 - A lock guards nothing by itself: a write needs none, and goes on working where none can be had.
+- What `holder` and `waits` answer may be over by the time you read it: they are for messages and for telling a wait
+  from a hang. `holder` gives this process's own pid when any thread or `LockFile` of it has the lock.
+- `holder` gives the process that took the lock. A child given its open lock file (by `stdio`, or forked with no exec)
+  keeps the lock when that process ends, and the pid stays the first one's. Children that Node starts are given none.
 - **`maxHeldMs` is a timer of the holder's own thread**; no other process ever frees a lock. A thread that does not
   return to its event loop keeps the lock past that time. A `state` read as `"held"` holds for the synchronous code
   after it, but an asynchronous write under way when the time ends goes on without the lock.
@@ -3012,7 +3039,7 @@ await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
   waiting.
 - `lockAll` takes its keys in one order, the same for every caller. Two of them nested, on two lock files, can deadlock.
 - To wait until a lock is free without keeping it, take it `shared` and release it.
-- On Windows and FreeBSD every lock is `"unavailable"` for now, with the code `"ENOTSUP"`.
+- On Windows and FreeBSD no lock can be had for now, the code being `"ENOTSUP"`, and `holder` gives `null`.
 
 ---
 

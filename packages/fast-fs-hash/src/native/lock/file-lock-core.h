@@ -227,15 +227,19 @@ namespace fast_fs_hash {
       self.release_(token);
     }
 
-    /** The process that has the lock, for a message only: 0 when none has it or the system cannot tell; its negative
-     *  when the thread of `env` has it. */
-    static int64_t holder(uint32_t path, uint64_t slot, const AddonData * env) {
+    /** The process that has the lock: 0 when none has it or the system cannot tell; its negative when the thread of
+     *  `env` has it. `anew`: of the file the path names now, opened where it is not yet, never made. */
+    static int64_t holder(uint32_t path, uint64_t slot, const AddonData * env, bool anew) {
       auto & self = instance_();
       const std::scoped_lock guard(self.mutex_);
-      if (self.paths_[path]->file == nullptr) {
+      const Path & p = *self.paths_[path];
+      if (anew && (p.file == nullptr || !self.named_(path, *p.file))) {
+        self.open_(path, false);  // where it cannot be, one open before still tells of this process's own locks
+      }
+      if (p.file == nullptr) {
         return 0;
       }
-      const File & f = *self.paths_[path]->file;
+      const File & f = *p.file;
       const auto it = f.entries.find(slot);
       if (it == f.entries.end() || it->second.holders == 0) {
         return holder_(f, slot);
@@ -554,14 +558,22 @@ namespace fast_fs_hash {
       return range;
     }
 
-    /** Finds the file `path` names now, made when there is none: 0 or a libuv error. A file this process has locks in,
-     *  or asks for some, is not left for the one that took its place: ENOENT. */
-    int open_(uint32_t path) {
+    /** Finds the file `path` names now, made with its folders when there is none and it `makes`: 0 or a libuv error. A
+     *  file this process has locks in, or asks for some, is not left for the one that took its place: ENOENT. */
+    int open_(uint32_t path, bool makes = true) {
       Path & p = *this->paths_[path];
-      int fd;
-      do {
-        fd = ::open(p.path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-      } while (fd < 0 && errno == EINTR);
+      const auto open = [&p, makes] {
+        int fd;
+        do {
+          fd = ::open(p.path.c_str(), O_RDWR | (makes ? O_CREAT : 0) | O_CLOEXEC, 0666);
+        } while (fd < 0 && errno == EINTR);
+        return fd;
+      };
+      int fd = open();
+      if (fd < 0 && errno == ENOENT && makes && FfshFile::make_dirs(p.path.substr(0, p.path.rfind('/')).c_str(), 0700))
+        [[unlikely]] {
+        fd = open();
+      }
       if (fd < 0) {
         return uv_translate_sys_error(errno);
       }
@@ -911,7 +923,7 @@ namespace fast_fs_hash {
 
     struct Ask {};
 
-    static int open_(uint32_t) noexcept { return UV_ENOTSUP; }  // so nothing below is reached
+    static int open_(uint32_t, bool = true) noexcept { return UV_ENOTSUP; }  // so nothing below is reached
     static bool named_(uint32_t, const File &) noexcept { return true; }
     static int try_(const File &, uint64_t, bool) noexcept { return UV_ENOTSUP; }
     static void unlock_(const File &, uint64_t) noexcept {}

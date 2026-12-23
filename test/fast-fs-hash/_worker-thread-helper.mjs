@@ -114,7 +114,7 @@ if (!isMainThread && parentPort && workerData) {
     // Holds the lock `hold` and waits for `wait`, or blocks for `block`; until terminated.
     const { LockFile } = await import("fast-fs-hash");
     const { path: file, hold, wait, block, maxHeldMs } = workerData;
-    const locks = new LockFile(file);
+    const locks = new LockFile(file, { tellWaits: true });
     if (block) {
       locks.lockSync(block, { onWait: () => parentPort.postMessage("blocking") });
     }
