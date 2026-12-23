@@ -77,11 +77,6 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
   const env = {
     ...process.env,
     GIT_OPTIONAL_LOCKS: "0",
-    // A machine may name nobody
-    GIT_AUTHOR_NAME: "a",
-    GIT_AUTHOR_EMAIL: "a@b.c",
-    GIT_COMMITTER_NAME: "a",
-    GIT_COMMITTER_EMAIL: "a@b.c",
   };
 
   const git = (...args: string[]) => readGit(root, args, { env }).toString();
