@@ -17,10 +17,10 @@ export function setIndexedStage(path: string, name: string, stage: number): void
   writeFileSync(path, index);
 }
 
-/** Puts an extension of two bytes before the checksum (git does not check it) of the SHA-1 index at `path`: git skips
+/** Puts the extension `data` before the checksum (git does not check it) of the SHA-1 index at `path`: git skips
  *  an unknown one whose signature starts with a capital, and refuses the index for another. */
-export function addIndexExtension(path: string, signature: string): void {
+export function addIndexExtension(path: string, signature: string, data = "ab"): void {
   const index = readFileSync(path);
-  const extension = Buffer.from(`${signature}\0\0\0\x02ab`);
+  const extension = Buffer.from(`${signature}\0\0\0${String.fromCharCode(data.length)}${data}`);
   writeFileSync(path, Buffer.concat([index.subarray(0, -20), extension, index.subarray(-20)]));
 }
