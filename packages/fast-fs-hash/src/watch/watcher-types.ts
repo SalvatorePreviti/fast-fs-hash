@@ -160,7 +160,8 @@ export interface WatchOptions {
   /**
    * Read git's ignore files, as git does, inside a git work tree (a folder holding `.git`, a folder or a worktree's
    * file): each folder's `.gitignore` relative to its folder, deeper ones first, those of a root's parent folders up
-   * to the work tree's top included, then `.git/info/exclude`, then `core.excludesFile` (default
+   * to the work tree's top included, found as for {@link waitForGit}, then `.git/info/exclude`, then
+   * `core.excludesFile` (default
    * `$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`); a nested repository reads its own; a `.gitignore` that
    * is not a regular file is not read. Under `core.ignoreCase` that tree's git files and `ignoreRules` match ignoring
    * case. Git's config, found by {@link WatchOptions.env} as the watcher is made: the system config of the `git` on
@@ -244,11 +245,12 @@ export interface WatchOptions {
    * Hold delivery while git holds the index of a work tree holding the roots (`index.lock` exists in its git
    * directory, as while `git checkout` writes the files), so the changes git makes under one lock arrive as one batch
    * once it is released, at most 50 ms after (or `debounceMs`, if longer), instead of one batch per `maxDebounceMs`.
-   * The work tree is each root's (or listed file's folder's) innermost enclosing folder holding `.git`, found as the
-   * watcher starts and at each target change (with {@link gitState} or {@link gitTracked}, every half second as
-   * well, and a target change made before `start()` ends at its end); repositories nested inside a tree are not
-   * checked. `flush()` delivers through the hold. A lock left behind by a git process that crashed holds delivery
-   * until it is removed (git itself refuses to run until then).
+   * The work tree is each root's (or listed file's folder's) innermost enclosing folder holding `.git`, where git
+   * started there finds it: none where a link on the way leads out of that folder. It is found as the watcher
+   * starts and at each target change (with {@link gitState} or {@link gitTracked}, every half second as well, and a
+   * target change made before `start()` ends at its end); repositories nested inside a tree are not checked.
+   * `flush()` delivers through the hold. A lock left behind by a git process that crashed holds delivery until it is
+   * removed (git itself refuses to run until then).
    * Default false.
    */
   waitForGit?: boolean;

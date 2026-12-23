@@ -49,9 +49,9 @@ namespace fast_fs_hash {
     });
   }
 
-  /** The work tree git started in each root finds (GitDiscoveryBound, then git_takes_found_top_ with that root): its
-   *  top, "" for none. Held per current root (hold) until moved() finds it otherwise and forget() drops it, or a
-   *  `.git` at or above it comes or goes (dropBelow); its owner's lock guards it. */
+  /** The work tree git started in each root finds (find_): its top as the root spells it, "" for none and where a link
+   *  on the way leads out of it. Held per current root (hold) until moved() finds it otherwise and forget() drops it,
+   *  or a `.git` at or above it comes or goes (dropBelow); its owner's lock guards it. */
   class GitRootTrees {
    public:
     explicit GitRootTrees(GitEnv env = GitEnv()) : env_(std::move(env)) {}
@@ -134,35 +134,47 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** A folder walked: the innermost folder holding `.git` at or above it within the bound, "" for none. Two roots
-     *  reaching one folder share the bound above it. */
-    using Walked = std::unordered_map<std::string, std::string>;
+    /** Of a folder walked. */
+    struct Way {
+      std::string top;  // the innermost folder holding `.git` at or above it within the bound, "" for none
+      bool out = false;  // a link below the top leads it out of there
+    };
+    /** Two roots reaching one folder share the bound above it. */
+    using Walked = std::unordered_map<std::string, Way>;
 
     std::string find_(const std::string & root, Walked & walked) const {
       if (!this->env_.acrossFilesystem) {
         return {};  // git fails looking for a repository
       }
       GitDiscoveryBound bound(root, this->env_.ceilings, *this->env_.acrossFilesystem);
-      std::string found;
+      Way way;
       std::vector<std::string> chain;
       for (size_t length = root.size(); length != 0; length = bound.up(length)) {
         std::string folder = root.substr(0, length);
         const auto known = walked.find(folder);
         if (known != walked.end()) {
-          found = known->second;
+          way = known->second;
           break;
         }
         const bool top = git_exists_(watch_child_path(folder, ".git"));
         chain.push_back(std::move(folder));
         if (top) {
-          found = chain.back();
+          way.top = chain.back();
           break;
         }
       }
-      for (std::string & folder : chain) {
-        walked.emplace(std::move(folder), found);
+      const std::string & top = way.top;
+      std::string realTop;
+      for (; !chain.empty(); chain.pop_back()) {
+        const std::string & folder = chain.back();
+        if (folder.size() > top.size() && !top.empty() && (way.out || bound.isLink(folder.size()))) [[unlikely]] {
+          const std::string real = git_real_folder_(folder);
+          realTop = realTop.empty() ? GitWorkTree::realOf(top) : realTop;
+          way.out = real.empty() ? way.out : !watch_root_covers(realTop, real);
+        }
+        walked.emplace(folder, way);
       }
-      return !found.empty() && git_takes_found_top_(this->env_, found, root) ? found : std::string();
+      return !top.empty() && !way.out && git_takes_found_top_(this->env_, top, root) ? top : std::string();
     }
 
     GitEnv env_;

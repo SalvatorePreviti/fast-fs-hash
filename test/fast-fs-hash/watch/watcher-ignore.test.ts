@@ -1791,6 +1791,51 @@ for (const backend of WATCH_BACKENDS) {
       ]);
     });
 
+    it.skipIf(WINDOWS)("takes no rules of a repository a link leads the root out of, as git does", async () => {
+      const dir = freshDir();
+      const out = freshDir(); // in no repository
+      files(out, { "in/a.log": "1" });
+      files(dir, { ".git/": "", ".gitignore": "*.log\n", "sub/in/": "" });
+      symlinkSync(out, join(dir, "out"));
+      symlinkSync("sub", join(dir, "within"));
+      const roots = ["out", "out/in", "within/in", "sub/in"].map((name) => join(dir, name));
+      const ignored = (w: Watcher) => roots.map((root) => w.isIgnored(join(root, "b.log"), false));
+      const batches = await startCollect(opts({ paths: roots[0], gitignore: true }));
+
+      await written(out, { "b.log": "1" });
+      const seen = relEvents(batches, dir);
+
+      expect([seen, ...roots.map((paths) => ignored(new Watcher({ paths })).filter(Boolean).length)]).toEqual([
+        ["create out/b.log"],
+        0,
+        0,
+        1,
+        1,
+      ]);
+    });
+
+    it.skipIf(WINDOWS)("follows a root's way out of a repository and back while it runs", async () => {
+      const dir = freshDir();
+      const out = freshDir(); // in no repository
+      files(out, { "pkg/r/a.log": "1", "pkg/r/b.txt": "1" });
+      files(dir, { ".git/": "", ".gitignore": "*.log\n", "pkg/r/a.log": "1", "pkg/r/b.txt": "1" });
+      const root = join(dir, "pkg", "r");
+      await startCollect(opts({ paths: root, gitignore: true }));
+      const ignored = () => watchers[0].isIgnored(join(root, "a.log"), false);
+      const states = [ignored()];
+
+      renameSync(join(dir, "pkg"), join(dir, "was"));
+      symlinkSync(join(out, "pkg"), join(dir, "pkg"));
+      await watchers[0].flush();
+      states.push(ignored());
+      rmSync(join(dir, "pkg"));
+      renameSync(join(dir, "was"), join(dir, "pkg"));
+      await watchers[0].flush();
+      states.push(ignored());
+
+      expect(states).toEqual([true, false, true]);
+    });
+
     it("ends a work tree where the .git of a root's parent folder is removed", async () => {
       const plain = freshDir(); // outside every work tree
       files(plain, { ".git/HEAD": "h", "r/.gitignore": "*.log\n", "r/w.log": "1", "r/node_modules/m.js": "1" });

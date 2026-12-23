@@ -1309,7 +1309,7 @@ clock = next;
 With `waitForGit: true`, nothing is delivered while git holds the index of the work tree holding a root or listed file
 (its `index.lock` exists, as during `git checkout`): what changed meanwhile arrives as one batch once git releases it,
 at most 50 ms after (or `debounceMs`, if longer), so a listener rebuilding on changes never sees a half-switched
-branch. The work tree is the innermost folder holding `.git` at or above each root, where git finds it under `env`, `gitignore` on or off (no higher than
+branch. The work tree is the innermost folder holding `.git` at or above each root, where git finds it under `env`, `gitignore` on or off (none where a link on the way leads out of that folder, no higher than
 `GIT_CEILING_DIRECTORIES`, nor onto another volume without `GIT_DISCOVERY_ACROSS_FILESYSTEM`, and none another user owns
 unless `safe.directory` names it), found at `start()` and at each
 change of the roots (with `gitState` or `gitTracked`, every half second as well, and a change made before `start()` ends at its end); a repository nested inside a tree is not checked. `flush()` delivers through the hold. A lock
