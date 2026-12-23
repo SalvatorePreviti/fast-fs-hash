@@ -3,6 +3,8 @@ import { chmodSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } 
 import type { GitSearchOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
+import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
+import { gitRepositoryEnv } from "../../packages/fast-fs-hash/src/git/git-env";
 import { BOTH_FORMATS, GitCases } from "./_git-cases";
 import type { Files } from "./_git-import";
 
@@ -125,6 +127,8 @@ describe("GitRepository.search", () => {
       await expectSearch(dir, text, { words: true });
     }
     expect(await expectSearch(dir, "")).not.toContain("empty");
+    using repository = cases.repository(dir);
+    expect(namesIn(await repository.search([`${"zz\n".repeat(200_000)}two`]))).toEqual(["crlf"]);
     expect(await expectSearch(dir, ["zz", "needle"], { ignoreCase: true })).toEqual(["binary", "in/upper"]);
   });
 
@@ -384,11 +388,35 @@ describe("GitRepository.search", () => {
     expect(await repository.search("\u{c9}", { ignoreCase: true })).toBeNull();
     expect(gitSays(dir, ["needle"], { index: true, untracked: true })).toBeNull();
     expect(await repository.search("needle", { index: true, untracked: true })).toBeNull();
+    cases.git(dir, "config", "status.showUntrackedFiles", "maybe"); // git grep does not read it
+    expect(await expectSearch(dir, "needle", { untracked: true })).toEqual(["f"]);
+    cases.git(dir, "config", "core.autocrlf", "maybe");
+    expect(await expectSearch(dir, "needle")).toBeNull();
+    cases.git(dir, "config", "--unset", "core.autocrlf");
     cases.git(dir, "config", "core.bare", "true");
     expect(gitSays(dir, ["needle"], {})).toBeNull();
     using bare = cases.repository(dir);
     expect(await bare.search("needle")).toBeNull();
     expect(await bare.search("needle", { index: true })).toBeNull();
+  });
+
+  it("throws where an object the index names is gone or no blob, but in a partial clone, which may fetch it", async () => {
+    const dir = cases.looseRepo({ f: "needle", gone: "needle too" });
+    const commit = cases.git(dir, "rev-parse", "HEAD");
+    const object = cases.git(dir, "rev-parse", ":gone");
+    rmSync(`${dir}/.git/objects/${object.slice(0, 2)}/${object.slice(2)}`);
+    using repository = cases.repository(dir);
+    expect(namesIn(await repository.search("needle"))).toEqual(["f", "gone"]);
+    const lost = expect.objectContaining({ code: "EDAMAGED", object });
+    await expect(repository.search("needle", { index: true })).rejects.toThrow(lost);
+    expect(() => repository.searchSync("needle", { index: true })).toThrow(lost);
+    cases.git(dir, "update-index", "--cacheinfo", `100644,${commit},gone`);
+    await expect(repository.search("needle", { index: true })).rejects.toThrow(
+      expect.objectContaining({ code: "EDAMAGED", object: commit }),
+    );
+    cases.git(dir, "update-index", "--cacheinfo", `100644,${object},gone`);
+    cases.git(dir, "config", "remote.origin.promisor", "true");
+    expect(await repository.search("needle", { index: true })).toBeNull();
   });
 
   it("refuses texts of a wrong type, or none", async () => {
@@ -400,6 +428,16 @@ describe("GitRepository.search", () => {
       expect(() => repository.searchSync(texts)).toThrow(TypeError);
     }
     await expect(repository.search("a", { folders: ["a"], pathspecs: ["a"] })).rejects.toThrow("not both");
+  });
+
+  it("stops the native search by its byte", async () => {
+    const native = binding.gitRepositoryCreate(aged({ f: "needle" }), gitRepositoryEnv(cases.env), true, false);
+    const ask = (stop: number) =>
+      [["needle"], false, false, false, false, true, undefined, undefined, new Uint8Array([stop])] as const;
+    expect(namesIn(await binding.gitSearch(native, ...ask(0)))).toEqual(["f"]);
+    expect(await binding.gitSearch(native, ...ask(1))).toBeNull();
+    expect(binding.gitSearchSync(native, ...ask(1))).toBeNull();
+    binding.gitRepositoryDispose(native);
   });
 
   it("rejects with its signal's reason, aborted before or meanwhile", async () => {
