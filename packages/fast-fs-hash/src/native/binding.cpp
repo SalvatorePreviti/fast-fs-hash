@@ -173,8 +173,9 @@ namespace {
     exports.Set("leaseClear", Napi::Function::New(env, fast_fs_hash::bindLeaseClear));
 
     // Locks named by a key, in a kept lock file (one table for the process)
-    exports.Set("fileLockFile", Napi::Function::New(env, fast_fs_hash::bindFileLockFile));
+    exports.Set("fileLockPath", Napi::Function::New(env, fast_fs_hash::bindFileLockPath));
     exports.Set("fileLockTake", Napi::Function::New(env, fast_fs_hash::bindFileLockTake));
+    exports.Set("fileLockWaitId", Napi::Function::New(env, fast_fs_hash::bindFileLockWaitId));
     exports.Set("fileLockWait", Napi::Function::New(env, fast_fs_hash::bindFileLockWait));
     exports.Set("fileLockCancel", Napi::Function::New(env, fast_fs_hash::bindFileLockCancel));
     exports.Set("fileLockBlock", Napi::Function::New(env, fast_fs_hash::bindFileLockBlock));

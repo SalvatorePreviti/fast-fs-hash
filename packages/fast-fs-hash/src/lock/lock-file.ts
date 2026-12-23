@@ -12,21 +12,19 @@ import { binding } from "../core/init-native";
 const {
   fileLockBlock,
   fileLockCancel,
-  fileLockFile,
   fileLockHolder,
+  fileLockPath,
   fileLockRelease,
   fileLockSlot,
   fileLockTake,
   fileLockWait,
+  fileLockWaitId,
 } = binding;
 
 /** The longest a timer waits: a longer one would fire at once. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-/** How long a blocked thread stays in native code at once: between two calls a worker can be ended. */
-const BLOCK_MS = 50;
-
-let lastWait = 0;
+const nothing = (): void => {};
 
 /**
  * - `"held"`: yours until you release it, or this thread or process ends;
@@ -123,7 +121,8 @@ export class FileLock {
  *
  * - Callers share a lock when they give the same file and the same key. The key is any string; for a lock on a path,
  *   give its real path.
- * - Never delete the lock file while it is in use, so keep it out of folders that are swept, and on a local disk.
+ * - Never delete, move or replace the lock file, nor its folder, while a lock in it is held: who takes one after that
+ *   takes it in a new file. So keep it out of folders that are swept, and on a local disk.
  * - A lock guards nothing by itself: a write needs no lock, and goes on working where none can be had.
  * - On Windows and FreeBSD every lock is `"unavailable"` for now, with the code `"ENOTSUP"`.
  *
@@ -145,7 +144,7 @@ export class FileLock {
 export class LockFile {
   /** The lock file's absolute path. */
   public readonly path: string;
-  readonly #file: number;
+  readonly #path: number;
 
   /** Touches no file: a path no lock file can be made at shows as an `"unavailable"` lock. */
   public constructor(path: string) {
@@ -153,23 +152,24 @@ export class LockFile {
     if (this.path.includes("\0")) {
       throw new TypeError("LockFile: path must not contain a null character");
     }
-    this.#file = fileLockFile(this.path);
+    this.#path = fileLockPath(this.path);
   }
 
   /** Takes the lock if it is free now, without waiting. It is `"busy"` too while others of this process wait for it. */
   public tryLock(key: string, options?: FileLockOptions): FileLock {
-    return new FileLock(this.path, fileLockTake(this.#file, key, options?.shared === true), options);
+    return new FileLock(this.path, fileLockTake(this.#path, key, options?.shared === true), options);
   }
 
   /**
-   * Takes the lock, waiting for it while another has it. Callers of one process are served in the order they asked. A
-   * wait keeps the process alive; a held lock does not. A lock this thread has already is waited for as any other.
+   * Takes the lock, waiting for it while another has it. Callers of one process are served in the order they asked, but
+   * for {@link lockSync}, which goes ahead of its own thread's waits. A wait keeps the process alive; a held lock does
+   * not. A lock this thread has already is waited for as any other.
    *
    * Rejects only when `signal` aborts, when `onWait` throws, or for a key that is not a string.
    */
   public async lock(key: string, options?: FileLockWaitOptions): Promise<FileLock> {
     options?.signal?.throwIfAborted();
-    let result = fileLockTake(this.#file, key, options?.shared === true);
+    let result = fileLockTake(this.#path, key, options?.shared === true);
     if (result === 0 && options?.timeoutMs !== 0) {
       options?.onWait?.(this.#holder(key));
       result = await this.#wait(key, options, options?.timeoutMs);
@@ -178,27 +178,25 @@ export class LockFile {
   }
 
   /**
-   * As {@link lock}, blocking this thread while it waits. A lock this thread has itself is `"busy"` at once, as nothing
-   * could free it meanwhile.
+   * As {@link lock}, blocking this thread while it waits, and served before the waits of {@link lock} this thread began
+   * earlier. A lock this thread has itself is `"busy"` at once, as nothing could free it meanwhile.
    */
   public lockSync(key: string, options?: FileLockSyncOptions): FileLock {
     const shared = options?.shared === true;
-    let result: number | undefined = fileLockTake(this.#file, key, shared);
-    if (result === 0 && options?.timeoutMs !== 0 && fileLockHolder(this.#file, key) >= 0) {
+    const timeoutMs = options?.timeoutMs;
+    let result = fileLockTake(this.#path, key, shared);
+    if (result === 0 && timeoutMs !== 0 && fileLockHolder(this.#path, key) >= 0) {
       options?.onWait?.(this.#holder(key));
-      const end = endOf(options?.timeoutMs);
-      do {
-        const left = end - performance.now();
-        result = fileLockBlock(this.#file, key, shared, Math.max(0, Math.min(left, BLOCK_MS)), left <= BLOCK_MS);
-      } while (result === undefined);
+      const ms = timeoutMs !== undefined && isLimit(timeoutMs) ? timeoutMs : -1;
+      result = fileLockBlock(this.#path, key, shared, ms, nothing);
     }
     return new FileLock(this.path, result, options);
   }
 
   /**
    * Takes the locks of all `keys` as one: `"held"` when it has them all, else it holds none. They are taken in an order
-   * that is the same for every caller, so two `lockAll` never wait for each other. `timeoutMs` is for them all, and
-   * `maxHeldMs` starts when all are held.
+   * that is the same for every caller, so two `lockAll` in one lock file never deadlock; nested, in two lock files,
+   * they can. `timeoutMs` is for them all, and `maxHeldMs` starts when all are held.
    */
   public async lockAll(keys: Iterable<string>, options?: FileLockWaitOptions): Promise<FileLock> {
     const path = this.path;
@@ -213,7 +211,7 @@ export class LockFile {
     let waited = false;
     try {
       for (const [, key] of [...bySlot].sort(([a], [b]) => a - b)) {
-        let result = fileLockTake(this.#file, key, options?.shared === true);
+        let result = fileLockTake(this.#path, key, options?.shared === true);
         if (result === 0 && options?.timeoutMs !== 0) {
           if (!waited) {
             waited = true;
@@ -263,17 +261,17 @@ export class LockFile {
   }
 
   #holder(key: string): number | null {
-    return Math.abs(fileLockHolder(this.#file, key)) || null;
+    return Math.abs(fileLockHolder(this.#path, key)) || null;
   }
 
   async #wait(key: string, options: FileLockWaitOptions | undefined, timeoutMs: number | undefined): Promise<number> {
     const signal = options?.signal;
     signal?.throwIfAborted(); // onWait may have aborted it
-    const id = ++lastWait;
-    const cancel = (): void => fileLockCancel(this.#file, key, id);
+    const id = fileLockWaitId();
+    const cancel = (): void => fileLockCancel(key, id);
     const timer = timeoutMs !== undefined && isLimit(timeoutMs) ? setTimeout(cancel, timeoutMs) : undefined;
     signal?.addEventListener("abort", cancel);
-    const result = await fileLockWait(this.#file, key, options?.shared === true, id);
+    const result = await fileLockWait(this.#path, key, options?.shared === true, id);
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
     if (signal?.aborted) {

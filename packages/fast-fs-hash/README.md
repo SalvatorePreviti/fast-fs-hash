@@ -2704,7 +2704,7 @@ A lock never throws for what it meets, it says it in `lock.state`:
 | `locks.tryLock(key, options?)`        | One look, synchronous.                                                                       |
 | `await locks.lock(key, options?)`     | Waits its turn. No thread of the pool is kept, however many wait.                            |
 | `locks.lockSync(key, options?)`       | Waits, blocking this thread. `"busy"` at once for a lock this thread has itself.             |
-| `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` never wait for each other.         |
+| `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` of one file never deadlock.        |
 | `await locks.run(key, options?, fn)`  | Calls `fn(lock)`, frees the lock however `fn` ends, and gives what `fn` gives.               |
 | `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block. |
 
@@ -2731,14 +2731,18 @@ await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
 ### File Locks notes
 
 - Callers share a lock when they give the same file and the same key. For a lock on a path, give its real path.
-- **Never delete the lock file while it is in use**, so keep it out of folders that are swept, and on a local disk.
+- **Never delete, move or replace the lock file, nor its folder, while a lock in it is held**: who takes one after that
+  takes it in a new file. So keep it out of folders that are swept, and on a local disk.
 - A lock guards nothing by itself: a write needs none, and goes on working where none can be had.
 - **`maxHeldMs` is a timer of the holder's own thread**; no other process ever frees a lock. A thread that does not
   return to its event loop keeps the lock past that time. A `state` read as `"held"` holds for the synchronous code
   after it, but an asynchronous write under way when the time ends goes on without the lock.
 - A lock this thread already has is waited for as any other by `lock` and `lockAll`: do not nest them on one key.
 - A wait keeps the process alive; a held lock does not.
-- Callers of one process are served in the order they asked. Between processes there is no order.
+- Callers of one process are served in the order they asked, but for `lockSync`, which goes ahead of its own thread's
+  waits. Between processes there is no order: `shared` holders that overlap in one can keep another's exclusive wait
+  waiting.
+- `lockAll` takes its keys in one order, the same for every caller. Two of them nested, on two lock files, can deadlock.
 - To wait until a lock is free without keeping it, take it `shared` and release it.
 - On Windows and FreeBSD every lock is `"unavailable"` for now, with the code `"ENOTSUP"`.
 

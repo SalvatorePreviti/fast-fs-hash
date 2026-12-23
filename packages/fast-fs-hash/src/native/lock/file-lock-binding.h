@@ -11,61 +11,72 @@ namespace fast_fs_hash {
     return fsh_require_string(info.Env(), info[1], "LockFile: key must be a string");
   }
 
-  static FSH_FORCE_INLINE uint32_t file_lock_file_(const Napi::CallbackInfo & info) {
+  static FSH_FORCE_INLINE uint32_t file_lock_path_(const Napi::CallbackInfo & info) {
     return info[0].As<Napi::Number>().Uint32Value();
   }
 
-  /** fileLockFile(path) → number, the file's in the calls below */
-  static Napi::Value bindFileLockFile(const Napi::CallbackInfo & info) {
-    return Napi::Number::New(info.Env(), FileLocks::file(info[0].As<Napi::String>().Utf8Value()));
+  /** fileLockPath(path) → number, the path's in the calls below */
+  static Napi::Value bindFileLockPath(const Napi::CallbackInfo & info) {
+    return Napi::Number::New(info.Env(), FileLocks::path(info[0].As<Napi::String>().Utf8Value()));
   }
 
-  /** fileLockTake(file, key, shared) → number: a token, 0 when another has the lock, a libuv error under 0 */
+  /** fileLockTake(path, key, shared) → number: a token, 0 when another has the lock, a libuv error under 0 */
   static Napi::Value bindFileLockTake(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (!file_lock_key_(info)) [[unlikely]] {
       return {env, nullptr};
     }
     const uint64_t slot = FileLocks::slot(env, info[1]);
-    const int64_t result = FileLocks::take(file_lock_file_(info), slot, arg_bool_(info, 2), AddonData::get(env));
+    const int64_t result = FileLocks::take(file_lock_path_(info), slot, arg_bool_(info, 2), AddonData::get(env));
     return Napi::Number::New(env, static_cast<double>(result));
   }
 
-  /** fileLockWait(file, key, shared, id) → Promise<number>, as fileLockTake once the lock is had or cannot be */
+  /** fileLockWaitId() → number, for the next fileLockWait */
+  static Napi::Value bindFileLockWaitId(const Napi::CallbackInfo & info) {
+    return Napi::Number::New(info.Env(), static_cast<double>(FileLocks::waitId()));
+  }
+
+  /** fileLockWait(path, key, shared, id) → Promise<number>, as fileLockTake once the lock is had or cannot be */
   static Napi::Value bindFileLockWait(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (!file_lock_key_(info)) [[unlikely]] {
       return {env, nullptr};
     }
     const auto deferred = Napi::Promise::Deferred::New(env);
-    const double id = info[3].As<Napi::Number>().DoubleValue();
-    auto * waiter = new FileLockPromise(env, deferred, id, arg_bool_(info, 2));
-    FileLocks::wait(file_lock_file_(info), FileLocks::slot(env, info[1]), waiter);
+    const uint64_t id = fsh_u64_saturating(info[3].As<Napi::Number>().DoubleValue());
+    auto * waiter = new FileLockPromise(env, deferred, file_lock_path_(info), id, arg_bool_(info, 2));
+    FileLocks::wait(FileLocks::slot(env, info[1]), waiter);
     return deferred.Promise();
   }
 
-  /** fileLockCancel(file, key, id) → void: the wait resolves to 0, unless it was settled before */
+  /** fileLockCancel(key, id) → void: the wait resolves to 0, unless it was settled before */
   static Napi::Value bindFileLockCancel(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
-    const double id = info[2].As<Napi::Number>().DoubleValue();
-    FileLocks::cancel(file_lock_file_(info), FileLocks::slot(env, info[1]), AddonData::get(env), id);
+    FileLocks::cancel(FileLocks::slot(env, info[0]), fsh_u64_saturating(info[1].As<Napi::Number>().DoubleValue()));
     return env.Undefined();
   }
 
-  /** fileLockBlock(file, key, shared, ms, last) → number as fileLockTake, undefined while the wait goes on */
+  /** fileLockBlock(path, key, shared, ms, nothing) → number as fileLockTake. `nothing` is a function that does nothing:
+   *  its call fails once JavaScript is cut, which no other call of N-API tells. */
   static Napi::Value bindFileLockBlock(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     const uint64_t slot = FileLocks::slot(env, info[1]);
     const double ms = info[3].As<Napi::Number>().DoubleValue();
+    const napi_value nothing = info[4];
+    const auto goesOn = [env, nothing] {
+      const Napi::HandleScope scope(env);
+      napi_value returned;
+      return napi_call_function(env, env.Undefined(), nothing, 0, nullptr, &returned) == napi_ok;
+    };
     const int64_t result =
-      FileLocks::block(file_lock_file_(info), slot, arg_bool_(info, 2), AddonData::get(env), ms, arg_bool_(info, 4));
-    return result == FileLocks::PENDING ? env.Undefined() : Napi::Number::New(env, static_cast<double>(result));
+      FileLocks::block(file_lock_path_(info), slot, arg_bool_(info, 2), AddonData::get(env), ms, goesOn);
+    return Napi::Number::New(env, static_cast<double>(result));
   }
 
-  /** fileLockHolder(file, key) → number: the holder's pid, its negative when this thread is the holder, or 0 */
+  /** fileLockHolder(path, key) → number: the holder's pid, its negative when this thread is the holder, or 0 */
   static Napi::Value bindFileLockHolder(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
-    const int64_t pid = FileLocks::holder(file_lock_file_(info), FileLocks::slot(env, info[1]), AddonData::get(env));
+    const int64_t pid = FileLocks::holder(file_lock_path_(info), FileLocks::slot(env, info[1]), AddonData::get(env));
     return Napi::Number::New(env, static_cast<double>(pid));
   }
 

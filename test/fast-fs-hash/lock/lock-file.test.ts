@@ -1,11 +1,12 @@
 import { type ChildProcess, fork, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 
 import { digestFile, type FileLockWaitOptions, LockFile } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
 
@@ -20,7 +21,7 @@ const NONE = process.platform === "win32" || process.platform === "freebsd";
 const ONE_SLOT = ["key-798904", "key-2149511"] as const;
 
 let locks: LockFile;
-/** The same file by another path, so opened apart: what it holds is another process's to `locks`. */
+/** The same file by a hard link, so opened apart: what it holds is another process's to `locks`. */
 let other: LockFile;
 
 let keys = 0;
@@ -32,11 +33,18 @@ beforeAll(() => {
   rmSync(ROOT, { recursive: true, force: true });
   mkdirSync(ROOT, { recursive: true });
   symlinkSync(ROOT, join(ROOT, "link"));
+  writeFileSync(PATH, "");
   locks = new LockFile(PATH);
-  other = new LockFile(join(ROOT, "link", "locks"));
+  other = apart(PATH, "other");
 });
 
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
+
+/** The lock file at `path`, opened apart by a hard link of this name. */
+function apart(path: string, name: string): LockFile {
+  linkSync(path, join(ROOT, name));
+  return new LockFile(join(ROOT, name));
+}
 
 function child(args: object, stdin: "ignore" | "pipe" = "ignore"): ChildProcess {
   const process = fork(HELPER, [JSON.stringify(args)], { stdio: [stdin, "inherit", "inherit", "ipc"] });
@@ -406,6 +414,33 @@ describe.skipIf(NONE)("LockFile", () => {
       expect(locks.lockSync(key, { onWait: () => ++waits }).state).toBe("busy");
       expect([own.state, waits]).toEqual(["held", 0]);
       own.release();
+
+      const linked = new LockFile(join(ROOT, "link", "locks")).lockSync(key);
+      expect(locks.lockSync(key, { timeoutMs: 1000, onWait: () => ++waits }).state).toBe("busy");
+      expect([linked.state, waits]).toEqual(["held", 0]);
+      linked.release();
+    });
+
+    it("leaves nothing when its code is cut and the thread lives on: no wait, nor a lock granted meanwhile", async () => {
+      const [key, next] = [newKey(), newKey()];
+      const cut = (): void => {
+        const call = { lockSync: () => locks.lockSync(key) };
+        expect(() => runInNewContext("lockSync()", call, { timeout: 5 })).toThrow(/timed out/);
+      };
+      const held = [other.tryLock(key), other.tryLock(next)];
+      cut();
+      held[0]?.release();
+      expect(locks.lockSync(next, { timeoutMs: 5 }).state).toBe("busy");
+      expect([held[1]?.state, look(key)]).toEqual(["held", FREE]);
+      held[1]?.release();
+
+      const thread = worker({ hold: key, maxHeldMs: 20 });
+      expect(await message(thread)).toBe("held");
+      cut();
+      const lock = await locks.lock(key, { timeoutMs: 1000 });
+      expect(lock.state).toBe("held");
+      lock.release();
+      expect(look(key)).toEqual(FREE);
     });
   });
 
@@ -447,7 +482,23 @@ describe.skipIf(NONE)("LockFile", () => {
       expect([none.state, look(a), look(b)]).toEqual(["held", FREE, FREE]);
     });
 
-    it("takes them in one order, so that two callers never wait for each other", async () => {
+    it("waits timeoutMs for them all, not for each", async () => {
+      const pair = [newKey(), newKey()];
+      for (const first of pair) {
+        const held = pair.map((key) => locks.tryLock(key));
+        const all = locks.lockAll(pair, { timeoutMs: 30 });
+        spin(35);
+        held[pair.indexOf(first)]?.release(); // when it is the one waited for: granted, with no time left for the other
+        expect(await Promise.race([all.then((lock) => lock.state), nap(25)])).toBe("busy");
+        for (const lock of held) {
+          lock.release();
+        }
+        expect((await all).state).toBe("busy");
+      }
+      expect(pair.map(look)).toEqual([FREE, FREE]);
+    });
+
+    it("takes them in one order, so that two callers never deadlock", async () => {
       const [a, b] = [newKey(), newKey()];
       const held = [locks.tryLock(a), locks.tryLock(b)];
       const calls = [
@@ -494,23 +545,90 @@ describe.skipIf(NONE)("LockFile", () => {
     expect([look(a), look(b)]).toEqual([FREE, FREE]);
   });
 
-  it("makes its file anew when it was deleted, once it holds nothing in the old one", async () => {
-    const path = join(ROOT, "deleted");
-    const [mine, theirs] = [new LockFile(path), new LockFile(join(ROOT, "link", "deleted"))];
-    mine.tryLock("a").release();
-    rmSync(path);
-    const held = mine.tryLock("a");
-    expect([held.state, existsSync(path), theirs.tryLock("a").state]).toEqual(["held", true, "busy"]);
-
-    const waits = [mine.lock("a"), mine.lock("a")];
-    rmSync(path);
-    const refused = [mine.tryLock("b"), await mine.lock("b")];
-    expect(refused.map((lock) => [lock.state, lock.error?.code])).toEqual(Array(2).fill(["unavailable", "ENOENT"]));
+  it("ends the wait whose time is over, not one of another copy of the module", async () => {
+    const copies: LockFile[] = [];
+    for (let copy = 0; copy < 2; ++copy) {
+      vi.resetModules();
+      const module = await import("fast-fs-hash");
+      copies.push(new module.LockFile(PATH));
+    }
+    expect(copies[0]?.constructor).not.toBe(copies[1]?.constructor);
+    const key = newKey();
+    const held = locks.tryLock(key);
+    const waits = copies.map((copy, i) => copy.lock(key, { timeoutMs: i === 0 ? -1 : 5 }));
+    expect((await waits[1])?.state).toBe("busy");
     held.release();
-    const next = await waits[0];
-    expect([next?.state, existsSync(path), theirs.tryLock("a").state]).toEqual(["held", true, "busy"]);
-    next?.release();
-    (await waits[1])?.release();
+    const lock = await waits[0];
+    expect(lock?.state).toBe("held");
+    lock?.release();
+    expect(look(key)).toEqual(FREE);
+  });
+
+  describe("the file its path names no more", () => {
+    const folder = (): string => join(ROOT, "gone");
+    const path = (): string => join(folder(), "locks");
+
+    it.each<[string, () => void]>([
+      ["deleted", () => rmSync(path())],
+      ["moved", () => renameSync(path(), join(folder(), "old"))],
+      [
+        "moved with its folder",
+        () => {
+          renameSync(folder(), join(ROOT, "old"));
+          mkdirSync(folder());
+        },
+      ],
+    ])("%s: is made anew, once nothing here is held in the old one", async (how, go) => {
+      mkdirSync(folder());
+      onTestFinished(() => {
+        for (const name of ["gone", "old"]) {
+          rmSync(join(ROOT, name), { recursive: true, force: true });
+        }
+      });
+      const mine = new LockFile(path());
+      mine.tryLock("a").release();
+      go();
+      const held = mine.tryLock("a");
+      expect([held.state, existsSync(path())]).toEqual(["held", true]);
+      const theirs = apart(path(), `${how} 1`);
+      expect(theirs.tryLock("a").state).toBe("busy");
+
+      const waits = [mine.lock("a"), mine.lock("a")];
+      rmSync(join(ROOT, "old"), { recursive: true, force: true });
+      go();
+      const refused = [mine.tryLock("b"), await mine.lock("b")];
+      expect(refused.map((lock) => [lock.state, lock.error?.code])).toEqual(Array(2).fill(["unavailable", "ENOENT"]));
+      held.release();
+      const next = await waits[0];
+      expect([next?.state, apart(path(), `${how} 2`).tryLock("a").state]).toEqual(["held", "busy"]);
+      next?.release();
+      (await waits[1])?.release();
+    });
+
+    it("as its folder's link leads elsewhere: a take and a wait go there", async () => {
+      const link = join(ROOT, "leads");
+      const [here, there] = ["here", "there"].map((name) => {
+        mkdirSync(join(ROOT, name));
+        writeFileSync(join(ROOT, name, "locks"), "");
+        return apart(join(ROOT, name, "locks"), `${name} apart`);
+      });
+      const lead = (to: string): void => {
+        rmSync(link, { force: true });
+        symlinkSync(join(ROOT, to), link);
+      };
+      lead("here");
+      const mine = new LockFile(join(link, "locks"));
+      const old = here?.tryLock("a");
+      const taken = there?.tryLock("a");
+      const waits = [mine.lock("a"), mine.lock("a", { timeoutMs: 40 })];
+      lead("there");
+      old?.release();
+      expect([(await waits[1])?.state, mine.tryLock("a").state]).toEqual(["busy", "busy"]);
+      taken?.release();
+      const lock = await waits[0];
+      expect([lock?.state, there?.tryLock("a").state]).toEqual(["held", "busy"]);
+      lock?.release();
+    });
   });
 
   it("is unavailable, never busy, where no lock can be had, and throws for a wrong call alone", async () => {
