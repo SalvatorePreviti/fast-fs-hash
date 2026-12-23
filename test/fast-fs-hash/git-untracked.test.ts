@@ -26,10 +26,6 @@ const ENV = {
   GIT_CONFIG_KEY_0: "color.ui",
   GIT_CONFIG_VALUE_0: "never",
   GIT_CONFIG_PARAMETERS: undefined, // set when a `git -c` command's hook runs the suite
-  GIT_AUTHOR_NAME: "t",
-  GIT_AUTHOR_EMAIL: "t@t",
-  GIT_COMMITTER_NAME: "t",
-  GIT_COMMITTER_EMAIL: "t@t",
 };
 
 const NO_HOME = { ...ENV, HOME: undefined, USERPROFILE: undefined, HOMEDRIVE: undefined, HOMEPATH: undefined };

@@ -24,9 +24,11 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1652,8 +1654,15 @@ namespace fast_fs_hash {
     }
 
     /** Asked of `oid` after it did not read: whether git finds it nowhere either. A copy that is there but does not
-     *  read failed the call (git_damaged_); one that missed memory may be there. */
-    bool absent(const uint8_t * oid) { return !this->starved_ && this->real(oid) != nullptr && this->complete(); }
+     *  read failed the call (git_damaged_); one that missed memory, or a file that did not open, may be there. */
+    bool absent(const uint8_t * oid) {
+      const uint8_t * const real = this->real(oid);
+      return !this->starved_ && real != nullptr && !this->unopened_.contains(this->key_(real)) && this->complete();
+    }
+
+    bool isEmptyTree(const uint8_t * oid) const noexcept {
+      return std::memcmp(oid, this->emptyTree_(), this->oidSize_) == 0;
+    }
 
     /** The objects folders, the repository's own first. */
     std::vector<std::string> folders() const {
@@ -1754,8 +1763,6 @@ namespace fast_fs_hash {
           differ(index.name(static_cast<uint32_t>(next)));
         }
       };
-      std::string first;
-      git_append_hex_(first, oid, 1);
       for (size_t f = 0; f < this->folders_.size(); ++f) {
         const GitPackSet::Folder & folder = this->packs_->folders()[f];
         if (folder.multi) {
@@ -1767,18 +1774,13 @@ namespace fast_fs_hash {
           }
           neighbours(*folder.packs[i]);
         }
-        uint8_t other[GIT_OID_MAX];
-        const bool listed = git_list_names_(this->folders_[f].path + "/" + first, [&](std::string_view name) {
-          if (git_parse_oid_(std::string(first).append(name), this->oidSize_, other)) {
-            differ(other);
-          }
-        });
-        if (!listed) {
-          return 0;
-        }
       }
-      if (!this->whole_) {
+      const LooseIds & loose = this->looseIds_(oid[0]);
+      if (!loose.told || !this->whole_) {
         return 0;
+      }
+      for (size_t at = 0; at < loose.ids.size(); at += this->oidSize_) {
+        differ(&loose.ids[at]);
       }
       if (least == 0) {
         const auto scale = [](uint64_t count) noexcept {
@@ -1794,6 +1796,31 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** The ids of the loose objects that start with one byte, `told` where each objects folder's could be listed. */
+    struct LooseIds {
+      std::vector<uint8_t> ids;
+      bool told = true;
+    };
+
+    /** Those that start with `first`, listed at the first question. */
+    const LooseIds & looseIds_(uint8_t first) {
+      const auto [at, isNew] = this->loose_.try_emplace(first);
+      LooseIds & loose = at->second;
+      if (isNew) {
+        std::string shard;
+        git_append_hex_(shard, &first, 1);
+        for (size_t f = 0; f < this->folders_.size() && loose.told; ++f) {
+          loose.told = git_list_names_(this->folders_[f].path + "/" + shard, [&](std::string_view name) {
+            uint8_t oid[GIT_OID_MAX];
+            if (git_parse_oid_(std::string(shard).append(name), this->oidSize_, oid)) {
+              loose.ids.insert(loose.ids.end(), oid, oid + this->oidSize_);
+            }
+          });
+        }
+      }
+      return loose;
+    }
+
     /** A tree readParsed keeps, by the id asked. */
     struct Parsed {
       std::array<uint8_t, GIT_OID_MAX> oid;
@@ -1843,9 +1870,7 @@ namespace fast_fs_hash {
       return this->oidSize_ == 20 ? EMPTY_TREE : EMPTY_TREE_SHA256;
     }
 
-    bool isEmptyTree_(const uint8_t * oid) const noexcept {
-      return std::memcmp(oid, this->emptyTree_(), this->oidSize_) == 0;
-    }
+    std::string key_(const uint8_t * oid) const { return {reinterpret_cast<const char *>(oid), this->oidSize_}; }
 
     /** `sizeOnly`: as readSize; `streamed`: as readStreamed. */
     bool find_(
@@ -1855,12 +1880,13 @@ namespace fast_fs_hash {
       if (real == nullptr) [[unlikely]] {
         return false;
       }
-      if (this->isEmptyTree_(oid)) {
+      if (this->isEmptyTree(oid)) {
         out = GitObject{.type = GIT_OBJECT_TREE, .mistaken = real != oid};
         return true;
       }
       oid = real;
       out.packed = false;
+      this->opens_ = true;
       this->starved_ = this->reader_.inflater() == nullptr;  // of this read alone
       if (this->starved_) [[unlikely]] {
         return false;
@@ -1885,6 +1911,9 @@ namespace fast_fs_hash {
       }
       if (unread.empty()) {
         unread = this->unindexed_();
+      }
+      if (!this->opens_) [[unlikely]] {
+        this->unopened_.insert(this->key_(oid));
       }
       if (!unread.empty() && !this->starved_) [[unlikely]] {
         git_damaged_(unread, oid, this->oidSize_);
@@ -1913,7 +1942,7 @@ namespace fast_fs_hash {
             if (pack.indexDamaged()) {
               return pack.indexPath();
             }
-            this->whole_ = false;
+            this->opens_ = false;
           }
         }
       }
@@ -2113,7 +2142,7 @@ namespace fast_fs_hash {
       }
       this->starved_ = this->starved_ || this->reader_.starved();
       if (pack.data().empty() && !pack.damaged()) [[unlikely]] {
-        this->whole_ = false;  // another git's pack, or one that does not map now: only git can tell what it holds
+        this->opens_ = false;  // another git's pack, or one that does not map now: only git can tell what it holds
       } else if (unread.empty()) [[unlikely]] {
         unread = pack.path();
       }
@@ -2139,7 +2168,7 @@ namespace fast_fs_hash {
           return true;
         }
         if (unmapped) [[unlikely]] {
-          this->whole_ = false;  // one that does not open now: only git can tell what it holds
+          this->opens_ = false;  // one that does not open now: only git can tell what it holds
         } else if (there && unread.empty()) [[unlikely]] {
           unread = std::move(path);  // empty, or not deflated as git writes one
         }
@@ -2251,6 +2280,8 @@ namespace fast_fs_hash {
     bool plain_ = false;  // nothing is replaced, known once readReplacements_ was asked
     bool unreadable_ = false;  // git fails on what is
     bool starved_ = false;  // the last read failed for want of memory: no damage told of it, nor absence
+    bool opens_ = true;  // the last read met no file that did not open
+    std::set<std::string> unopened_;  // key_ of each object that did not read for such a file
     GitReplacements replacements_;
     ReadReplacements readReplacements_;
     std::vector<Folder> folders_;
@@ -2264,6 +2295,7 @@ namespace fast_fs_hash {
     bool relistedAtMiss_ = false;  // repacked_() listed the packs again
 #endif
     GitObjectReader reader_;
+    std::unordered_map<uint8_t, LooseIds> loose_;  // looseIds_'s
     std::vector<Parsed> parsed_;  // readParsed's trees, in the order read
     std::vector<ParsedSlot> parsedSlots_;  // open addressing over parsed_: a power of two, at most half taken
   };

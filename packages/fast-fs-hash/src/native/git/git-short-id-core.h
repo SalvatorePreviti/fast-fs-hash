@@ -1,5 +1,5 @@
 /**
- * git-short-id-core.h — the id a revision names as git rev-parse --short prints it, without a git process.
+ * git-short-id-core.h — the ids revisions name as git rev-parse --short prints each, without a git process.
  */
 
 #ifndef _FAST_FS_HASH_GIT_SHORT_ID_CORE_H
@@ -21,7 +21,8 @@
 namespace fast_fs_hash {
 
   struct GitShortIdOptions {
-    std::string revision;
+    std::vector<std::string> revisions;
+    bool alone = false;  // the one revision without an answer leaves the call without one
     uint32_t length = 0;  // the least digits asked for; 0: core.abbrev's
   };
 
@@ -34,40 +35,51 @@ namespace fast_fs_hash {
     return count ? std::min(static_cast<size_t>(*count), most) : most;
   }
 
-  /** The first digits of the id options' revision names that start no other object's of its repository into `out`;
-   *  false where it names none or only git can tell. */
-  inline bool git_short_id_run(GitRepository & repository, const GitShortIdOptions & options, std::string & out) {
+  /** Of each of options' revisions a line into `out`: the first digits of the id it names that start no other object's
+   * of the repository, empty for none, `?` where only git can tell; false where only git can tell for all, or the one
+   * `alone` has no answer. */
+  inline bool git_short_ids_run(GitRepository & repository, const GitShortIdOptions & options, std::string & out) {
     GitRepositoryObjects objects;
-    uint8_t oid[GIT_OID_MAX];
     const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, 0);
     if (
       settings == nullptr || !(settings->systemKnown || options.length != 0 || settings->entries.sets("core.abbrev"))
     ) {
       return false;
     }
-    const bool full = git_parse_oid_(options.revision, settings->oidSize(), oid);
     if (!objects.open(repository, settings) || !settings->opens(GIT_REV_PARSE)) {
       return false;
     }
-    if (!full && GitRevisions(repository, objects).resolve(options.revision, oid) != GitFound::YES) {
-      return false;
-    }
     const size_t most = objects.oidSize * 2;
-    size_t digits = 0;
+    size_t least = 0;
     for (const auto & [key, value] : settings->entries.list) {
-      digits = key == "core.abbrev" ? git_abbrev_digits_(*value, most) : digits;
+      least = key == "core.abbrev" ? git_abbrev_digits_(*value, most) : least;
     }
     if (options.length != 0) {
-      digits = std::min<size_t>(options.length, most);
+      least = std::min<size_t>(options.length, most);
     }
-    if (digits != most) {
-      digits = objects.store->shortest(oid, digits);
+    std::optional<GitRevisions> names;  // for one that is no full id
+    for (const std::string & revision : options.revisions) {
+      uint8_t oid[GIT_OID_MAX];
+      GitFound found = GitFound::YES;
+      if (!git_parse_oid_(revision, objects.oidSize, oid)) {
+        if (!names) {
+          names.emplace(repository, objects).refs().expect(options.revisions.size());
+        }
+        names->commits().forget();  // each is asked of git apart
+        found = names->resolve(revision, oid);
+      }
+      if (found == GitFound::YES) {
+        const size_t digits = least == most ? most : objects.store->shortest(oid, least);
+        const size_t start = out.size();
+        git_append_hex_(out, oid, objects.oidSize);
+        out.resize(start + std::min(digits, most));
+        found = digits == 0 ? GitFound::UNTOLD : found;
+      }
+      if (options.alone && found != GitFound::YES) {
+        return false;
+      }
+      out += found == GitFound::UNTOLD ? "?\n" : "\n";
     }
-    if (digits == 0) {
-      return false;
-    }
-    git_append_hex_(out, oid, objects.oidSize);
-    out.resize(std::min(digits, most));
     return true;
   }
 

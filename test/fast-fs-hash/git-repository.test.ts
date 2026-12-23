@@ -51,13 +51,6 @@ const ENV: Env = {
   GIT_ATTR_NOSYSTEM: "1",
 };
 
-const AUTHOR: Env = {
-  GIT_AUTHOR_NAME: "a",
-  GIT_AUTHOR_EMAIL: "a@b.c",
-  GIT_COMMITTER_NAME: "a",
-  GIT_COMMITTER_EMAIL: "a@b.c",
-};
-
 const { kept: keep, shared, copied, keepAnswers, answers } = keeper(import.meta.filename);
 
 /** Where git's answer to the question is kept, asked in a kept fixture or in keepAnswers; undefined elsewhere, and for
@@ -70,10 +63,9 @@ function keptAt(cwd: string, env: Env, args: readonly string[]) {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const env = { ...ENV, ...AUTHOR };
-  const at = keptAt(cwd, env, args);
+  const at = keptAt(cwd, ENV, args);
   const known = at?.said.get(at.key);
-  const out = known?.out ?? runGit(cwd, args, { env });
+  const out = known?.out ?? runGit(cwd, args, { env: ENV });
   if (known === undefined) {
     at?.said.set(at.key, { code: 0, out, said: "" });
   }
@@ -120,7 +112,7 @@ function makeRepo(name: string, init: readonly string[]): string {
   for (const [file, text] of Object.entries(files)) {
     put(`${dir}/${file}`, text);
   }
-  commitFirst(dir, files, { env: { ...ENV, ...AUTHOR }, branch: name, message: name });
+  commitFirst(dir, files, { env: ENV, branch: name, message: name });
   put(`${dir}/staged-${name}`, name);
   git(dir, "add", ".");
   put(`${dir}/f.txt`, `more of ${name}\n`);
@@ -1060,6 +1052,7 @@ function every(repository: GitRepository, dir: string, id: string, n: number): P
       repository.untracked(),
       repository.diff({ from: id, to: { index: true } }),
       repository.shortId(id),
+      repository.shortIds([id, "none", "HEAD"]),
       repository.resolve(["HEAD", "none"]),
       repository.read(["HEAD:f.txt", "none"]),
       repository.tree("HEAD", { recursive: true }),
@@ -1128,6 +1121,7 @@ describe("GitRepository: onNull", () => {
     diff: [],
     diffRecords: [],
     shortId: ["HEAD"],
+    shortIds: [["HEAD"]],
     resolve: [["HEAD"]],
     read: [["HEAD"]],
     writeObjects: [[{ type: "blob", data: Buffer.from("f") }]],
@@ -1135,6 +1129,7 @@ describe("GitRepository: onNull", () => {
     resetWorkTree: ["1".repeat(40)],
     tree: ["HEAD"],
     mergeBases: ["HEAD", "HEAD"],
+    mergeTree: ["HEAD", "HEAD"],
     isAncestor: ["HEAD", "HEAD"],
     aheadBehind: ["HEAD", "HEAD"],
     log: [],
@@ -1176,7 +1171,14 @@ describe("GitRepository: onNull", () => {
     const repository = new GitRepository({ root: dir, env: ENV, onNull });
     expect(await every(repository, dir, git(dir, "rev-parse", "HEAD"), 1)).not.toContain(null);
     expect(await repository.blobIds([`${dir}/gone`])).toEqual([null]);
+    expect(await repository.shortIds(["gone"])).toEqual([null]);
+    expect(repository.shortIdsSync(["gone"])).toEqual([null]);
     expect(onNull).not.toHaveBeenCalled();
+    expect([await repository.shortId("gone"), repository.shortIdSync("gone")]).toEqual([null, null]); // the call's
+    expect(onNull.mock.calls).toEqual([
+      ["shortId", "unknown"],
+      ["shortId", "unknown"],
+    ]);
   });
 
   it("answers null where it throws or rejects, which the process is warned of", async () => {
@@ -1253,6 +1255,7 @@ describe("GitRepository: calls at once", () => {
       repository.untrackedSync(),
       repository.diffSync({ from: id, to: { index: true } }),
       repository.shortIdSync(id),
+      repository.shortIdsSync([id, "none", "HEAD"]),
       repository.resolveSync(["HEAD", "none"]),
       repository.readSync(["HEAD:f.txt", "none"]),
       repository.treeSync("HEAD", { recursive: true }),

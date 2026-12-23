@@ -66,6 +66,18 @@ describe.each([
   });
 });
 
+it("gives git an author and a committer where neither the machine nor the caller names one", () => {
+  const nobody = { PATH: process.env["PATH"], GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const names = (env: GitRun["env"]) =>
+    ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"].map((name) =>
+      askGitSync(DIR, ["-c", "user.useConfigOnly=true", "var", name], { env })
+        .out.toString()
+        .replace(/ \d+ .*\n/, ""),
+    );
+  expect(names(nobody)).toEqual(["a <a@b.c>", "a <a@b.c>"]);
+  expect(names({ ...nobody, GIT_AUTHOR_NAME: "b" })).toEqual(["b <a@b.c>", "a <a@b.c>"]);
+});
+
 it("throws for no folder, which would be the checkout", async () => {
   expect(() => askGitSync("", ["--version"])).toThrow("no folder");
   await expect(askGit("", ["--version"])).rejects.toThrow("no folder");
