@@ -47,7 +47,9 @@ function decoded(lines: string): Buffer {
       }
       words.writeUInt32BE(word, i * 4);
     }
-    bytes.push(...words.subarray(0, code <= 90 ? code - 64 : code - 70));
+    const count = code <= 90 ? code - 64 : code - 70;
+    expect(words.subarray(count).every((byte) => byte === 0)).toBe(true);
+    bytes.push(...words.subarray(0, count));
   }
   return Buffer.from(bytes);
 }
@@ -208,7 +210,7 @@ describe("the data of a binary patch", () => {
   const base = noise(200_000);
 
   /** Expects the first hunk of each row's file to be the one named, and what git apply makes of the patch. */
-  async function expectHunks(rows: readonly (readonly [string, Buffer, Buffer, string?])[]): Promise<void> {
+  async function expectHunks(rows: readonly (readonly [string, Buffer, Buffer, string?])[]): Promise<string> {
     const side = (at: 1 | 2): Tree => Object.fromEntries(rows.map((row) => [row[0], row[at]]));
     const patch = await between([], side(1), side(2));
     for (const [name, , , head] of rows) {
@@ -217,6 +219,7 @@ describe("the data of a binary patch", () => {
         expect(`${hunk![1]} ${hunk![2]}`, name).toBe(head);
       }
     }
+    return patch;
   }
 
   // The size of a delta, by gitformat-pack: both sizes, 7 bits a byte; 1 byte a copy of at most 64 KiB, and 1 for each
@@ -253,6 +256,11 @@ describe("the data of a binary patch", () => {
         rows.push([`${kind}-edited-${size}`, old, spliced(old, size >> 1, 1, "\0new")]);
       }
     }
+    // What no block of the old side has, zeros as the memory past it may be
+    for (const size of [16, 48, 4096, 20_000, 100_000]) {
+      const old = base.subarray(0, size);
+      rows.push(["past-end-" + size, old, Buffer.concat([old, Buffer.alloc(64)])]);
+    }
     let random = 7;
     const below = (n: number) => (random = Math.imul(random, 48271) >>> 1) % n;
     for (let i = 0; i < 150; ++i) {
@@ -266,6 +274,26 @@ describe("the data of a binary patch", () => {
       rows.push(["random" + i, old, Buffer.concat([Buffer.alloc(1), now])]);
     }
     await expectHunks(rows);
+  });
+
+  it("is a delta only where that is no longer than the literal deflated, whatever byte it ends at", async () => {
+    // An insert that deflates well, then a copy: from the first row to the last the insert comes to have room
+    const few = Buffer.from(base.subarray(0, 1000).map((byte) => byte & 1));
+    const rows = Array.from({ length: 240 }, (_, i): [string, Buffer, Buffer] => {
+      const old = base.subarray(1000, 1560 + i);
+      return ["f" + i, old, Buffer.concat([few, old])];
+    });
+    const patch = await expectHunks(rows);
+    const whole = await between([], {}, Object.fromEntries(rows.map(([name, , now]) => [name, now])));
+    const kinds = rows.map(([name]) => {
+      const [hunk] = sectionOf(patch, name).matchAll(HUNK);
+      const [literal] = sectionOf(whole, name).matchAll(HUNK);
+      if (hunk![1] === "delta") {
+        expect(Number(hunk![2]), name).toBeLessThanOrEqual(decoded(literal![3]!).length);
+      }
+      return hunk![1];
+    });
+    expect([kinds[0], kinds.at(-1)]).toEqual(["literal", "delta"]);
   });
 
   // Past 32 MiB the blocks looked for are further apart

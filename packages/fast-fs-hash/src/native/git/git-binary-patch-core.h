@@ -28,7 +28,7 @@ namespace fast_fs_hash {
 
     /** What makes `to` of `from`; its size, 0 where it does not fit. */
     size_t run(std::string_view from, std::string_view to) {
-      if (from.empty() || uint64_t{from.size()} > UINT32_MAX) {  // an offset has 32 bits
+      if (uint64_t{from.size()} > UINT32_MAX) {  // an offset has 32 bits
         return 0;
       }
       this->number_(from.size());
