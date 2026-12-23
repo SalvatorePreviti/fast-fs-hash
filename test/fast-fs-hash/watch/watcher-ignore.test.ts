@@ -1942,6 +1942,57 @@ for (const backend of WATCH_BACKENDS) {
       },
     );
 
+    it.skipIf(WINDOWS)(
+      "applies its own rules to a folder made in the place of a link into another repository",
+      async () => {
+        const dir = freshDir(); // in no repository
+        files(dir, { "in/.git/": "", "two/.git/": "", "two/gen/.gitignore": "*\n", "two/gen/a.txt": "1" });
+        const root = join(dir, "in", "root");
+        symlinkSync(join(dir, "two", "gen"), root);
+        await startCollect(opts({ paths: root, gitignore: true }));
+        const ignored = () => watchers[0].isIgnored(join(root, "a.txt"), false);
+        const states = [ignored()];
+
+        rmSync(root);
+        files(dir, { "in/root/a.txt": "1" });
+        await watchers[0].flush();
+        states.push(ignored());
+
+        expect(states).toEqual([true, false]);
+      },
+    );
+
+    it.skipIf(WINDOWS)("follows a link led elsewhere as the .git where it led goes", async () => {
+      const dir = freshDir(); // in no repository
+      files(dir, {
+        "in/.git/": "",
+        "in/gen/.gitignore": "*\n",
+        "in/gen/a.txt": "1",
+        "in/b.txt": "1",
+        "two/.git/": "",
+        "two/src/a.txt": "1",
+      });
+      const link = join(dir, "link");
+      symlinkSync(join(dir, "in", "gen"), link);
+      const batches = await startCollect(opts({ paths: [link, join(dir, "in")], gitignore: true }));
+      const ignored = () => watchers[0].isIgnored(join(link, "a.txt"), false);
+      const states = [ignored()];
+
+      renameSync(join(dir, "in", ".git"), join(dir, "in", "was"));
+      rmSync(link);
+      symlinkSync(join(dir, "two", "src"), link);
+      // The .git's event, which moves this file, is judged before the check of the roots
+      await waitFor(() => has(batches, join(dir, "in", "b.txt"), "update"));
+      await watchers[0].flush();
+      states.push(ignored());
+      batches.length = 0;
+      files(dir, { "two/src/a.txt": "2, longer" });
+      await watchers[0].flush();
+
+      expect(states).toEqual([true, false]);
+      expect(relEvents(batches, dir)).toEqual(["update link/a.txt"]);
+    });
+
     it.skipIf(WINDOWS).each([
       { also: "no other root", others: [], read: [false, false, true] },
       {
@@ -2030,28 +2081,28 @@ for (const backend of WATCH_BACKENDS) {
       },
     );
 
-    it.skipIf(WINDOWS)(
-      "applies the rules where a link leads once watched again, led elsewhere while it was not",
-      async () => {
+    it.skipIf(WINDOWS).each([
+      { also: "nothing", kept: "out" },
+      { also: "a root above", kept: "up" },
+      { also: "a root below", kept: "up/link/sub" },
+    ])(
+      "applies the rules where a link leads once watched again, led elsewhere while it was not (watched all along: $also)",
+      async ({ kept }) => {
         const dir = freshDir(); // in no repository
-        files(dir, {
-          "in/.git/": "",
-          "in/gen/.gitignore": "*\n",
-          "in/gen/a.txt": "1",
-          "in/src/a.txt": "1",
-          "out/f": "1",
-        });
-        const link = join(dir, "link");
-        symlinkSync(join(dir, "in", "gen"), link);
-        await startCollect(opts({ paths: link, gitignore: true }));
+        files(dir, { "in/.git/": "", "in/gen/.gitignore": "*\n", "in/gen/a.txt": "1", "in/gen/sub/f": "1" });
+        files(dir, { "in/src/a.txt": "1", "in/src/sub/f": "1", "out/f": "1", "up/f": "1" });
+        const link = join(dir, "up", "link");
+        const leadTo = (name: string) => symlinkSync(join(dir, "in", name), link);
+        leadTo("gen");
+        await startCollect(opts({ paths: [link, join(dir, kept)], gitignore: true }));
         const ignored = () => watchers[0].isIgnored(join(link, "a.txt"), false);
         const states = [ignored()];
 
-        watchers[0].setPaths([join(dir, "out")]);
+        watchers[0].setPaths([join(dir, kept)]);
         await watchers[0].flush();
         rmSync(link);
-        symlinkSync(join(dir, "in", "src"), link);
-        watchers[0].setPaths([link]);
+        leadTo("src");
+        watchers[0].setPaths([link, join(dir, kept)]);
         await watchers[0].flush();
         states.push(ignored());
 

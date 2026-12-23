@@ -757,6 +757,7 @@ namespace fast_fs_hash {
       std::unique_ptr<WatchTop> top;  // a top's, made when first needed
       GitHeldFiles held;  // what the folder says (a top's files for a top), read by its top's rules
       bool dropped = false;  // held was let go of, and is not read again yet (forget_, filled_)
+      std::string at;  // of a root: where a link led it as what it and the folders below say was read (ledTo_)
     };
 
     /** `folder`'s, made when first asked. */
@@ -770,10 +771,13 @@ namespace fast_fs_hash {
       return it->second;
     }
 
-    /** The one that lets go of what a folder says: the next read tells of itself (filled_), as what changed till then
-     *  is compared with nothing. */
-    static void forget_(Folder & state) {
-      state.dropped = state.dropped || state.held.files != nullptr;
+    /** The one that lets go of what a folder says, and renews `id()` for it: the next read tells of itself (filled_),
+     * as what changed till then is compared with nothing. */
+    void forget_(Folder & state) {
+      if (state.held.files != nullptr) {
+        state.dropped = true;
+        this->id_.store(nextId_(), std::memory_order_release);
+      }
       state.held = {};
     }
 
@@ -857,9 +861,9 @@ namespace fast_fs_hash {
       }
     }
 
-    /** The one writer of `isTop` but for a top let go of (letGo_): a change drops what the top's git
-     * directory gave and renews `id()`. Whether the backends' view changed: a known state, or a top a lookup (`lazy`)
-     * found before any backend saw it. */
+    /** The one writer of `isTop` but for a folder let go of (letGo_): a change drops what the top's git directory gave
+     *  and renews `id()`. Whether the backends' view changed: a known state, or a top a lookup (`lazy`) found before
+     * any backend saw it. */
     bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false) {
       const int8_t was = state.isTop;
       const bool unseen = state.topUnseen;
@@ -1012,13 +1016,11 @@ namespace fast_fs_hash {
     }
 
     /** Forget each of `moved` still held as it was, noted as a `.git` flip: its files changed work tree, judged again
-     *  (takeMovedTops). What its folders say goes too, read where a link led it (letGo_: those above). Whether any was.
-     */
+     *  (takeMovedTops), and what only its link had read above it (letGo_). Whether any was. */
     bool applyMovedLocked_(const GitRootTrees::Held & moved, const std::vector<std::string> & roots) {
       bool any = false;
       for (const auto & [root, found] : moved) {
         if (this->rootTops_.forget(root, found)) {
-          this->dropTree_(root);
           this->noteMoved_(root);
           any = true;
         }
@@ -1027,16 +1029,10 @@ namespace fast_fs_hash {
       return any;
     }
 
-    /** Forgets what only the links of `dropped`, answers held no more, had read: the folders above where each led, up
-     *  to its top, but those `roots`, the watched ones, still need, and those below a link watched no more. No check
-     *  reads them: asked anew when next needed. */
+    /** Forgets what only the links of `dropped`, answers held no more, had read above where each led, up to its top,
+     * but the folders `roots`, the watched ones, still need. No check reads them: asked anew when next needed. */
     void letGo_(const GitRootTrees::Held & dropped, const std::vector<std::string> & roots) {
       for (const auto & [root, found] : dropped) {
-        if (std::ranges::none_of(roots, [&](const std::string & watched) {
-              return watch_root_covers(watched, root) || watch_root_covers(root, watched);
-            })) {
-          this->dropTree_(root);
-        }
         for (size_t end = watch_parent_folder_len(found.at); !found.top.empty() && end >= found.top.size();
              end = watch_parent_folder_len({found.at.data(), end})) {
           const std::string folder(found.at, 0, end);
@@ -1048,6 +1044,15 @@ namespace fast_fs_hash {
             this->tops_.erase(folder);
           }
         }
+      }
+    }
+
+    /** `root` is led to `at`, "" by no link: forgets what it and the folders below say, read where it led before. */
+    void ledTo_(const std::string & root, const std::string & at) {
+      std::string & last = this->folderAt_(root).at;
+      if (last != at) [[unlikely]] {
+        this->dropTree_(root);
+        last = at;
       }
     }
 
@@ -1064,6 +1069,7 @@ namespace fast_fs_hash {
         if (end <= stopLen && topLen == std::string::npos) {
           const GitRootTrees::Found & found = this->rootTops_.of(end == stopLen ? folder : std::string(path, stopLen));
           if (!found.at.empty()) [[unlikely]] {
+            this->ledTo_(std::string(path, stopLen), found.at);
             Tree tree = this->linkedFrames_(GitRootTrees::Found(found), stopLen, out);
             if (tree.top != nullptr && len >= stopLen) {
               ends.emplace_back(stopLen, &this->folderLocked_(folder));
@@ -1077,6 +1083,9 @@ namespace fast_fs_hash {
           return {};  // no work tree holds the root (or the walk's start is its top): only those nested below it
         }
         Folder & state = this->folderLocked_(folder);
+        if (end == stopLen && !state.at.empty()) [[unlikely]] {
+          this->ledTo_(folder, {});
+        }
         ends.emplace_back(end, &state);
         if (topLen != std::string::npos ? end == topLen : state.isTop == 1) {
           if (state.isTop != 1) {
