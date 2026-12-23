@@ -440,6 +440,14 @@ export interface GitObject {
   readonly data: Buffer;
 }
 
+/** An object for {@link GitRepository.writeObjects}; one {@link GitRepository.read} gave is one. */
+export interface GitNewObject {
+  readonly type: "commit" | "tree" | "blob" | "tag";
+  /** As git stores it, its header left out: of a tree, for each entry its mode, a space, its name, a NUL and the bytes
+   *  of its id. At most 1 GiB. */
+  readonly data: Uint8Array;
+}
+
 /** Options for {@link GitRepository.tree}. */
 export interface GitTreeOptions {
   /** The files and submodules of every folder below, in place of the folders. Default `false`. */

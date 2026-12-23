@@ -16,6 +16,16 @@ if (process.channel) {
   }
 }
 
+// Writes packs of new objects into the repository at args.root until killed.
+if (args.mode === "write-objects") {
+  const repository = new GitRepository({ root: args.root });
+  for (let call = 0; ; ++call) {
+    repository.writeObjectsSync(
+      [0, 1, 2, 3].map((i) => ({ type: "blob", data: Buffer.alloc(4 << 20, `${call} ${i} `) })),
+    );
+  }
+}
+
 // Opens a cache (its lock taken) and sends { acquired, disposed }; on "release" closes it and sends { released: true }.
 // With no message it hangs until killed or its parent is gone, the OS releasing the lock.
 if (args.mode === "lock-and-hang") {
