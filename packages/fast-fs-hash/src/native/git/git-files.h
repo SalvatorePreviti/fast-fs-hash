@@ -1430,11 +1430,14 @@ namespace fast_fs_hash {
       return parent;
     }
 
+    /** Whether up() asked if `root[0, length)` is a link. */
+    bool knows(size_t length) const noexcept { return length >= this->asked_; }
+
     /** Whether `root[0, length)` is a link, or maybe one where it is not there: asked of the disk only where up() did
      *  not ask it. */
     bool isLink(size_t length) const {
-      return length >= this->asked_ ? std::ranges::find(this->links_, length) != this->links_.end()
-                                    : git_is_link_(this->root_.substr(0, length));
+      return this->knows(length) ? std::ranges::find(this->links_, length) != this->links_.end()
+                                 : git_is_link_(this->root_.substr(0, length));
     }
 
    private:

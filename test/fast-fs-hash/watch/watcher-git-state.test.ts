@@ -520,6 +520,34 @@ describe("Watcher gitState: the work tree where git finds it", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "names the repository a link leads the root into by its real path, as git started there does (gitignore: %s)",
+    async (gitignore) => {
+      const dir = repo();
+      const other = repo();
+      const tree = join(TMP_DIR, `l${dirSeq++}`);
+      git(dir, "worktree", "add", "-q", "-b", "side", tree);
+      const module = join(dir, "sub", "module");
+      mkdirSync(join(dir, ".git", "modules"));
+      git(dir, "init", "-q", "--separate-git-dir", join(dir, ".git", "modules", "m"), module); // as a submodule's
+      const to = [join(dir, "sub"), join(tree, "sub"), join(module, "sub")];
+      const answers = [];
+      for (const [i, folder] of [...to, to[0]].entries()) {
+        mkdirSync(folder, { recursive: true });
+        const root = join(i === 3 ? other : TMP_DIR, `link${dirSeq++}`); // the last out of one repository into another
+        symlinkSync(folder, root);
+        const s = await started(TMP_DIR, { paths: root, gitState: true, gitignore, env: GIT_ENV });
+        const top = replayAskGit(root, ["rev-parse", "--show-toplevel"], GIT_ENV).out.toString().trim();
+        git(root, "commit", "-q", "--allow-empty", "-m", "moved");
+        answers.push([top, await s.events()]);
+      }
+
+      expect(answers).toEqual(
+        [dir, tree, module, dir].map((top) => [realpathSync(top), [`git ${relative(TMP_DIR, realpathSync(top))}`]]),
+      );
+    },
+  );
+
   it("finds another user's work tree once safe.directory names it, on a running watcher", async () => {
     const dir = repo();
     const global = join(TMP_DIR, `g${dirSeq++}`);
