@@ -19,6 +19,7 @@ import {
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { inspect } from "node:util";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
@@ -1194,6 +1195,16 @@ describe("GitRepository: onNull", () => {
       "GitRepository: onNull threw: Error: mine",
       "GitRepository: onNull threw: Error: later",
     ]);
+
+    warn.mockClear();
+    const shownByThrowing = {
+      [inspect.custom]() {
+        throw new Error("not shown");
+      },
+    };
+    expect(asked(() => Promise.reject(shownByThrowing)).infoSync()).toBeNull();
+    await pause(0);
+    expect(warn.mock.calls).toEqual([["GitRepository: onNull threw what cannot be shown"]]);
   });
 });
 

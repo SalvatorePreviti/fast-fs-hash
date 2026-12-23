@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -661,6 +662,31 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       },
     ],
     ["core.eol", "config core.eol", A, AN, config("core.eol", "crlf")],
+    ["a boolean git refuses", "config of a value git refuses", A, AN, config("core.fileMode", "maybe")],
+    [
+      "a config git cannot read",
+      "config not read",
+      A,
+      AN,
+      (root) => writeFileSync(join(root, ".git/config"), "[core\n", { flag: "a" }),
+    ],
+    [
+      "a core.hooksPath of a user not there",
+      "config core.hookspath",
+      A,
+      AN,
+      config("core.hooksPath", "~no-such-user/h"),
+    ],
+    [
+      "a file only its filter can tell",
+      "attribute filter a",
+      { ...A, ".gitattributes": "a filter=x" },
+      { ...A, ".gitattributes": "a filter=x" },
+      (root) => {
+        configure(root, "filter.x.clean", "none-to-start");
+        utimesSync(join(root, "a"), 1e9, 1e9);
+      },
+    ],
     ["core.fileMode false", "config core.filemode", A, AN, config("core.fileMode", "false")],
     ["core.symlinks false", "config core.symlinks", A, AN, config("core.symlinks", "false")],
     ["core.sharedRepository", "config core.sharedrepository", A, AN, config("core.sharedRepository", "group")],
@@ -747,6 +773,16 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       A,
       AN,
       (root) => git(root, "update-index", "--assume-unchanged", "a"),
+    ],
+    [
+      "one, an untracked .gitattributes beside, nothing to write",
+      "index mark a",
+      A,
+      A,
+      (root) => {
+        put(root, { ".gitattributes": "a text" });
+        git(root, "update-index", "--assume-unchanged", "a");
+      },
     ],
     [
       "a file marked skip-worktree",
@@ -839,6 +875,44 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expectRefused(repository, repository.tree, why, { ...env, ...own });
   });
 
+  it("looks for the hook in a core.hooksPath below the home", () => {
+    const repository = make(init, A, AN, config("core.hooksPath", "~/h"));
+    const { root, outside, tree } = repository;
+    const own = { ...env, HOME: outside };
+    put(outside, { "h/post-index-change": { run: "#!/bin/sh\n" } });
+    expectRefused(repository, tree, "hook post-index-change", own);
+    drop(outside, "h/post-index-change");
+    expect(new GitRepository({ root, env: own }).resetWorkTreeSync(tree)).toBe(true);
+    expect(onDisk(root)).toEqual(["a 644 b", "n 644 new"]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("answers null, nothing changed: a top not to be listed", () => {
+    const { root, tree } = make(init, A, AN);
+    const before = onDisk(root);
+    const told: string[] = [];
+    const onNull = (_method: string, why: string) => told.push(why);
+    chmodSync(root, 0o300);
+    try {
+      expect(new GitRepository({ root, env, onNull }).resetWorkTreeSync(tree)).toBeNull();
+    } finally {
+      chmodSync(root, 0o755);
+    }
+    expect(told).toEqual([`folder ${realpathSync(root)}`]);
+    expect(onDisk(root)).toEqual(before);
+  });
+
+  it("tells each of many calls at once its own reason", async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `n${i}`);
+    const root = make(init, A, A, (top) => put(top, Object.fromEntries(names.map((name) => [name, "mine"])))).root;
+    const id = idIn(root, "a");
+    const input = names.map((name) => `100644 blob ${id}\t${name}\n`).join("\n");
+    const trees = runGit(root, ["mktree", "--batch"], { env, input }).toString().trim().split("\n");
+    const told: string[] = [];
+    const repository = new GitRepository({ root, env, onNull: (_method, why) => told.push(why) });
+    expect(await Promise.all(trees.map((tree) => repository.resetWorkTree(tree)))).toEqual(names.map(() => null));
+    expect(told.sort()).toEqual(names.map((name) => `in the way ${name}`).sort());
+  });
+
   it("answers null for an empty GIT_INDEX_FILE, with no lock asked for in the process's own folder", () => {
     const repository = make(init, A, AN);
     const cwd = process.cwd();
@@ -854,7 +928,10 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   it("answers null, no index made: a GIT_WORK_TREE that is not there, for the empty tree too", () => {
     const { root, outside, tree } = make(init, A, {});
     const own = { ...env, GIT_WORK_TREE: join(outside, "gone"), GIT_INDEX_FILE: join(outside, "index") };
-    expect(new GitRepository({ root, env: own }).resetWorkTreeSync(tree)).toBeNull();
+    const told: string[] = [];
+    const onNull = (_method: string, why: string) => told.push(why);
+    expect(new GitRepository({ root, env: own, onNull }).resetWorkTreeSync(tree)).toBeNull();
+    expect(told).toEqual(["repository without a work tree"]);
     expect(onDisk(outside)).toEqual(["f 644 outside"]);
   });
 
@@ -1042,7 +1119,10 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     const { root, tree } = make(init, A, ANF);
     const { at = root, own } = change(root);
     const before = [untouched(dirname(root)), untouched(root)];
-    expect(new GitRepository({ root: at, env: { ...env, ...own } }).resetWorkTreeSync(tree)).toBeNull();
+    const told: string[] = [];
+    const onNull = (_method: string, why: string) => told.push(why);
+    expect(new GitRepository({ root: at, env: { ...env, ...own }, onNull }).resetWorkTreeSync(tree)).toBeNull();
+    expect(told).toEqual(["repository of files in the work tree"]);
     expect([untouched(dirname(root)), untouched(root)]).toEqual(before);
     expect(askGitSync(at, [...RESET, tree], { env: { ...env, ...own } }).code).toBe(0);
   });

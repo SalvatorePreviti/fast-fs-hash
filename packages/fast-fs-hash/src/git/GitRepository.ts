@@ -693,9 +693,9 @@ export class GitRepository {
     // What it throws, or a promise of its own rejects with, must neither take the answer nor end the process
     new Promise((done) => {
       done(this.#onNull?.(method, answer.description!));
-    }).catch((error: unknown) => {
-      process.emitWarning(`GitRepository: onNull threw: ${inspect(error)}`);
-    });
+    })
+      .catch((error: unknown) => process.emitWarning(`GitRepository: onNull threw: ${inspect(error)}`))
+      .catch(() => process.emitWarning("GitRepository: onNull threw what cannot be shown"));
     return null;
   }
 
@@ -1393,7 +1393,7 @@ export class GitRepository {
    * all in `from`, the id of a tree (or of a commit or a tag leading to one), or of the entries it lists, in any order.
    * With each file on disk whose content is its entry's goes its stat, so that git finds it unchanged without a
    * refresh; one that differs or is gone is told as such. `null` where git finds no work tree or only git can read the
-   * repository, or a tree of `from`, as one gone that a partial clone may fetch: then nothing is written.
+   * repository, or an object of `from`, as one gone that a partial clone may fetch: then nothing is written.
    *
    * Never over an index that is there: to write another, remove the index first. It is made as git makes it, as
    * `index.lock`, then renamed. The objects come first: an entry's blob must be in the repository (a submodule's commit
@@ -1403,7 +1403,8 @@ export class GitRepository {
    * sparse checkout are not followed, and a file only a filter's program can tell (`filter.<name>.clean`, but for Git
    * LFS's) has no stat until git refreshes the index.
    * @throws TypeError, before anything is written, where `from` is no tree of the repository, or for an entry git
-   *  refuses: a path twice, one through another entry's or into `.git`, another mode, or a blob that is not there.
+   *  refuses: a path twice, one through another entry's or into `.git`, another mode, or a
+   *  blob that is not there, nor to be fetched.
    * @throws Error with the `code` `"EEXIST"` where there is an index, or a lock of one; with the system's where the
    *  file cannot be written, as in a folder that is not there, which is not made.
    *

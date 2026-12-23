@@ -57,8 +57,9 @@ namespace fast_fs_hash {
    *  their descriptors stays in the tree, whatever others make of its paths meanwhile. */
   class GitFolderWay : NonCopyable {
    public:
-    /** `enters(folder, path)`, if any, is asked of each folder opened, the top first: false ends the way there. */
-    using Enters = std::function<bool(int folder, const std::string & path)>;
+    /** `enters(folder, path)`, if any, is asked of each folder opened, the top first: what it finds there, if not
+     * empty, ends the way. */
+    using Enters = std::function<std::string(int folder, const std::string & path)>;
 
     explicit GitFolderWay(const std::string & top, Enters enters = nullptr) :
       top_(::open(top.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)), enters_(std::move(enters)) {
@@ -112,6 +113,9 @@ namespace fast_fs_hash {
     /** The folder open() failed at. */
     const std::string & at() const noexcept { return this->at_; }
 
+    /** What `enters` found that ended the way; empty: nothing. */
+    const std::string & fault() const noexcept { return this->fault_; }
+
    private:
     struct Level {
       size_t size;  // of its path, the start of at_
@@ -127,12 +131,18 @@ namespace fast_fs_hash {
       return folder.starts_with(last) && (folder.size() == last.size() || folder[last.size()] == '/');
     }
 
-    bool entered_(int fd) const { return !this->enters_ || this->enters_(fd, this->at_); }
+    bool entered_(int fd) {
+      if (this->enters_) {
+        this->fault_ = this->enters_(fd, this->at_);
+      }
+      return this->fault_.empty();
+    }
 
     const int top_;
     const Enters enters_;
     bool sound_ = false;
     std::string at_;  // the last folder asked for, as far as it was opened
+    std::string fault_;
     std::vector<Level> levels_;  // those open below the top, each in the one before
   };
 
@@ -228,7 +238,7 @@ namespace fast_fs_hash {
       if (fault != nullptr) {
         return git_why_(fault);
       }
-      const std::string * hooks = nullptr;
+      std::optional<std::string> hooks;
       bool crlf = false;  // the last core.autocrlf: "input" converts what git adds alone
       for (const auto & [key, value] : this->settings_.entries.list) {
         const bool said = key == "core.sharedrepository" || key == "core.ignorestat";
@@ -243,10 +253,12 @@ namespace fast_fs_hash {
           crlf = !(value && git_config_is_word_(*value, "input")) && git_config_truth_(value).value_or(true);
         }
         if (key == "core.hookspath") {
-          if (!value || value->empty()) {
+          const size_t start = value && value->starts_with(GIT_OPTIONAL_PATH) ? GIT_OPTIONAL_PATH.size() : 0;
+          std::string path = value ? value->substr(start) : std::string();
+          if (path.empty() || git_expand_path_(path, this->repository_.env) != GitExpanded::DONE) {
             return git_why_("config ", key);
           }
-          hooks = &*value;
+          hooks = value->substr(0, start) + path;
         }
       }
       if (crlf) {
@@ -254,9 +266,13 @@ namespace fast_fs_hash {
       }
       // git runs one as it writes an index
       GitReads reads;
-      const std::optional<std::string> folder =
-        git_core_file_(hooks, this->settings_.place->commonDir + "/hooks", this->settings_.top, reads);
-      return (folder && git_entry_kind_(*folder + "/post-index-change") == GitEntryKind::GONE) ||
+      const std::optional<std::string> folder = git_core_file_(
+        hooks ? &*hooks : nullptr, this->settings_.place->commonDir + "/hooks", this->settings_.top, reads
+      );
+      if (!folder) {
+        return git_why_("config core.hookspath");
+      }
+      return git_entry_kind_(*folder + "/post-index-change") == GitEntryKind::GONE ||
         git_why_("hook post-index-change");
     }
 
@@ -409,7 +425,10 @@ namespace fast_fs_hash {
           if (
             is != GIT_STATUS_CLEAN && is != GIT_STATUS_MODIFIED && is != GIT_STATUS_RETYPED && is != GIT_STATUS_DELETED
           ) {
-            return git_why_("file ", entry.name);
+            // a filter's program alone may tell it: then that is why
+            const bool filtered = entry.mode != GIT_MODE_LINK &&
+              attributes.resolve(watch_child_path(this->settings_.spelled, entry.name)) && set_(attributes.state(0));
+            return git_why_(filtered ? "attribute filter " : "file ", entry.name);
           }
         }
         if (!this->planWrite_(way, entry, act) || !this->readable_(entry) || !this->asIs_(attributes, entry)) {
@@ -452,15 +471,22 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** A folder on a way: a repository of its own is not this one's to write in, and an untracked .gitattributes there
-     *  has a say in what git writes. */
-    bool enters_(int folder, const std::string & path) const {
+    /** What ends a way at a folder: a repository of its own, not this one's to write in, or an untracked
+     * .gitattributes, which has a say in what git writes. */
+    std::string enters_(int folder, const std::string & path) const {
       const std::string attributes = path.empty() ? ".gitattributes" : path + "/.gitattributes";
       if (!path.empty() && git_entry_kind_(folder, ".git") != GitEntryKind::GONE) {
-        return git_why_("in the way ", path + "/.git");
+        return "in the way " + path + "/.git";
       }
-      return this->index_().at(attributes, 0) != nullptr ||
-        git_entry_kind_(folder, ".gitattributes") == GitEntryKind::GONE || git_why_("attribute file ", attributes);
+      const bool taken =
+        this->index_().at(attributes, 0) != nullptr || git_entry_kind_(folder, ".gitattributes") == GitEntryKind::GONE;
+      return taken ? std::string() : "attribute file " + attributes;
+    }
+
+    /** Tells why `way` did not open; false. */
+    bool shut_(const GitFolderWay & way) const {
+      return !way.fault().empty() ? git_why_(way.fault())
+                                  : git_why_("folder ", way.at().empty() ? this->settings_.top : way.at());
     }
 
     static std::string_view folderOf_(std::string_view name) noexcept {
@@ -480,7 +506,7 @@ namespace fast_fs_hash {
         if (behind || errno == ENOENT) {
           return There::NOTHING;
         }
-        git_why_("folder ", way.at());
+        this->shut_(way);
         return There::OTHER;
       }
       switch (git_entry_kind_(folder, leafOf_(name))) {
@@ -522,7 +548,7 @@ namespace fast_fs_hash {
           if (own >= 0) {
             ::close(own);
           }
-          return git_why_("folder ", path);
+          return fd < 0 ? this->shut_(way) : git_why_("folder ", path);
         }
         errno = 0;
         while (const dirent * const each = ::readdir(names.get())) {
@@ -585,14 +611,17 @@ namespace fast_fs_hash {
       }
       for (size_t i = 0; i < CONVERTS.size(); ++i) {
         const std::string_view state = attributes.state(i);
-        if (
-          state.data() != nullptr && state.data() != GIT_ATTRIBUTE_UNSET.data() &&
-          state.data() != GIT_ATTRIBUTE_UNSPECIFIED.data() && (CONVERTS[i] != "eol" || state != "lf")
-        ) {
+        if (set_(state) && (CONVERTS[i] != "eol" || state != "lf")) {
           return git_why_("attribute ", std::string(CONVERTS[i]) + ' ' + entry.name);
         }
       }
       return true;
+    }
+
+    /** Whether an attribute is given, a value or none. */
+    static bool set_(std::string_view state) noexcept {
+      return state.data() != nullptr && state.data() != GIT_ATTRIBUTE_UNSET.data() &&
+        state.data() != GIT_ATTRIBUTE_UNSPECIFIED.data();
     }
 
     static GitWorkStat statOf_(const GitIndexEntry & entry) noexcept {

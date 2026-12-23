@@ -340,6 +340,23 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
     expect(existsSync(index)).toBe(false);
   });
 
+  it("answers null, nothing written, where a partial clone may fetch the blob of an entry", async () => {
+    const entry = put("a.txt", "one\n");
+    repository.writeIndexSync([entry]);
+    const tree = commit("one");
+    runGit(root, ["config", "uploadpack.allowFilter", "true"]);
+    const clone = `${root}-blobs`;
+    runGit(root, ["clone", "-q", "--no-checkout", "--filter=blob:none", `file://${root}`, clone]);
+    const told: string[] = [];
+    const partial = new GitRepository({ root: clone, onNull: (...all) => told.push(all.join(": ")) });
+    const names = readdirSync(join(clone, ".git"));
+    expect(partial.writeIndexSync(tree)).toBeNull();
+    expect(await partial.writeIndex([entry])).toBeNull();
+    expect(told).toEqual(["writeIndex: object of a.txt", "writeIndex: object of a.txt"]);
+    expect(() => partial.writeIndexSync([{ ...entry, id: tree }])).toThrow("whose blob is not in");
+    expect(readdirSync(join(clone, ".git"))).toEqual(names);
+  });
+
   it("answers null, nothing written, where a partial clone may fetch the tree, or one of a folder in it", async () => {
     repository.writeIndexSync([put("a.txt", "one\n"), put("in/b.txt", "b\n")]);
     const tree = commit("one");

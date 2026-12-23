@@ -61,7 +61,8 @@ export interface GitRepositoryOptions {
   /** Told of each call that answers `null` as a whole, on the JS thread just before it does: the method's name, the
    *  same for its `Sync` twin, and the reason. Not of one path or revision without an answer in a list of others.
    *
-   *  The reason starts with what stands in the way: `config` (then the key, as `git config --list` spells it), `env`,
+   *  The reason starts with what stands in the way: `config` (then the key, where one is known, as
+   *  `git config --list` spells it), `env`,
    *  `hook`, `repository`, `root`, `index`, `object`, `tree`, `submodule`, `name`, `attribute`, `file`, `folder`,
    *  `in the way` or `platform`, as in `"config core.autocrlf"`, `"attribute filter a.bin"` or
    *  `"in the way src/new.ts"`. It is for a person or a log: what follows the first word may change in any release. It
