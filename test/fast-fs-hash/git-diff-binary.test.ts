@@ -205,21 +205,54 @@ describe.each(BOTH_FORMATS)("a binary patch between two trees, in %s:", (_, form
 });
 
 describe("the data of a binary patch", () => {
-  it("is a delta that gives every byte back, whatever moved", async () => {
-    const base = noise(200_000);
-    const rows: [name: string, old: Buffer, now: Buffer][] = [];
-    const put = (...row: (typeof rows)[number]) => rows.push(row);
-    put("swapped", base, Buffer.concat([base.subarray(100_000), base.subarray(0, 100_000)]));
-    put("doubled", base, Buffer.concat([base, base]));
-    put("start", base, spliced(base, 0, 1, "\0\0"));
-    put("end", base, spliced(base, base.length, 0, "end"));
-    put("cut", base, base.subarray(0, 0x10000));
-    put("cut-more", base, base.subarray(0, 0x10001));
-    put("runs", Buffer.alloc(100_000), Buffer.alloc(70_000));
-    put("runs-ended", Buffer.alloc(100_000), spliced(Buffer.alloc(100_000), 50_000, 1, "1"));
-    put("small", noise(15), noise(16));
-    put("one-block", noise(16), spliced(noise(16), 16, 0, "more"));
-    put("other", base, noise(200_000, 9));
+  const base = noise(200_000);
+
+  /** Expects the first hunk of each row's file to be the one named, and what git apply makes of the patch. */
+  async function expectHunks(rows: readonly (readonly [string, Buffer, Buffer, string?])[]): Promise<void> {
+    const side = (at: 1 | 2): Tree => Object.fromEntries(rows.map((row) => [row[0], row[at]]));
+    const patch = await between([], side(1), side(2));
+    for (const [name, , , head] of rows) {
+      if (head !== undefined) {
+        const [hunk] = sectionOf(patch, name).matchAll(HUNK);
+        expect(`${hunk![1]} ${hunk![2]}`, name).toBe(head);
+      }
+    }
+  }
+
+  // The size of a delta, by gitformat-pack: both sizes, 7 bits a byte; 1 byte a copy of at most 64 KiB, and 1 for each
+  // byte that is not 0 of its offset and of its size, 64 KiB having none; an insert's bytes and 1 for each 127
+  it("is the shortest delta of what moved", async () => {
+    const zeros = Buffer.alloc(100_000);
+    const [block, blocks] = [noise(16), noise(48)];
+    await expectHunks([
+      ["cut", base, base.subarray(0, 0x10000), "delta 7"], // 3 + 3, 1
+      ["cut-more", base, base.subarray(0, 0x10001), "delta 10"], // 3 + 3, 1, 1 + 1 + 1
+      ["start", base, spliced(base, 0, 0, "\0"), "delta 17"], // 3 + 3, 1 + 1, 1, 1 + 1, 1 + 1, 1 + 1 + 2
+      ["end", base, spliced(base, base.length, 0, "end"), "delta 19"], // 3 + 3, 9 as above, 1 + 3
+      ["late", base, spliced(base, 190_000, 1, "xy"), "delta 22"], // 3 + 3, 1, 1 + 1, 1 + 1 + 2, 1 + 2, 1 + 3 + 2
+      ["swapped", base, Buffer.concat([base.subarray(100_000), base.subarray(0, 100_000)]), "delta 21"],
+      ["doubled", base, Buffer.concat([base, base]), "delta 24"], // 3 + 3, 9 twice
+      ["zeros", zeros, spliced(zeros, 50_000, 1, "1"), "delta 14"], // 3 + 3, 1 + 2, 1 + 1, 1 + 2: each from the start
+      ["one-block", block, spliced(block, 16, 0, "more"), "delta 9"], // 1 + 1, 1 + 1, 1 + 4
+      ["last-block", blocks, spliced(blocks.subarray(32), 16, 0, "x"), "delta 7"], // 1 + 1, 1 + 1 + 1, 1 + 1
+      ["at-128", base.subarray(0, 128), base.subarray(0, 129), "delta 8"], // 2 + 2, 1 + 1, 1 + 1
+      ["no-block", noise(15), noise(16), "literal 16"],
+      ["other", base, noise(200_000, 9), "literal 200000"],
+    ]);
+  });
+
+  it("gives every byte back, at each size where its form changes and of random edits", async () => {
+    const rows: [string, Buffer, Buffer][] = [];
+    const few = Buffer.from(base.map((byte) => byte & 1));
+    for (const size of [
+      1, 15, 16, 17, 26, 27, 51, 52, 53, 127, 128, 129, 255, 0xffff, 0x10000, 0x10001, 0x20000, 0x30000,
+    ]) {
+      for (const [kind, text] of Object.entries({ base, few, zeros: Buffer.alloc(200_000) })) {
+        const old = text.subarray(0, size);
+        rows.push([`${kind}-inserted-${size}`, base.subarray(0, 300), spliced(base.subarray(0, 300), 100, 0, old)]);
+        rows.push([`${kind}-edited-${size}`, old, spliced(old, size >> 1, 1, "\0new")]);
+      }
+    }
     let random = 7;
     const below = (n: number) => (random = Math.imul(random, 48271) >>> 1) % n;
     for (let i = 0; i < 150; ++i) {
@@ -230,22 +263,17 @@ describe("the data of a binary patch", () => {
         const source = below(3000);
         now = spliced(now, at, below(200), base.subarray(source, source + below(300)));
       }
-      put("random" + i, old, Buffer.concat([Buffer.alloc(1), now]));
+      rows.push(["random" + i, old, Buffer.concat([Buffer.alloc(1), now])]);
     }
-    const side = (at: 1 | 2): Tree => Object.fromEntries(rows.map((row) => [row[0], row[at]]));
-    const patch = await between([], side(1), side(2));
-    for (const name of ["swapped", "doubled", "start", "end", "cut", "cut-more", "runs-ended"]) {
-      expect(kindsOf(sectionOf(patch, name))[0], name).toBe("delta");
-    }
-    expect(kindsOf(sectionOf(patch, "other"))).toEqual(["literal", "literal"]);
+    await expectHunks(rows);
   });
 
-  it("copies from past 16 MiB", async () => {
+  // Past 32 MiB the blocks looked for are further apart
+  it.each([16, 34])("copies from past %s MiB", async (size) => {
     const far = noise(4000);
-    const from = Buffer.concat([Buffer.alloc((16 << 20) + 5), far]);
-    const patch = await between([], { f: from }, { f: Buffer.concat([far, Buffer.from("end")]) });
-    expect(kindsOf(patch)[0]).toBe("delta");
-    expect(patch.slice(0, patch.indexOf("literal")).length).toBeLessThan(600);
+    const from = Buffer.concat([Buffer.alloc((size << 20) + 5), far]);
+    // 4 + 2, 1 + 2 or 3 + 2, 1 + 3
+    await expectHunks([["f", from, Buffer.concat([far, Buffer.from("end")]), size === 16 ? "delta 15" : "delta 16"]]);
   });
 });
 
