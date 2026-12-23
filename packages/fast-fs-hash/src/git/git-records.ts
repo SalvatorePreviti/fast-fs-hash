@@ -68,7 +68,7 @@ export function refsOf(text: string | Buffer | null): (GitRef | null)[] | null {
   return lines.map((line) => (line === "" ? null : refOf(line)));
 }
 
-/** As refsOf, of refList() and mergedInto(). */
+/** The refs of a list, a line each as {@link refsOf} reads them, none empty; a Buffer where no string holds it. */
 export function refListOf(text: string | Buffer | null): GitRef[] | null {
   if (text === null) {
     return null;

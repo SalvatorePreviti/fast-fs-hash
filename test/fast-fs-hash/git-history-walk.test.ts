@@ -1050,13 +1050,18 @@ describe("a history cut or changed", () => {
   });
 
   it.each(FORMATS)("throws GitRepositoryDamagedError where an object leads to a gone one, in %s", (_, formats) => {
-    const { dir, ids, blob, odd } = kept(() => {
+    const made = kept(() => {
       const { dir, ids } = cut(formats, "no commit-graph");
       const blob = git.write(dir, "blob", "no commit");
       const by = "t <t@t> 5 +0000";
-      const head = `tree ${git.write(dir, "tree", "")}\nparent ${blob}\nauthor ${by}\ncommitter ${by}\n\nodd\n`;
+      const tree = `tree ${git.write(dir, "tree", "")}\n`;
+      // one more branch to walk on by when the gone one is met
+      const older = git.write(dir, "commit", `${tree}author t <t@t> 0 +0000\ncommitter t <t@t> 0 +0000\n\nolder\n`);
+      git.run(dir, ["update-ref", "refs/heads/older", older]);
+      const head = `${tree}parent ${blob}\nauthor ${by}\ncommitter ${by}\n\nodd\n`;
       return { dir, ids, blob, odd: git.write(dir, "commit", head) };
     });
+    const { dir, ids, blob, odd } = copied(made);
     const gone = ids[1]!;
     const lines = (...args: string[]) => git.ask(dir, args)?.split("\n").filter(Boolean) ?? null;
     const repository = git.open(dir);
@@ -1077,6 +1082,9 @@ describe("a history cut or changed", () => {
     expect(() => repository.aheadBehindSync("b3", "b0")).toThrow(damaged);
     expect(() => repository.mergedIntoSync("b3")).toThrow(damaged);
     expect(() => repository.refsContainingSync("b0")).toThrow(damaged);
+    // without the tags, which lead to it themselves
+    expect(() => repository.refsContainingSync("b0", { prefix: "refs/heads/" })).toThrow(damaged);
+    expect(git.ask(dir, ["for-each-ref", "--contains=b0", "refs/heads/"])).toBeNull();
     // named itself, by a ref or its id, it is no object, as to git
     const asked = ["b1", gone, `${gone}^{commit}`, "b1^{tree}"];
     const parsed = asked.map((revision) => lines("rev-parse", "--verify", "-q", revision)?.[0] ?? null);
@@ -1090,6 +1098,11 @@ describe("a history cut or changed", () => {
         { id: ids[3], boundary: false, files: [{ status: "A", path: "f3", oldPath: null }] },
       ]);
     }
+    // a boundary commit is read, from the graph where that has it
+    const bounded = { from: "b3", limit: 2, boundary: true };
+    expect(() => repository.logSync(bounded)).toThrow(damaged);
+    expect(lines("rev-list", "-2", "--boundary", "b3")).toBeNull();
+    expect(git.open(graphed).logSync(bounded)).toEqual([ids[3], ids[2], `-${gone}`]);
     const outcome = (root: string, options: GitLogOptions) => {
       try {
         return git.open(root).logRecordsSync(options);
@@ -1104,6 +1117,13 @@ describe("a history cut or changed", () => {
     // the commit-graph has it, by which the walk goes on: b1 is the first given of those to its time
     const byGraph = [...both, { from: "b3", before: 2000 }];
     expect(byGraph.map((options) => outcome(graphed, options))).toEqual([null, null, null, null]);
+    // where a graft names it the parent there is no answer, nor a word of damage
+    mkdirSync(join(dir, ".git/info"), { recursive: true });
+    writeFileSync(join(dir, ".git/info/grafts"), `${ids[2]} ${gone}\n`);
+    expect(repository.logSync(bounded)).toBeNull();
+    expect(lines("rev-list", "-2", "--boundary", "b3")).toBeNull();
+    expect(repository.refsContainingSync("b0", { prefix: "refs/heads/" })).toBeNull();
+    expect(git.ask(dir, ["for-each-ref", "--contains=b0", "refs/heads/"])).toBeNull();
   });
 
   it.each(FORMATS)("is read at each call: a commit made, HEAD moved, revalidated or not, in %s", async (_, formats) => {

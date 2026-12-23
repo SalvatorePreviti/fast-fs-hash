@@ -511,8 +511,8 @@ export interface GitLogOptions {
    *  `git rev-list` does; {@link GitLogRecord} says it. They are in git's order, but several with `firstParent` may
    *  not be. Default `false`. */
   boundary?: boolean | undefined;
-  /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing.
-   *  Default all. */
+  /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing,
+   *  but with `boundary`, which reads the parents and so throws. Default all. */
   limit?: number | undefined;
   /** Only commits whose message holds this text, each letter as written. A line end parts texts of which one is enough,
    *  as for git. */

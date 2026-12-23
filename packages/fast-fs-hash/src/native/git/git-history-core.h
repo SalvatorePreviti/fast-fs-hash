@@ -1304,22 +1304,40 @@ namespace fast_fs_hash {
   inline bool git_descend_(
     GitCommitTable & commits, const std::vector<uint32_t> & walked, std::vector<bool> & descends
   ) {
-    // The oldest first: another pass only where a clock puts a commit before its parent
-    for (bool found = true; found;) {
-      found = false;
-      for (size_t at = walked.size(); at-- > 0;) {
-        const uint32_t commit = walked[at];
-        if (descends[commit]) {
-          continue;
+    std::vector<bool> open(commits.count());  // those not told yet
+    for (const uint32_t commit : walked) {
+      open[commit] = true;
+    }
+    // Of a parent told after its child, as a clock or one second for both orders them: the children
+    std::unordered_multimap<uint32_t, uint32_t> waiting;
+    std::vector<uint32_t> found;
+    for (size_t at = walked.size(); at-- > 0;) {
+      const uint32_t commit = walked[at];
+      bool leads = false;
+      bool waits = false;
+      if (!commits.eachParent(commit, [&](uint32_t parent) {
+            leads = leads || descends[parent];
+            if (open[parent]) [[unlikely]] {
+              waiting.emplace(parent, commit);
+              waits = true;
+            }
+          })) [[unlikely]] {
+        return false;
+      }
+      open[commit] = waits;
+      if (leads) {
+        found.push_back(commit);
+      }
+      while (!found.empty()) {
+        const uint32_t one = found.back();
+        found.pop_back();
+        descends[one] = true;
+        open[one] = false;
+        for (auto [child, end] = waiting.equal_range(one); child != end; ++child) {
+          if (!descends[child->second]) {
+            found.push_back(child->second);
+          }
         }
-        bool leads = false;
-        if (!commits.eachParent(commit, [&](uint32_t parent) {
-              leads = leads || descends[parent];
-            })) [[unlikely]] {
-          return false;
-        }
-        descends[commit] = leads;
-        found = found || leads;
       }
     }
     return true;
