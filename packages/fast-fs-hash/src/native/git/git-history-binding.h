@@ -111,12 +111,19 @@ namespace fast_fs_hash {
    */
   using GitHistoryQuery = std::function<bool(const GitHistoryRepository &, std::string &)>;
 
+  /** Each one's id, a line each, those from `boundary` on after a `-`. */
   inline void git_append_commits_(
-    const GitHistoryRepository & repository, const std::vector<uint32_t> & commits, std::string & out
+    const GitHistoryRepository & repository,
+    const std::vector<uint32_t> & commits,
+    std::string & out,
+    size_t boundary = SIZE_MAX
   ) {
     out.reserve(out.size() + (commits.size() * ((repository.objects().oidSize() * 2) + 1)));
-    for (const uint32_t commit : commits) {
-      git_append_hex_(out, repository.commits().id(commit), repository.objects().oidSize());
+    for (size_t i = 0; i < commits.size(); ++i) {
+      if (i >= boundary) [[unlikely]] {
+        out += '-';
+      }
+      git_append_hex_(out, repository.commits().id(commits[i]), repository.objects().oidSize());
       out += '\n';
     }
   }
@@ -219,7 +226,8 @@ namespace fast_fs_hash {
   }
 
   /** (…, from[], not[], firstParent, limit, message, maxParents, before, since (seconds), the last five or undefined,
-   *  ancestryPath, names): an id a line; with names 1, or 2 for renames too, git_log_names_' bytes. */
+   *  ancestryPath, boundary, names): an id a line, a boundary commit's after a `-`; with names 1, or 2 for renames
+   *  too, git_log_names_' bytes. */
   static GitHistoryQuery git_log_call_(const Napi::CallbackInfo & info) {
     const Napi::Value limit = info[GIT_HISTORY_ASKED + 3];
     const Napi::Value message = info[GIT_HISTORY_ASKED + 4];
@@ -234,7 +242,8 @@ namespace fast_fs_hash {
             before = before.IsNumber() ? arg_max_(before) : UINT64_MAX,
             since = arg_max_(since),
             ancestryPath = arg_true_(info[GIT_HISTORY_ASKED + 8]),
-            names = git_number_(info[GIT_HISTORY_ASKED + 9]),
+            boundary = arg_true_(info[GIT_HISTORY_ASKED + 9]),
+            names = git_number_(info[GIT_HISTORY_ASKED + 10]),
             searched = message.IsString(),
             message = git_text_(message)](const GitHistoryRepository & git, std::string & out) {
       std::optional<std::string> encoding;
@@ -259,17 +268,22 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
+      const size_t inside = commits.size();
+      if (boundary && !git_log_boundary_(git.commits(), commits)) {
+        return false;
+      }
       if (names != 0) {
         const GitDetect detect = names == 2 ? GitDetect::RENAMES : GitDetect::NONE;
-        return git_log_names_(git.repository(), git.commits(), commits, firstParent, detect, out);
+        return git_log_names_(git.repository(), git.commits(), commits, inside, firstParent, detect, out);
       }
-      git_append_commits_(git, commits, out);
+      git_append_commits_(git, commits, out, inside);
       return true;
     };
   }
 
-  /** (…, prefix, revision): gitRefList's lines of the refs whose commit the revision's is or descends from. */
-  static GitHistoryQuery git_merged_into_call_(const Napi::CallbackInfo & info) {
+  /** (…, prefix, revision): gitRefList's lines of the refs whose commit `Ask` picks by the revision's. */
+  template <auto Ask>
+  static GitHistoryQuery git_refs_by_call_(const Napi::CallbackInfo & info) {
     return [prefix = git_text_(info[GIT_HISTORY_ASKED]),
             name = git_text_(info[GIT_HISTORY_ASKED + 1])](const GitHistoryRepository & git, std::string & out) {
       uint32_t commit = 0;
@@ -298,12 +312,12 @@ namespace fast_fs_hash {
         }
         start = end;
       }
-      std::vector<bool> merged;
-      if (git.refs().failed() || !git_merged_(git.commits(), commit, asked, merged)) {
+      std::vector<bool> picked;
+      if (git.refs().failed() || !Ask(git.commits(), commit, asked, picked)) {
         return false;
       }
       for (size_t i = 0; i < lines.size(); ++i) {
-        if (merged[i]) {
+        if (picked[i]) {
           out.append(lines[i]);
         }
       }
@@ -528,9 +542,9 @@ namespace fast_fs_hash {
       exports, "gitAheadBehind"
     );
     git_export_<GitHistoryCall<git_log_call_, GIT_LOG>>(exports, "gitLog");
-    git_export_<GitHistoryCall<git_merged_into_call_, GIT_REV_LIST, git_revisions_refusal_<1, 1>>>(
-      exports, "gitMergedInto"
-    );
+    constexpr auto second = git_revisions_refusal_<1, 1>;
+    git_export_<GitHistoryCall<git_refs_by_call_<git_merged_>, GIT_REV_LIST, second>>(exports, "gitMergedInto");
+    git_export_<GitHistoryCall<git_refs_by_call_<git_containing_>, GIT_REV_LIST, second>>(exports, "gitRefsContaining");
   }
 
 }  // namespace fast_fs_hash

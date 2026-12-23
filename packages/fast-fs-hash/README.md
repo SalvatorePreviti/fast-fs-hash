@@ -689,8 +689,22 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `log({ before })`          | `git log --format=%H --before=<date>`                | those committed by then, in ms since 1970               |
 | `log({ since })`           | `git log --format=%H --since=<date>`                 | those from then on, past no older one                   |
 | `log({ ancestryPath })`    | `git log --format=%H --ancestry-path`                | of a range, those that descend from a commit of `not`   |
-| `logRecords(options?)`     | `git log --name-status`                              | `{ id, files }` per commit, the files it changed        |
+| `log({ boundary })`        | `git rev-list --boundary`                            | then their parents left out, each id after a `-`        |
+| `logRecords(options?)`     | `git log --name-status`                              | `{ id, boundary, files }` per commit, what it changed   |
 | `mergedInto(revision)`     | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
+| `refsContaining(revision)` | `git for-each-ref --contains`                        | the refs whose commit is it or descends from it         |
+
+`log({ message })` takes a text. For an expression, as `git log -E --grep`, test what `read()` gives, `m` making `^` and
+`$` those of a line as in git, and `i` being its `-i`:
+
+```ts
+const ids = (await repository.log({ not: "origin/main" })) ?? [];
+const commits = (await repository.read(ids)) ?? [];
+const fixes = ids.filter((_, i) => {
+  const text = commits[i]?.data.toString() ?? "";
+  return /^fix(\(.+\))?:/im.test(text.slice(text.indexOf("\n\n") + 2)); // past the headers
+});
+```
 
 Objects asked the same `root` with the same environment share one state in the process, in any thread, each with its
 own `revalidate` and `filters`. That state lives as long as any of them: a long-lived process answering short requests

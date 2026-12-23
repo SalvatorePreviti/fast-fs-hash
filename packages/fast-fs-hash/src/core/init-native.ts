@@ -275,6 +275,8 @@ export type NativeGitLog = [
   before: number | undefined,
   since: number | undefined,
   ancestryPath: boolean,
+  /** The boundary commits too, a `-` before the id of each. */
+  boundary: boolean,
   /** 0, the ids alone, a line each; 1, each commit's changed names too, as logRecordsOf reads them; 2, with renames. */
   names: number,
 ];
@@ -750,6 +752,15 @@ export interface BindingExportNative {
     ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]
   ): Promise<Buffer | null>;
   gitMergedIntoSync(this: void, ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]): Buffer | null;
+  /** As gitMergedInto. */
+  gitRefsContaining(
+    this: void,
+    ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]
+  ): Promise<Buffer | null>;
+  gitRefsContainingSync(
+    this: void,
+    ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]
+  ): Buffer | null;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;
