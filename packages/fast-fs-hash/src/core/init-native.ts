@@ -252,6 +252,8 @@ export type NativeGitDiffArgs = [
   moved: boolean,
   /** Of gitDiff alone. */
   binary: boolean,
+  srcPrefix: string,
+  dstPrefix: string,
 ];
 
 /** One gitShortId call's. */
@@ -655,13 +657,15 @@ export interface BindingExportNative {
   /** Tests alone: the bytes V8 was told of beside its heap, what a GitRepository keeps among them. */
   externalMemoryForTests(this: void): number;
   /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. `programs`: whether the
-   *  config's filters may be started, once `gitRepositoryPrograms` gave them their environment. */
+   *  config's filters may be started, once `gitRepositoryPrograms` gave them their environment. `tells`: whether a call
+   *  gives, in place of a null, a symbol whose description is the reason. */
   gitRepositoryCreate(
     this: void,
     root: string,
     env: NativeGitRepositoryEnv,
     revalidate: boolean,
     programs: boolean,
+    tells?: boolean,
   ): NativeGitRepository;
   /** Gives the repository the environment of a filter's program, unless given already: what `read` gives, `true` for
    *  this process's, or the `NAME=value` of each variable. */

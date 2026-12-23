@@ -27,8 +27,6 @@ coverage
 # npm
 .npm
 *.tgz
-# written by scripts/build-readme.js (npm run build, the publish job)
-npm/*/README.md
 
 # dotenv
 .env

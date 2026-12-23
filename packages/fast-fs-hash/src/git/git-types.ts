@@ -58,6 +58,20 @@ export interface GitRepositoryOptions {
    *  of the native pool's, at most 32, which everything else here shares. One that still runs at `process.exit()` may
    *  outlive the process. */
   filters?: boolean | undefined;
+  /** Told of each call that answers `null` as a whole, on the JS thread just before it does: the method's name, the
+   *  same for its `Sync` twin, and the reason. Not of one path or revision without an answer in a list of others.
+   *
+   *  The reason starts with what stands in the way: `config` (then the key, where one is known, as
+   *  `git config --list` spells it), `env`,
+   *  `hook`, `repository`, `root`, `index`, `object`, `tree`, `submodule`, `name`, `attribute`, `file`, `folder`,
+   *  `in the way` or `platform`, as in `"config core.autocrlf"`, `"attribute filter a.bin"` or
+   *  `"in the way src/new.ts"`. It is for a person or a log: what follows the first word may change in any release. It
+   *  is `"unknown"`, never a guess, where the call cannot tell; for now that is every method but
+   *  {@link GitRepository.writeIndex} and {@link GitRepository.resetWorkTree}.
+   *
+   *  What it throws, or a promise it returns rejects with, changes nothing of the answer: it is given to
+   *  `process.emitWarning`. Not set, no reason is made. */
+  onNull?: ((method: string, reason: string) => void) | undefined;
 }
 
 /** Where a repository is, as `git rev-parse` tells it: absolute, links followed, `/`-separated on Windows too. */
@@ -360,6 +374,13 @@ export interface GitDiffOptions {
   /** `--binary`, for `"patch"` alone: a binary file's change with its data, which `git apply` and `git apply -R` take
    *  back; it is not byte for byte git's, see {@link GitRepository.diff}. Default `false`: one line tells it. */
   binary?: boolean | undefined;
+  /** `--src-prefix`, for `"patch"` and the text of {@link GitRepository.diffRecords}: what stands before the old
+   *  side's name in the lines that name both sides, quoted with it. The two names of a rename stand without it, as
+   *  git's: a patch for the repository around this one is made without `renames`. The config's prefixes
+   *  (`diff.noprefix` and the like) are not used, given or not. Default `"a/"`. */
+  srcPrefix?: string | undefined;
+  /** `--dst-prefix`: the new side's, as `srcPrefix`. Default `"b/"`. */
+  dstPrefix?: string | undefined;
   /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`), of those listed
    *  where both are given, as git 2.36 and later. With a `*`, every change when one of them is there, else nothing.
    *  Default every change. */

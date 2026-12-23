@@ -5,6 +5,7 @@
  */
 
 import { constants } from "node:buffer";
+import { inspect } from "node:util";
 
 import type {
   NativeGitChangesArgs,
@@ -329,6 +330,21 @@ function numberOf<Key extends string>(
   return given;
 }
 
+/** `options.srcPrefix` or `options.dstPrefix`, `by` where it is left out: git's own ends at a NUL, and
+ *  at a slash in front git tells each file as added or deleted. */
+function patchPrefix(
+  method: DiffMethod,
+  options: GitDiffOptions | undefined,
+  key: "srcPrefix" | "dstPrefix",
+  by: string,
+) {
+  const given: unknown = options?.[key] ?? by;
+  if (typeof given !== "string" || given.includes("\0") || given.startsWith("/")) {
+    throw new TypeError(`${method}: ${key} must be a string with no NUL and no slash in front`);
+  }
+  return given;
+}
+
 /** `options.folders`, `options.pathspecs` or the list of `options.untracked`: a wrong type would silently stand for
  *  everything, or for nothing. */
 function namesOf<Key extends "folders" | "pathspecs" | "untracked">(
@@ -603,6 +619,7 @@ export class GitRepository {
   readonly #variables: GitVariables | undefined;
   readonly #revalidate: boolean;
   readonly #filters: boolean;
+  readonly #onNull: GitRepositoryOptions["onNull"];
   #env: NativeGitRepositoryEnv;
   #native: NativeGitRepository;
 
@@ -612,6 +629,7 @@ export class GitRepository {
     this.#variables = options?.env;
     this.#revalidate = options?.revalidate ?? true;
     this.#filters = options?.filters === true;
+    this.#onNull = options?.onNull;
     this.#env = gitRepositoryEnv(this.#variables ?? process.env);
     this.#native = this.#create();
   }
@@ -651,7 +669,7 @@ export class GitRepository {
   }
 
   #create(): NativeGitRepository {
-    return gitRepositoryCreate(this.root, this.#env, this.#revalidate, this.#filters);
+    return gitRepositoryCreate(this.root, this.#env, this.#revalidate, this.#filters, this.#onNull !== undefined);
   }
 
   /** What `call` answers, asked again where a filter's program must tell a file: few repositories have one, so its
@@ -692,6 +710,20 @@ export class GitRepository {
     return answer;
   }
 
+  /** The `answer` of `method`, onNull told of a null, for which the native code then gives a symbol of its reason. */
+  #told<T>(method: string, answer: T): T | null {
+    if (typeof answer !== "symbol") {
+      return answer;
+    }
+    // What it throws, or a promise of its own rejects with, must neither take the answer nor end the process
+    new Promise((done) => {
+      done(this.#onNull?.(method, answer.description!));
+    })
+      .catch((error: unknown) => process.emitWarning(`GitRepository: onNull threw: ${inspect(error)}`))
+      .catch(() => process.emitWarning("GitRepository: onNull threw what cannot be shown"));
+    return null;
+  }
+
   /** Gives `held`'s repository the environment of a filter's program. */
   #give(held: NativeGitRepository): void {
     gitRepositoryPrograms(held, () => programEnv(this.#variables ?? process.env));
@@ -699,12 +731,12 @@ export class GitRepository {
 
   /** Where the repository is and what it is, as `git rev-parse` tells. */
   public async info(): Promise<GitRepositoryInfo | null> {
-    return infoOf(await gitInfo(this.#native));
+    return infoOf(this.#told("info", await gitInfo(this.#native)));
   }
 
   /** {@link info} on the JS thread. */
   public infoSync(): GitRepositoryInfo | null {
-    return infoOf(gitInfoSync(this.#native));
+    return infoOf(this.#told("info", gitInfoSync(this.#native)));
   }
 
   /**
@@ -843,12 +875,12 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async tracked(options?: GitTrackedOptions): Promise<Buffer | null> {
-    return gitTracked(this.#native, ...this.#trackedArgs(options));
+    return this.#told("tracked", await gitTracked(this.#native, ...this.#trackedArgs(options)));
   }
 
   /** {@link tracked} on the JS thread. */
   public trackedSync(options?: GitTrackedOptions): Buffer | null {
-    return gitTrackedSync(this.#native, ...this.#trackedArgs(options));
+    return this.#told("tracked", gitTrackedSync(this.#native, ...this.#trackedArgs(options)));
   }
 
   /**
@@ -875,12 +907,12 @@ export class GitRepository {
    * @throws GitRepositoryDamagedError where the index is damaged (as {@link GitRepositoryDamagedError} lists).
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
-    return gitUntracked(this.#native, ...this.#untrackedArgs(options));
+    return this.#told("untracked", await gitUntracked(this.#native, ...this.#untrackedArgs(options)));
   }
 
   /** {@link untracked} on the JS thread. */
   public untrackedSync(options?: GitUntrackedOptions): Buffer | null {
-    return gitUntrackedSync(this.#native, ...this.#untrackedArgs(options));
+    return this.#told("untracked", gitUntrackedSync(this.#native, ...this.#untrackedArgs(options)));
   }
 
   /**
@@ -982,13 +1014,13 @@ export class GitRepository {
    */
   public async changes(options?: GitChangesOptions): Promise<Buffer | null> {
     const args = this.#changesArgs(options);
-    return args && this.#ask(gitChanges, ...args);
+    return args && this.#told("changes", await this.#ask(gitChanges, ...args));
   }
 
   /** {@link changes} on the JS thread. */
   public changesSync(options?: GitChangesOptions): Buffer | null {
     const args = this.#changesArgs(options);
-    return args && this.#askSync(gitChangesSync, ...args);
+    return args && this.#told("changes", this.#askSync(gitChangesSync, ...args));
   }
 
   /**
@@ -1027,12 +1059,12 @@ export class GitRepository {
    * ```
    */
   public async config(options?: GitConfigOptions): Promise<GitConfigEntry[] | null> {
-    return gitConfig(this.#native, configFilesOf(options));
+    return this.#told("config", await gitConfig(this.#native, configFilesOf(options)));
   }
 
   /** {@link config} on the JS thread. */
   public configSync(options?: GitConfigOptions): GitConfigEntry[] | null {
-    return gitConfigSync(this.#native, configFilesOf(options));
+    return this.#told("config", gitConfigSync(this.#native, configFilesOf(options)));
   }
 
   /**
@@ -1054,12 +1086,12 @@ export class GitRepository {
    * ```
    */
   public async refs(names: readonly string[]): Promise<(GitRef | null)[] | null> {
-    return refsOf(await gitRefs(this.#native, names));
+    return refsOf(this.#told("refs", await gitRefs(this.#native, names)));
   }
 
   /** {@link refs} on the JS thread. */
   public refsSync(names: readonly string[]): (GitRef | null)[] | null {
-    return refsOf(gitRefsSync(this.#native, names));
+    return refsOf(this.#told("refs", gitRefsSync(this.#native, names)));
   }
 
   /**
@@ -1068,12 +1100,12 @@ export class GitRepository {
    * `HEAD` is not among them. `null` as {@link refs}.
    */
   public async refList(options?: GitRefListOptions): Promise<GitRef[] | null> {
-    return refListOf(await gitRefList(this.#native, prefixOf(options)));
+    return refListOf(this.#told("refList", await gitRefList(this.#native, prefixOf(options))));
   }
 
   /** {@link refList} on the JS thread. */
   public refListSync(options?: GitRefListOptions): GitRef[] | null {
-    return refListOf(gitRefListSync(this.#native, prefixOf(options)));
+    return refListOf(this.#told("refList", gitRefListSync(this.#native, prefixOf(options))));
   }
 
   /**
@@ -1082,12 +1114,12 @@ export class GitRepository {
    * paths that differ in case hangs on a `core.ignoreCase` the environment may set.
    */
   public async worktrees(): Promise<GitWorktree[] | null> {
-    return worktreesOf(await gitWorktrees(this.#native));
+    return worktreesOf(this.#told("worktrees", await gitWorktrees(this.#native)));
   }
 
   /** {@link worktrees} on the JS thread. */
   public worktreesSync(): GitWorktree[] | null {
-    return worktreesOf(gitWorktreesSync(this.#native));
+    return worktreesOf(this.#told("worktrees", gitWorktreesSync(this.#native)));
   }
 
   /**
@@ -1109,12 +1141,12 @@ export class GitRepository {
    *
    * ```text
    * git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U<context>
-   *   --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --submodule=short --no-color --no-ext-diff
-   *   --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
+   *   --inter-hunk-context=0 --src-prefix=<srcPrefix> --dst-prefix=<dstPrefix> --submodule=short --no-color
+   *   --no-ext-diff --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
    * ```
    *
-   * Its names and lines are the bytes git has, UTF-8 or not. A binary file is one line, `Binary files a/<name> and
-   * b/<name> differ` (`/dev/null` for no file).
+   * Its names and lines are the bytes git has, UTF-8 or not. A binary file is one line, `Binary files
+   * <srcPrefix><name> and <dstPrefix><name> differ` (`/dev/null` for no file).
    *
    * With `binary` that command has `--binary`, and in place of the line stands the file's data, whole (`literal`) or as
    * a `delta` from the other side where that is smaller, the new side's first, then the old one's. It is a patch
@@ -1201,21 +1233,22 @@ export class GitRepository {
    * const unstaged = await repository.diff({ from: { index: true } });
    * const patch = await repository.diff({ from: "main", format: "patch", context: 1 });
    * const backup = await repository.diff({ format: "patch", binary: true });
+   * const inside = await repository.diff({ format: "patch", srcPrefix: "a/lib/", dstPrefix: "b/lib/" });
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` or `to` is no string,
    *  `{ index: true }` or null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no
-   *  number, `untracked` is neither a boolean nor an array of strings, `folders` or `pathspecs` is no such array, or
-   *  both are given.
+   *  number, `srcPrefix` or `dstPrefix` is no string, has a NUL or starts with `/`, `untracked` is neither a boolean
+   *  nor an array of strings, `folders` or `pathspecs` is no such array, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
-    return this.#ask(gitDiff, ...this.#diffArgs("diff", options, diffFormat(options)));
+    return this.#told("diff", await this.#ask(gitDiff, ...this.#diffArgs("diff", options, diffFormat(options))));
   }
 
   /** {@link diff} on the JS thread. */
   public diffSync(options?: GitDiffOptions): Buffer | null {
-    return this.#askSync(gitDiffSync, ...this.#diffArgs("diff", options, diffFormat(options)));
+    return this.#told("diff", this.#askSync(gitDiffSync, ...this.#diffArgs("diff", options, diffFormat(options))));
   }
 
   /**
@@ -1250,20 +1283,25 @@ export class GitRepository {
    * const parts = whole?.files.map((file) => whole.text?.subarray(file.textStart, file.textEnd));
    * ```
    * @throws TypeError when a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
-   *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `untracked` is neither
-   *  a boolean nor an array of strings, `folders` or `pathspecs` is no such array, or both are given.
+   *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `srcPrefix` or
+   *  `dstPrefix` is no string, has a NUL or starts with `/`, `untracked` is neither a boolean nor an array of strings,
+   *  `folders` or `pathspecs` is no such array, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async diffRecords(options?: GitDiffRecordsOptions): Promise<GitDiffRecords | null> {
     const format = options?.text ? NATIVE_RECORDS_TEXT : NATIVE_RECORDS;
-    return diffRecordsOf(await this.#ask(gitDiffRecords, ...this.#diffArgs("diffRecords", options, format)));
+    return diffRecordsOf(
+      this.#told("diffRecords", await this.#ask(gitDiffRecords, ...this.#diffArgs("diffRecords", options, format))),
+    );
   }
 
   /** {@link diffRecords} on the JS thread. */
   public diffRecordsSync(options?: GitDiffRecordsOptions): GitDiffRecords | null {
     const format = options?.text ? NATIVE_RECORDS_TEXT : NATIVE_RECORDS;
-    return diffRecordsOf(this.#askSync(gitDiffRecordsSync, ...this.#diffArgs("diffRecords", options, format)));
+    return diffRecordsOf(
+      this.#told("diffRecords", this.#askSync(gitDiffRecordsSync, ...this.#diffArgs("diffRecords", options, format))),
+    );
   }
 
   /**
@@ -1276,13 +1314,13 @@ export class GitRepository {
    * @throws TypeError when `revision` is no string.
    */
   public async shortId(revision: string, options?: GitShortIdOptions): Promise<string | null> {
-    const short = await gitShortId(this.#native, ...this.#shortIdArgs(revision, options));
+    const short = this.#told("shortId", await gitShortId(this.#native, ...this.#shortIdArgs(revision, options)));
     return short && short.toString("latin1");
   }
 
   /** {@link shortId} on the JS thread. */
   public shortIdSync(revision: string, options?: GitShortIdOptions): string | null {
-    const short = gitShortIdSync(this.#native, ...this.#shortIdArgs(revision, options));
+    const short = this.#told("shortId", gitShortIdSync(this.#native, ...this.#shortIdArgs(revision, options)));
     return short && short.toString("latin1");
   }
 
@@ -1317,12 +1355,12 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async resolve(revisions: readonly string[]): Promise<(string | null | undefined)[] | null> {
-    return idsOf(await gitResolve(...this.#revisionsArgs(revisions)));
+    return idsOf(this.#told("resolve", await gitResolve(...this.#revisionsArgs(revisions))));
   }
 
   /** {@link resolve} on the JS thread. */
   public resolveSync(revisions: readonly string[]): (string | null | undefined)[] | null {
-    return idsOf(gitResolveSync(...this.#revisionsArgs(revisions)));
+    return idsOf(this.#told("resolve", gitResolveSync(...this.#revisionsArgs(revisions))));
   }
 
   /**
@@ -1334,13 +1372,13 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async read(revisions: readonly string[]): Promise<(GitObject | null | undefined)[] | null> {
-    return objectsOf(await gitRead(...this.#revisionsArgs(revisions)));
+    return objectsOf(this.#told("read", await gitRead(...this.#revisionsArgs(revisions))));
   }
 
   /** {@link read} on the JS thread, whose event loop it must be back in for the memory of an object past 64 MiB to be
    *  given back. */
   public readSync(revisions: readonly string[]): (GitObject | null | undefined)[] | null {
-    return objectsOf(gitReadSync(...this.#revisionsArgs(revisions)));
+    return objectsOf(this.#told("read", gitReadSync(...this.#revisionsArgs(revisions))));
   }
 
   /**
@@ -1368,13 +1406,13 @@ export class GitRepository {
    */
   public async writeObjects(objects: readonly GitNewObject[]): Promise<string[] | null> {
     const args = this.#newObjectsArgs(objects);
-    return writtenOf(await gitWriteObjects(...args), args[1].length);
+    return writtenOf(this.#told("writeObjects", await gitWriteObjects(...args)), args[1].length);
   }
 
   /** {@link writeObjects} on the JS thread. */
   public writeObjectsSync(objects: readonly GitNewObject[]): string[] | null {
     const args = this.#newObjectsArgs(objects);
-    return writtenOf(gitWriteObjectsSync(...args), args[1].length);
+    return writtenOf(this.#told("writeObjects", gitWriteObjectsSync(...args)), args[1].length);
   }
 
   /**
@@ -1382,7 +1420,7 @@ export class GitRepository {
    * all in `from`, the id of a tree (or of a commit or a tag leading to one), or of the entries it lists, in any order.
    * With each file on disk whose content is its entry's goes its stat, so that git finds it unchanged without a
    * refresh; one that differs or is gone is told as such. `null` where git finds no work tree or only git can read the
-   * repository, or a tree of `from`, as one gone that a partial clone may fetch: then nothing is written.
+   * repository, or an object of `from`, as one gone that a partial clone may fetch: then nothing is written.
    *
    * Never over an index that is there: to write another, remove the index first. It is made as git makes it, as
    * `index.lock`, then renamed. The objects come first: an entry's blob must be in the repository (a submodule's commit
@@ -1392,7 +1430,8 @@ export class GitRepository {
    * sparse checkout are not followed, and a file only a filter's program can tell (`filter.<name>.clean`, but for Git
    * LFS's) has no stat until git refreshes the index.
    * @throws TypeError, before anything is written, where `from` is no tree of the repository, or for an entry git
-   *  refuses: a path twice, one through another entry's or into `.git`, another mode, or a blob that is not there.
+   *  refuses: a path twice, one through another entry's or into `.git`, another mode, or a
+   *  blob that is not there, nor to be fetched.
    * @throws Error with the `code` `"EEXIST"` where there is an index, or a lock of one; with the system's where the
    *  file cannot be written, as in a folder that is not there, which is not made.
    *
@@ -1402,12 +1441,12 @@ export class GitRepository {
    * ```
    */
   public async writeIndex(from: string | readonly GitNewIndexEntry[]): Promise<true | null> {
-    return wrote(await gitWriteIndex(...this.#newIndexArgs(from))) === null ? null : true;
+    return wrote(this.#told("writeIndex", await gitWriteIndex(...this.#newIndexArgs(from)))) === null ? null : true;
   }
 
   /** {@link writeIndex} on the JS thread. */
   public writeIndexSync(from: string | readonly GitNewIndexEntry[]): true | null {
-    return wrote(gitWriteIndexSync(...this.#newIndexArgs(from))) === null ? null : true;
+    return wrote(this.#told("writeIndex", gitWriteIndexSync(...this.#newIndexArgs(from)))) === null ? null : true;
   }
 
   /**
@@ -1441,12 +1480,12 @@ export class GitRepository {
    *  but for a blob in a pack whose head alone reads, met half way.
    */
   public async resetWorkTree(tree: string): Promise<true | null> {
-    return wrote(await gitReset(this.#native, treeId(tree))) === null ? null : true;
+    return wrote(this.#told("resetWorkTree", await gitReset(this.#native, treeId(tree)))) === null ? null : true;
   }
 
   /** {@link resetWorkTree} on the JS thread. */
   public resetWorkTreeSync(tree: string): true | null {
-    return wrote(gitResetSync(this.#native, treeId(tree))) === null ? null : true;
+    return wrote(this.#told("resetWorkTree", gitResetSync(this.#native, treeId(tree)))) === null ? null : true;
   }
 
   /**
@@ -1460,12 +1499,12 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
-    return gitTree(...this.#treeArgs(revision, options));
+    return this.#told("tree", await gitTree(...this.#treeArgs(revision, options)));
   }
 
   /** {@link tree} on the JS thread. */
   public treeSync(revision: string, options?: GitTreeOptions): Buffer | null {
-    return gitTreeSync(...this.#treeArgs(revision, options));
+    return this.#told("tree", gitTreeSync(...this.#treeArgs(revision, options)));
   }
 
   /**
@@ -1477,12 +1516,12 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async mergeBases(left: string, right: string): Promise<string[] | null> {
-    return linesOf(await gitMergeBases(this.#native, left, right));
+    return linesOf(this.#told("mergeBases", await gitMergeBases(this.#native, left, right)));
   }
 
   /** {@link mergeBases} on the JS thread. */
   public mergeBasesSync(left: string, right: string): string[] | null {
-    return linesOf(gitMergeBasesSync(this.#native, left, right));
+    return linesOf(this.#told("mergeBases", gitMergeBasesSync(this.#native, left, right)));
   }
 
   /**
@@ -1535,12 +1574,12 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async isAncestor(ancestor: string, commit: string): Promise<boolean | null> {
-    return isOf(await gitIsAncestor(this.#native, ancestor, commit));
+    return isOf(this.#told("isAncestor", await gitIsAncestor(this.#native, ancestor, commit)));
   }
 
   /** {@link isAncestor} on the JS thread. */
   public isAncestorSync(ancestor: string, commit: string): boolean | null {
-    return isOf(gitIsAncestorSync(this.#native, ancestor, commit));
+    return isOf(this.#told("isAncestor", gitIsAncestorSync(this.#native, ancestor, commit)));
   }
 
   /**
@@ -1552,12 +1591,12 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async aheadBehind(left: string, right: string): Promise<GitAheadBehind | null> {
-    return aheadBehindOf(await gitAheadBehind(this.#native, left, right));
+    return aheadBehindOf(this.#told("aheadBehind", await gitAheadBehind(this.#native, left, right)));
   }
 
   /** {@link aheadBehind} on the JS thread. */
   public aheadBehindSync(left: string, right: string): GitAheadBehind | null {
-    return aheadBehindOf(gitAheadBehindSync(this.#native, left, right));
+    return aheadBehindOf(this.#told("aheadBehind", gitAheadBehindSync(this.#native, left, right)));
   }
 
   /**
@@ -1577,12 +1616,12 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
-    return linesOf(await gitLog(...this.#logArgs("log", options, 0)));
+    return linesOf(this.#told("log", await gitLog(...this.#logArgs("log", options, 0))));
   }
 
   /** {@link log} on the JS thread. */
   public logSync(options?: GitLogOptions): string[] | null {
-    return linesOf(gitLogSync(...this.#logArgs("log", options, 0)));
+    return linesOf(this.#told("log", gitLogSync(...this.#logArgs("log", options, 0))));
   }
 
   /**
@@ -1608,12 +1647,16 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async logRecords(options?: GitLogRecordsOptions): Promise<GitLogRecord[] | null> {
-    return logRecordsOf(await gitLog(...this.#logArgs("logRecords", options, options?.renames ? 2 : 1)));
+    return logRecordsOf(
+      this.#told("logRecords", await gitLog(...this.#logArgs("logRecords", options, options?.renames ? 2 : 1))),
+    );
   }
 
   /** {@link logRecords} on the JS thread. */
   public logRecordsSync(options?: GitLogRecordsOptions): GitLogRecord[] | null {
-    return logRecordsOf(gitLogSync(...this.#logArgs("logRecords", options, options?.renames ? 2 : 1)));
+    return logRecordsOf(
+      this.#told("logRecords", gitLogSync(...this.#logArgs("logRecords", options, options?.renames ? 2 : 1))),
+    );
   }
 
   /**
@@ -1624,13 +1667,13 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async mergedInto(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
-    const refs = await gitMergedInto(this.#native, prefixOf(options), revision);
+    const refs = this.#told("mergedInto", await gitMergedInto(this.#native, prefixOf(options), revision));
     return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
   }
 
   /** {@link mergedInto} on the JS thread. */
   public mergedIntoSync(revision: string, options?: GitRefListOptions): GitRef[] | null {
-    const refs = gitMergedIntoSync(this.#native, prefixOf(options), revision);
+    const refs = this.#told("mergedInto", gitMergedIntoSync(this.#native, prefixOf(options), revision));
     return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
   }
 
@@ -1649,13 +1692,13 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async refsContaining(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
-    const refs = await gitRefsContaining(this.#native, prefixOf(options), revision);
+    const refs = this.#told("refsContaining", await gitRefsContaining(this.#native, prefixOf(options), revision));
     return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
   }
 
   /** {@link refsContaining} on the JS thread. */
   public refsContainingSync(revision: string, options?: GitRefListOptions): GitRef[] | null {
-    const refs = gitRefsContainingSync(this.#native, prefixOf(options), revision);
+    const refs = this.#told("refsContaining", gitRefsContainingSync(this.#native, prefixOf(options), revision));
     return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
   }
 
@@ -1664,9 +1707,10 @@ export class GitRepository {
     options: GitSearchOptions | undefined,
     lines: boolean,
   ): Promise<Buffer | null> {
+    const method = lines ? "searchLines" : "search";
     const signal = options?.signal;
     if (!signal) {
-      return gitSearch(this.#native, ...this.#searchArgs(texts, options, lines));
+      return this.#told(method, await gitSearch(this.#native, ...this.#searchArgs(texts, options, lines)));
     }
     const stop = new Uint8Array(1);
     const args = this.#searchArgs(texts, options, lines, stop);
@@ -1678,7 +1722,7 @@ export class GitRepository {
     try {
       const found = await gitSearch(this.#native, ...args);
       signal.throwIfAborted();
-      return found;
+      return this.#told(method, found);
     } finally {
       signal.removeEventListener("abort", onAbort);
     }
@@ -1687,7 +1731,7 @@ export class GitRepository {
   #searchSync(texts: string | readonly string[], options: GitSearchOptions | undefined, lines: boolean): Buffer | null {
     const args = this.#searchArgs(texts, options, lines);
     options?.signal?.throwIfAborted();
-    return gitSearchSync(this.#native, ...args);
+    return this.#told(lines ? "searchLines" : "search", gitSearchSync(this.#native, ...args));
   }
 
   #searchArgs(
@@ -1785,6 +1829,8 @@ export class GitRepository {
       context,
       method === "diffRecords" && (options?.moved ?? false),
       method === "diff" && (options?.binary ?? false),
+      patchPrefix(method, options, "srcPrefix", "a/"),
+      patchPrefix(method, options, "dstPrefix", "b/"),
     ];
   }
 
