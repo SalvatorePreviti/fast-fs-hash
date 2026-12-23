@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -680,20 +681,37 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expect(readdirSync(outside).sort()).toEqual(["f", "index"]);
   });
 
-  it("answers null where git's own files are in the work tree", () => {
-    const { root, outside, tree } = make(init, A, ANF);
-    const own = {
-      ...env,
-      GIT_DIR: join(root, ".git"),
-      GIT_WORK_TREE: dirname(root),
-      GIT_INDEX_FILE: join(ROOT, "own.index"),
-    };
-    expect(new GitRepository({ root, env: own }).resetWorkTreeSync(tree)).toBeNull();
-    const inside = { ...env, GIT_INDEX_FILE: join(root, "own.index") };
-    expect(new GitRepository({ root, env: inside }).resetWorkTreeSync(tree)).toBeNull();
-    expect(onDisk(root)).toEqual(["a 644 a"]);
-    expect(readdirSync(dirname(root)).sort()).toEqual(["outside", "tree"]);
-    expect(onDisk(outside)).toEqual(["f 644 outside"]);
+  // Each one git would take: nothing else is in the way
+  it.each<[string, (root: string) => { at?: string; own: NodeJS.ProcessEnv }]>([
+    [
+      "its folder",
+      (root) => ({
+        at: dirname(root),
+        own: { GIT_DIR: join(root, ".git"), GIT_WORK_TREE: dirname(root), GIT_INDEX_FILE: join(root, ".git", "new") },
+      }),
+    ],
+    [
+      "its index",
+      (root) => {
+        cpSync(join(root, ".git", "index"), join(root, "own.index"));
+        return { own: { GIT_INDEX_FILE: join(root, "own.index") } };
+      },
+    ],
+    [
+      "its objects",
+      (root) => {
+        renameSync(join(root, ".git", "objects"), join(root, "own"));
+        mkdirSync(join(root, ".git", "objects")); // git takes no folder without one for a repository
+        return { own: { GIT_OBJECT_DIRECTORY: join(root, "own") } };
+      },
+    ],
+  ])("answers null, nothing changed, where git's own files are in the work tree: %s", (_name, change) => {
+    const { root, tree } = make(init, A, ANF);
+    const { at = root, own } = change(root);
+    const before = [untouched(dirname(root)), untouched(root)];
+    expect(new GitRepository({ root: at, env: { ...env, ...own } }).resetWorkTreeSync(tree)).toBeNull();
+    expect([untouched(dirname(root)), untouched(root)]).toEqual(before);
+    expect(askGitSync(at, [...RESET, tree], { env: { ...env, ...own } }).code).toBe(0);
   });
 
   it("throws before anything is changed where there is no such tree or the index is locked", async () => {
