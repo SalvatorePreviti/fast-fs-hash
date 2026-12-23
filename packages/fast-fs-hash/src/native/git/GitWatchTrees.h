@@ -856,7 +856,8 @@ namespace fast_fs_hash {
       filled_(state, *tree.top);
     }
 
-    /** Forgets what the top `path` and the folders below it say, tops too: it leads elsewhere now. */
+    /** Forgets what `path` and the folders below it say, tops too: it leads elsewhere now, or its `.git` came or went.
+     */
     void dropTree_(const std::string & path) {
       for (auto & [folder, below] : this->folders_) {
         if (watch_root_covers(path, folder)) {
@@ -880,8 +881,12 @@ namespace fast_fs_hash {
         return unseen;
       }
       state.isTop = top ? 1 : 0;
-      state.top = nullptr;  // what a top's git directory gave: read again when next needed
-      forget_(state);
+      if (was < 0) {
+        state.top = nullptr;  // what a top's git directory gave: read again when next needed
+        forget_(state);
+      } else {
+        this->dropTree_(folder);  // the folders below too: what they say was read for the work tree before
+      }
       if (top) {
         this->tops_.insert(folder);
       } else if (was == 1) {
