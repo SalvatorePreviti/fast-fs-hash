@@ -229,6 +229,29 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
     }
   });
 
+  it.each([
+    { "index.version": "4", "core.sharedRepository": "0640" },
+    { "feature.manyFiles": "true", "core.sharedRepository": "everybody" },
+  ])("is in the version and of the mode git's is: %o", (config) => {
+    for (const [key, value] of Object.entries(config)) {
+      runGit(root, ["config", key, value]);
+    }
+    const made = () => ({
+      version: readFileSync(index).readUInt32BE(4),
+      mode: (statSync(index).mode & 0o777).toString(8),
+      entries: git("ls-files", "-s"),
+      files: git("diff-files", "--raw"),
+    });
+    expect(repository.writeIndexSync(everyKind())).toBe(true);
+    const ours = made();
+    const tree = git("write-tree").trim();
+    rmSync(index);
+    runGit(root, ["read-tree", tree]);
+    runGit(root, ["update-index", "-q", "--refresh"]);
+    expect(ours).toEqual(made());
+    expect(ours.version).toBe(4);
+  });
+
   it("never replaces an index, nor one git is writing", () => {
     const entries = [put("a", "a\n")];
     writeFileSync(`${index}.lock`, "git's");

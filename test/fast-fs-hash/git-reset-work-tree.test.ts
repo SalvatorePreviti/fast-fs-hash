@@ -98,18 +98,31 @@ const onDisk = (root: string, below = ""): string[] =>
           : [`${path} ${(stat.mode & 0o7777).toString(8)} ${readFileSync(at, "latin1")}`];
     });
 
-/** Each entry of the index of `root`, its mode, id, flags and name; and in `stale` each whose file git would read
- *  again, by a stat that is not the one recorded: none of a submodule, whose stat git does not ask. */
-function indexed(root: string): { entries: string[]; stale: string[] } {
+/** The number at `at` as an index of version 4 has it (gitformat-index(5), "offset encoding"), and where it ends. */
+function offsetAt(index: Buffer, at: number): [value: number, end: number] {
+  let value = index[at]! & 0x7f;
+  while (index[at]! & 0x80) {
+    value = ((value + 1) << 7) | (index[++at]! & 0x7f);
+  }
+  return [value, at + 1];
+}
+
+/** The version of the index of `root`; each of its entries, its mode, id, flags and name; and in `stale` each whose
+ *  file git would read again, by a stat that is not the one recorded: none of a submodule or one marked
+ *  skip-worktree, whose stat git does not ask. */
+function indexed(root: string): { version: number; entries: string[]; stale: string[] } {
   const index = readFileSync(indexOf(root));
   const oidBytes = /objectformat = sha256/i.test(readFileSync(join(root, ".git", "config"), "utf8")) ? 32 : 20;
   const entries: string[] = [];
   const stale: string[] = [];
-  expect(index.readUInt32BE(4)).toBe(2);
+  const version = index.readUInt32BE(4);
+  let name = "";
   for (let at = 12; entries.length < index.readUInt32BE(8);) {
     const flags = at + 40 + oidBytes;
-    const end = index.indexOf(0, flags + 2);
-    const name = index.toString("utf8", flags + 2, end);
+    const extended = index.readUInt16BE(flags) & 0x4000 ? index.readUInt16BE(flags + 2) : 0;
+    const [cut, from] = version === 4 ? offsetAt(index, flags + (extended ? 4 : 2)) : [0, flags + (extended ? 4 : 2)];
+    const end = index.indexOf(0, from);
+    name = (version === 4 ? name.slice(0, name.length - cut) : "") + index.toString("utf8", from, end);
     const of = lstatSync(join(root, name), { bigint: true, throwIfNoEntry: false });
     const second = 1_000_000_000n;
     const own = of && [
@@ -125,13 +138,18 @@ function indexed(root: string): { entries: string[]; stale: string[] } {
     ];
     const recorded = [0, 4, 8, 12, 16, 20, 28, 32, 36].map((field) => index.readUInt32BE(at + field));
     const mode = index.readUInt32BE(at + 24).toString(8);
-    if (mode !== "160000" && !own?.every((value, i) => Number(BigInt.asUintN(32, value)) === recorded[i])) {
+    if (
+      mode !== "160000" &&
+      !(extended & 0x4000) &&
+      !own?.every((value, i) => Number(BigInt.asUintN(32, value)) === recorded[i])
+    ) {
       stale.push(name);
     }
-    entries.push([mode, index.toString("hex", at + 40, flags), index.readUInt16BE(flags) >> 12, name].join(" "));
-    at += (end - at + 8) & ~7;
+    const marks = [index.readUInt16BE(flags) >> 12, extended.toString(16)];
+    entries.push([mode, index.toString("hex", at + 40, flags), ...marks, name].join(" "));
+    at = version === 4 ? end + 1 : at + ((end - at + 8) & ~7);
   }
-  return { entries, stale };
+  return { version, entries, stale };
 }
 
 /** The files and the index, and what git says of the two. */
@@ -140,6 +158,7 @@ const said = (root: string) => ({
   ...indexed(root),
   status: git(root, "status", "--porcelain", "--ignored", "-uall"),
   lock: existsSync(join(root, ".git", "index.lock")),
+  mode: (lstatSync(indexOf(root)).mode & 0o7777).toString(8),
 });
 
 /** What a call that changes nothing leaves: every inode and time of change, and the index's bytes. */
@@ -506,6 +525,50 @@ const AS_GIT: Case[] = [
       configure(root, "core.autocrlf", "input");
     },
   ],
+  [
+    "an index of version 4, split in two files",
+    { ...ALL, "d/xy": "x\n", "d/xyz/a": "a\n" },
+    { ...ALL, "d/xy": "y\n", "d/xz": "z\n" },
+    (root) => git(root, "update-index", "--index-version", "4", "--split-index"),
+  ],
+  [
+    "files marked assume-unchanged, skip-worktree or to be added, some changed",
+    { a: "a", b: "b", c: "c", d: "d", e: "e", f: "f" },
+    { a: "a", b: "B", c: "c", d: "D", n: "n", f: "f" },
+    (root) => {
+      put(root, { n: "mine", o: "mine" });
+      git(root, "add", "-N", "n", "o");
+      git(root, "update-index", "--assume-unchanged", "a", "b", "f");
+      git(root, "update-index", "--skip-worktree", "c", "d", "e");
+      put(root, { a: "changed", c: "changed", d: "changed" });
+    },
+  ],
+  [
+    "conflicts, of a file as one side has it, one of another content and one not wanted",
+    { a: "a", c: "c", d: "d", e: "e" },
+    { a: "a", c: "c", d: "D" },
+    (root) => {
+      const id = idIn(root, "a");
+      const sides = ["c", "d", "e"].map((path) => {
+        const own = idIn(root, path);
+        const gone = `0 ${"0".repeat(id.length)}\t${path}\n`;
+        return gone + [id, own, id].map((side, i) => `100644 ${side} ${i + 1}\t${path}\n`).join("");
+      });
+      runGit(root, ["update-index", "--index-info"], { env, input: sides.join("") });
+      put(root, { c: "<<<<<<<\n" });
+    },
+  ],
+  [
+    "no index, under feature.manyFiles",
+    { a: "a", "d/f": "f" },
+    { a: "b", "d/f": "f", "d/g": "g" },
+    (root) => {
+      empty(root);
+      rmSync(indexOf(root));
+      configure(root, "feature.manyFiles", "true");
+    },
+  ],
+  ["core.sharedRepository group", { a: "a" }, { a: "b" }, (root) => configure(root, "core.sharedRepository", "group")],
   ["a filter no config has", { a: "a\n" }, { a: "b\n", n: "n\n", ".gitattributes": "* filter=x\n" }],
   ["core.splitIndex", ALL, { a: "b\n" }, (root) => configure(root, "core.splitIndex", "true")],
   [
@@ -581,14 +644,15 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   });
 
   it.each([
-    ["its first name past its end", "ab"],
-    ["its last name with no end", `\x01a${"x".repeat(36 + 36 + 4 + 20 + 20)}`],
-    ["cut in its ids", `\x01a${"x".repeat(100)}`],
-  ])("drops an untracked cache whose head does not read, as git: %s", (_name, data) => {
+    ["an untracked cache whose first name is past its end", "UNTR", "ab"],
+    ["one whose last name has no end", "UNTR", `\x01a${"x".repeat(36 + 36 + 4 + 20 + 20)}`],
+    ["one cut in its ids", "UNTR", `\x01a${"x".repeat(100)}`],
+    ["an extension git does not know and may pass over", "XYZW", "ab"],
+  ])("drops of the index what does not read, as git: %s", (_name, id, data) => {
     const { root, tree } = make(init, ALL, { a: "b\n" });
-    addIndexExtension(indexOf(root), "UNTR", data);
+    addIndexExtension(indexOf(root), id, data);
     expect(open(root).resetWorkTreeSync(tree)).toBe(true);
-    expect(readFileSync(indexOf(root)).includes("UNTR")).toBe(false);
+    expect(readFileSync(indexOf(root)).includes(id)).toBe(false);
     expect(said(root)).toMatchObject({ disk: ["a 644 b\n"], stale: [] });
   });
 
@@ -841,7 +905,13 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     ],
     ["core.fileMode false", "config core.filemode", A, AN, config("core.fileMode", "false")],
     ["core.symlinks false", "config core.symlinks", A, AN, config("core.symlinks", "false")],
-    ["core.sharedRepository", "config core.sharedrepository", A, AN, config("core.sharedRepository", "group")],
+    [
+      "a core.sharedRepository git refuses",
+      "config core.sharedrepository",
+      A,
+      AN,
+      config("core.sharedRepository", "0440"),
+    ],
     ["core.ignoreStat", "config core.ignorestat", A, AN, config("core.ignoreStat", "true")],
     ["index.maxPathLen", "config index.maxpathlen", A, AN, config("index.maxPathLen", "0")],
     ["core.sparseCheckout", "config core.sparsecheckout", A, AN, config("core.sparseCheckout", "true")],
@@ -873,13 +943,6 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       { ...A, "h/post-index-change": { run: "#!/bin/sh\n" } },
       { ...AN, "h/post-index-change": { run: "#!/bin/sh\n" } },
       config("core.hooksPath", "h"),
-    ],
-    [
-      "an index with an extension not known",
-      "index extension XYZW",
-      A,
-      AN,
-      (root) => addIndexExtension(join(root, ".git", "index"), "XYZW"),
     ],
     [
       "an index naming a path out of the tree",
@@ -917,54 +980,15 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     ],
   ];
   const refusedOfGit: Refused[] = [
-    ["a split index", "index split", A, AN, (root) => git(root, "update-index", "--split-index")],
-    ["an index of version 4", "index version 4", A, AN, (root) => git(root, "update-index", "--index-version", "4")],
     [
-      "a file marked assume-unchanged",
-      "index mark a",
-      A,
-      AN,
-      (root) => git(root, "update-index", "--assume-unchanged", "a"),
-    ],
-    [
-      "one, an untracked .gitattributes beside, nothing to write",
-      "index mark a",
+      "a file only the filter of an untracked .gitattributes can tell, that one not in the way",
+      "file a",
       A,
       A,
       (root) => {
-        put(root, { ".gitattributes": "a text" });
-        git(root, "update-index", "--assume-unchanged", "a");
-      },
-    ],
-    [
-      "a file marked skip-worktree",
-      "index version 3",
-      A,
-      AN,
-      (root) => git(root, "update-index", "--skip-worktree", "a"),
-    ],
-    [
-      "a file intended to be added",
-      "index version 3",
-      A,
-      { a: "b" },
-      (root) => {
-        put(root, { n: "mine" });
-        git(root, "add", "-N", "n");
-      },
-    ],
-    [
-      "a conflict",
-      "index conflict c",
-      { ...A, c: "c" },
-      AN,
-      (root) => {
-        const id = idIn(root, "c");
-        runGit(root, ["update-index", "--force-remove", "c"], { env });
-        runGit(root, ["update-index", "--index-info"], {
-          env,
-          input: `100644 ${id} 1\tc\n100644 ${id} 2\tc\n`,
-        });
+        put(root, { ".gitattributes": "a filter=x" });
+        configure(root, "filter.x.clean", "none-to-start");
+        utimesSync(join(root, "a"), 1e9, 1e9);
       },
     ],
     [

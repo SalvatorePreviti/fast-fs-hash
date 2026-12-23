@@ -176,7 +176,7 @@ namespace fast_fs_hash {
       if (!this->takesNames_()) {
         return false;
       }
-      GitIndexLock lock(path, this->answer_);
+      GitIndexLock lock(path, git_shared_perm_(this->settings_.entries).value_or(0), this->answer_);
       if (!lock.take()) {
         return true;
       }
@@ -185,13 +185,19 @@ namespace fast_fs_hash {
       }
       this->remove_();
       if (this->write_()) {
-        std::string bytes = git_index_head_(this->entries_().size());
+        // In the version it has, but one file where it was split: git splits it again where it is to be
+        const uint32_t version = this->index_().version();
+        GitIndexText text(
+          version != 0 ? version : git_new_index_version_(this->settings_.entries),
+          this->entries_(),
+          this->opened_.oidSize
+        );
         for (size_t i = 0; i < this->entries_().size(); ++i) {
-          git_append_index_entry_(bytes, this->entries_()[i], this->stats_[i], this->opened_.oidSize);
+          text.add(this->entries_()[i], this->stats_[i]);
         }
-        git_append_untracked_(bytes, this->index_().untracked(), this->opened_.oidSize);
-        git_append_sum_(bytes, this->opened_.oidSize);
-        lock.commit(bytes, 0);  // every file is older: git trusts its stat as after its own write
+        git_append_untracked_(text.bytes, this->index_().untracked(), this->opened_.oidSize);
+        git_append_sum_(text.bytes, this->opened_.oidSize);
+        lock.commit(text.bytes, 0);  // every file is older: git trusts its stat as after its own write
       }
       return true;
     }
@@ -225,6 +231,7 @@ namespace fast_fs_hash {
     static constexpr std::string_view METHOD = "resetWorkTree";
     static constexpr size_t NAME_BYTES_MAX = 255;  // of one name, on every file system git writes to
     static constexpr ptrdiff_t FOLDERS_MAX = 100;  // on one way, a descriptor each
+    static constexpr uint16_t SKIPPED = 0x4000;  // skip-worktree, of GitIndexTable::Entry's marks
 
     const std::vector<GitNewEntry> & entries_() const noexcept { return this->wanted_.entries(); }
 
@@ -243,9 +250,8 @@ namespace fast_fs_hash {
       }
       std::optional<std::string> hooks;
       for (const auto & [key, value] : this->settings_.entries.list) {
-        const bool said = key == "core.sharedrepository" || key == "core.ignorestat";
         if (
-          key == "index.maxpathlen" || (said && value != "umask" && git_config_truth_(value).value_or(true)) ||
+          key == "index.maxpathlen" || (key == "core.ignorestat" && git_config_truth_(value).value_or(true)) ||
           key.starts_with("hook.") || git_filter_refused_(key, value)
         ) {
           return git_why_("config ", key);
@@ -343,8 +349,8 @@ namespace fast_fs_hash {
       if (!this->opened_.readIndex(this->repository_, std::string())) {
         return git_why_("index not read");
       }
-      if (!this->index_().plain()) {
-        return git_why_("index ", this->index_().beyond());
+      if (this->index_().sparse() || this->index_().cone()) {
+        return git_why_("index sparse");
       }
       GitIndexObjects & objects = this->objects_.emplace(this->opened_);
       GitFilterPrograms programs(this->repository_, this->settings_, true);
@@ -386,6 +392,9 @@ namespace fast_fs_hash {
       std::string_view last;
       const auto passed = [&](std::string_view until) {  // those listed before it are not wanted
         for (; was != listed.end() && (until.empty() || was->text() < until); ++was) {
+          if (was->text() == last) {
+            continue;  // another side of a conflict
+          }
           if (!this->takesListed_(*was, last) || !this->planGone_(way, *was)) {
             return false;
           }
@@ -398,14 +407,24 @@ namespace fast_fs_hash {
           return false;
         }
         const bool known = was != listed.end() && was->text() == entry.name;
-        if (known && !this->plainEntry_(*was)) {
-          return false;
-        }
-        const bool same =
-          known && was->mode == entry.mode && std::memcmp(was->oid, entry.oid.data(), this->opened_.oidSize) == 0;
+        // One in conflict is none of the tree's, whatever its sides are
+        const bool same = known && was->stage == 0 && was->mode == entry.mode &&
+          std::memcmp(was->oid, entry.oid.data(), this->opened_.oidSize) == 0;
         const GitIndexEntry fields = known ? this->index_().fields(*was) : GitIndexEntry();
-        const bool module = known && was->mode == GIT_MODE_GITLINK;
-        was += known ? 1 : 0;
+        const bool intended = known && was->intended();
+        const bool skipped = known && (was->extended & SKIPPED) != 0;
+        // git keeps the marks of one it takes as it is, and of another only that it is skipped
+        this->wanted_.mark(
+          this->acts_.size(),
+          same && (was->flags & 0x8000U) != 0,
+          same        ? was->extended
+            : skipped ? SKIPPED
+                      : 0
+        );
+        bool module = false;
+        for (; was != listed.end() && was->text() == entry.name; ++was) {
+          module = module || was->mode == GIT_MODE_GITLINK;
+        }
         Act act = Act::KEEP;
         if (entry.mode == GIT_MODE_GITLINK) {
           if (!this->takesModules_()) {
@@ -424,7 +443,12 @@ namespace fast_fs_hash {
         if (module) {
           return git_why_("submodule ", entry.name);  // git deletes all it holds
         }
-        if (same) {
+        if (same && skipped) {  // git does not look at its file
+          this->stats_[this->acts_.size()] = statOf_(fields);
+          this->acts_.push_back(act);
+          continue;
+        }
+        if (same && !intended) {
           const uint8_t is = judge.of(watch_child_path(this->settings_.spelled, entry.name), fields);
           if (is == GIT_STATUS_CLEAN && !judge.touched) {
             this->stats_[this->acts_.size()] = statOf_(fields);
@@ -449,15 +473,6 @@ namespace fast_fs_hash {
 
     const GitIndexTable & index_() const noexcept { return this->opened_.index; }
 
-    /** Whether nothing is said of the entry but what it is of: no conflict, no mark (version 2
-     *  has one alone; a sparse index, which has folders, is not plain()). */
-    static bool plainEntry_(const GitIndexTable::Entry & entry) {
-      const char * const fault = entry.stage != 0 ? "index conflict "
-        : (entry.flags & 0x8000U) != 0            ? "index mark "
-                                                  : nullptr;
-      return fault == nullptr || git_why_(fault, entry.text());
-    }
-
     /** Whether git leaves what is in a submodule as it is. */
     bool takesModules_() const {
       bool recurses = false;
@@ -471,7 +486,7 @@ namespace fast_fs_hash {
      *  written by another may name a path out of the tree, or in .git. */
     bool takesListed_(const GitIndexTable::Entry & entry, std::string_view last) {
       const std::string_view name = entry.text();
-      if (!plainEntry_(entry) || (entry.mode == GIT_MODE_GITLINK && !this->takesModules_())) {
+      if (entry.mode == GIT_MODE_GITLINK && !this->takesModules_()) {
         return false;
       }
       if (!this->takesName_(name, last)) {
@@ -495,7 +510,7 @@ namespace fast_fs_hash {
         return "in the way " + path + "/.git";
       }
       const bool taken =
-        this->index_().at(attributes, 0) != nullptr || git_entry_kind_(folder, ".gitattributes") == GitEntryKind::GONE;
+        this->index_().lists(attributes) || git_entry_kind_(folder, ".gitattributes") == GitEntryKind::GONE;
       return taken ? std::string() : "attribute file " + attributes;
     }
 
@@ -538,8 +553,8 @@ namespace fast_fs_hash {
       bool behind = false;
       const There there = this->there_(way, entry.name, behind);
       act = there == There::FILE ? Act::REPLACE : Act::WRITE;
-      const bool taken = there == There::NOTHING ? !behind || this->index_().at(way.at(), 0) != nullptr
-        : there == There::FILE                   ? this->index_().at(entry.name, 0) != nullptr
+      const bool taken = there == There::NOTHING ? !behind || this->index_().lists(way.at())
+        : there == There::FILE                   ? this->index_().lists(entry.name)
                                                  : this->listedAll_(way, entry.name);
       return taken || git_why_("in the way ", behind ? way.at() : entry.name);
     }
@@ -576,7 +591,7 @@ namespace fast_fs_hash {
           std::string at = below + each->d_name;
           if (kind == GitEntryKind::FOLDER) {
             open.push_back(std::move(at));
-          } else if (this->index_().at(at, 0) == nullptr) {  // what is no file there, planGone_() refuses
+          } else if (!this->index_().lists(at)) {  // what is no file there, planGone_() refuses
             return git_why_("in the way ", at);
           }
           errno = 0;

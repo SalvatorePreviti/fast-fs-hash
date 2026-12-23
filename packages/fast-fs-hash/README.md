@@ -1164,8 +1164,8 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 - Write the objects first: an entry whose blob is not in the repository throws a `TypeError` before anything is written,
   as does a path git refuses. A submodule's commit need not be there. Where a tree, one of a folder in it or
   an entry's blob is gone that a partial clone may fetch, the answer is `null` and nothing is written.
-- For now it is for a repository you have just made, as `writeObjects()` is: `core.sharedRepository` and a sparse
-  checkout are not followed, and a file only a filter's program can tell looks changed until `git status` or
+- For now it is for a repository you have just made, as `writeObjects()` is: a sparse checkout is not
+  followed, and a file only a filter's program can tell looks changed until `git status` or
   `git update-index --refresh` has asked it.
 
 #### Git work tree reset
@@ -1182,11 +1182,12 @@ if (repository.resetWorkTreeSync(commit) === null) {
 - A file the index does not list is never changed or deleted, ignored or not. Where one is in the way of a file of the
   tree, the answer is `null`; git would delete it.
 - Line ends, `ident` and encodings are git's, by the attributes and the config.
+- The index keeps its version; a split one is written as one file, which git splits again where it is told to.
 - Of a submodule, only its folder is made, and removed where empty: what it holds is never changed.
 - `null`, with nothing changed, for a file whose filter the config has, submodules under `submodule.recurse` or that
-  become a file, a sparse checkout, an index that is split or of version 4, a `post-index-change` hook,
-  `core.ignoreStat`, replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an
-  object is gone that a partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
+  become a file, a sparse checkout, a `post-index-change` hook, `core.ignoreStat`, replaced objects, names that may be
+  one file on disk (on macOS any that is not ASCII); where an object is gone that a partial clone may fetch; where
+  `root` is below the work tree's top; and always on Windows.
 - [`onNull`](#git-why-null) tells which of these it was.
 - An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`, an object the tree
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an

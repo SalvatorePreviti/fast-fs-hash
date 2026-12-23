@@ -1416,8 +1416,8 @@ export class GitRepository {
    * `index.lock`, then renamed. The objects come first: an entry's blob must be in the repository (a submodule's commit
    * need not). No ref, object or file of the work tree changes.
    *
-   * For now it is for a repository the caller has just made, such as a test's fixture: `core.sharedRepository` and a
-   * sparse checkout are not followed, and a file only a filter's program can tell (`filter.<name>.clean`, but for Git
+   * For now it is for a repository the caller has just made, such as a test's fixture: a sparse checkout is not
+   * followed, and a file only a filter's program can tell (`filter.<name>.clean`, but for Git
    * LFS's) has no stat until git refreshes the index.
    * @throws TypeError, before anything is written, where `from` is no tree of the repository, or for an entry git
    *  refuses: a path twice, one through another entry's or into `.git`, another mode, or a
@@ -1450,12 +1450,11 @@ export class GitRepository {
    * tree's, the answer is `null`, though git would delete it.
    *
    * `null` is for git to do: nothing was changed. It is the answer for a file to write whose `filter` attribute names
-   * one the config has, `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`,
-   * `index.maxPathLen`, a sparse checkout, a hook `post-index-change`, a submodule that becomes a file, any under
-   * `submodule.recurse`, a replaced object, one gone that a partial clone may fetch, a file marked or in conflict in
-   * the index, a split index or one of another version, a repository inside a folder to write in, and names git
-   * refuses or that may be one file on disk (on macOS any name that is not ASCII); where `root` is below the work
-   * tree's top, or not the top the config names; and on Windows.
+   * one the config has, `core.fileMode` or `core.symlinks` false, `core.ignoreStat`, `index.maxPathLen`, a sparse
+   * checkout, a hook `post-index-change`, a submodule that becomes a file, any under `submodule.recurse`, a replaced
+   * object, one gone that a partial clone may fetch, a repository inside a folder to write in, and names git refuses
+   * or that may be one file on disk (on macOS any name that is not ASCII); where `root` is below the work tree's top,
+   * or not the top the config names; and on Windows.
    *
    * A file the tree does not have that the system will not delete stays, untracked, and the call goes on, as git's.
    *
