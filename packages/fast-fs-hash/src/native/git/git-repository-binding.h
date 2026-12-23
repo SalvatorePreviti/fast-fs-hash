@@ -19,6 +19,7 @@
 #include "git/git-diff-core.h"
 #include "git/git-env-binding.h"
 #include "git/git-ignored-core.h"
+#include "git/git-search-core.h"
 #include "git/git-short-id-core.h"
 #include "git/git-status-core.h"
 #include "git/git-tracked-core.h"
@@ -319,6 +320,20 @@ namespace fast_fs_hash {
     options.pathspecs = git_texts_(info[6]);
   }
 
+  /** (handle, texts, index, untracked, words, ignoreCase, binary, folders, pathspecs, stop) */
+  static void git_options_from_js_(
+    const Napi::CallbackInfo & info, GitSearchOptions & options, GitFolderNames & names
+  ) {
+    options.texts = git_texts_(info[1]);
+    options.index = arg_true_(info[2]);
+    options.untracked = arg_true_(info[3]);
+    options.words = arg_true_(info[4]);
+    options.ignoreCase = arg_true_(info[5]);
+    options.binary = arg_true_(info[6]);
+    names = git_folder_names_(info[7], false);
+    options.pathspecs = git_texts_(info[8]);
+  }
+
   /** (handle, untracked, folders, renames, pathspecs, ignored, ignoreSubmodules) */
   static void git_options_from_js_(
     const Napi::CallbackInfo & info, GitChangesOptions & options, GitFolderNames & names
@@ -393,6 +408,18 @@ namespace fast_fs_hash {
 
   using GitTrackedCall = GitBytesCall<GitTrackedOptions, git_tracked_run, true>;
   using GitUntrackedCall = GitBytesCall<GitUntrackedOptions, git_untracked_run, true>;
+  struct GitSearchCall : GitBytesCall<GitSearchOptions, git_search_run, true> {
+    explicit GitSearchCall(const Napi::CallbackInfo & info) : GitBytesCall(info) {
+      if (info[9].IsTypedArray()) {
+        const auto stop = info[9].As<Napi::Uint8Array>();
+        this->options.stop = stop.Data();
+        this->stop_ = Napi::ObjectReference::New(stop, 1);
+      }
+    }
+
+   private:
+    Napi::ObjectReference stop_;  // keeps options.stop's byte
+  };
   struct GitChangesCall : GitBytesCall<GitChangesOptions, git_changes_run, true> {
     using GitBytesCall::GitBytesCall;
     static constexpr bool RETRIES = true;  // git_retries_
@@ -652,6 +679,7 @@ namespace fast_fs_hash {
     git_export_<GitAttributeCall>(exports, "gitAttribute");
     git_export_<GitBlobIdsCall>(exports, "gitBlobIds");
     git_export_<GitTrackedCall>(exports, "gitTracked");
+    git_export_<GitSearchCall>(exports, "gitSearch");
     git_export_<GitUntrackedCall>(exports, "gitUntracked");
     git_export_<GitChangesCall>(exports, "gitChanges");
     git_export_<GitDiffCall>(exports, "gitDiff");

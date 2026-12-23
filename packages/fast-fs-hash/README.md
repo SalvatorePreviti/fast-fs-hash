@@ -663,6 +663,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `isIgnored(paths)`         | `git check-ignore --no-index`                        | a boolean per path, by git's rules alone                |
 | `tracked(options?)`        | `git ls-files -z`                                    | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `untracked(options?)`      | `git ls-files -z --others --exclude-standard`        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
+| `search(texts, options?)`  | `git grep -l -z -F`                                  | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `changes(options?)`        | `git status --porcelain -z --no-renames`             | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
 | `config({ local }?)`       | `git config --list`                                  | `[key, value]` pairs in git's order                     |
 | `refs(names)`              | `git rev-parse`                                      | `{ name, oid, target }` or `null` per name              |
@@ -889,6 +890,14 @@ path below a missing folder), where git dies looking into it, as judging it woul
 ```ts
 const names = (await repository.tracked({ folders: ["src"] }))?.toString().split("\0").slice(0, -1);
 const left = await repository.untracked({ ignored: true, directory: true });
+```
+
+`search` names the files whose text holds one of some strings: whole words (`words`), in any ASCII case (`ignoreCase`),
+without the binary files (`binary: false`), in the index's content (`index`) or with the untracked files (`untracked`),
+stopped by a `signal`. A file whose stat is the index's is searched in the index's blob, not opened:
+
+```ts
+const users = await repository.search(["useCallback", "useMemo"], { words: true, binary: false, pathspecs: ["*.ts"] });
 ```
 
 | Option            | Default    | Meaning                                                                                                                                                                                                                                                                                                                                                                                       |

@@ -156,6 +156,28 @@ export interface GitTrackedOptions {
   unchecked?: boolean | undefined;
 }
 
+/** Options for {@link GitRepository.search}. */
+export interface GitSearchOptions {
+  /** `--cached`: what the index holds, in place of the work tree's files. Not beside `untracked`. Default `false`. */
+  index?: boolean | undefined;
+  /** `--untracked`: the untracked files too, by git's ignore rules, which here leave out a tracked file they match as
+   *  well; every file is read as it is on disk, whatever the index marks. Default `false`. */
+  untracked?: boolean | undefined;
+  /** `-w`: only as whole words, with no ASCII letter, digit or `_` right before or after. Default `false`. */
+  words?: boolean | undefined;
+  /** `-i`: the case of ASCII letters does not count. Default `false`. */
+  ignoreCase?: boolean | undefined;
+  /** `false` is `-I`: a file git takes for binary, by its `diff` attribute or a NUL near its start, is left out.
+   *  Default `true`. */
+  binary?: boolean | undefined;
+  /** As {@link GitTrackedOptions.folders}. */
+  folders?: readonly string[] | undefined;
+  /** As {@link GitTrackedOptions.pathspecs}. */
+  pathspecs?: readonly string[] | undefined;
+  /** Stops the search, between two files: the promise then rejects with its reason. */
+  signal?: AbortSignal | null | undefined;
+}
+
 /** Options for {@link GitRepository.untracked}. */
 export interface GitUntrackedOptions {
   /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working

@@ -830,6 +830,19 @@ namespace fast_fs_hash {
       }
     }
 
+    /** What the stat of `path`, into `st`, tells alone: GIT_STATUS_CLEAN, the file `entry` recorded; _MODIFIED, one
+     *  whose content is to tell, or `entry` null; _ABSENT, no regular file git can look at. */
+    uint8_t recorded(const std::string & path, const GitIndexEntry * entry, GitWorkStat & st) {
+      if (git_status_lstat_(path, this->folders, st, nullptr) != GIT_STATUS_CLEAN || st.link || st.other) {
+        return GIT_STATUS_ABSENT;
+      }
+      if (entry == nullptr) {
+        return GIT_STATUS_MODIFIED;
+      }
+      const Seen seen = this->seen_(*entry, st);
+      return seen.moves || seen.racy ? GIT_STATUS_MODIFIED : GIT_STATUS_CLEAN;
+    }
+
     /** How git converts the file `path` of stat `st`: what blob(), hashFails() and converts() take as `by`. */
     GitConversion conversion(const std::string & path, const GitWorkStat & st) {
       return st.link ? GitConversion() : this->conversionsOf_().of(path);
