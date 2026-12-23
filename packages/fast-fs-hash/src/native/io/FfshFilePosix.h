@@ -548,7 +548,10 @@ namespace fast_fs_hash {
 #  elif defined(__linux__)
       static constexpr unsigned ALL = SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER;
       if (!full && ::sync_file_range(this->fd, 0, 0, ALL) == 0) {
-        return true;  // else a file system without it: the fsync below tells
+        return true;
+      }
+      if (!full && errno == EIO) [[unlikely]] {
+        return false;  // the fsync below, for a file system without it, may not tell it again
       }
 #  endif
       int rc;

@@ -884,9 +884,9 @@ const repository = new GitRepository({
 ```
 
 The reason starts with what stands in the way (`config` and the key where one is known, `attribute`, `index`, `in the way` and the path…); the
-rest of it is for a person or a log, and may change in any release. It is `"unknown"`, never a guess, where the call cannot
-tell: for now, in every method but `writeIndex()` and `resetWorkTree()`. What `onNull` throws goes to
-`process.emitWarning`, and the answer stays `null`.
+rest of it is for a person or a log, and may change in any release. It is `"unknown"`, never a guess, where the call
+cannot tell: for now, in every method but `writeIndex()`, `resetWorkTree()` and, for its config, `writeObjects()`. What
+`onNull` throws goes to `process.emitWarning`, and the answer stays `null`.
 
 #### Git filters
 
@@ -1177,7 +1177,8 @@ const [tree] = repository.writeObjectsSync([{ type: "tree", data: entry }])!;
   `transfer.unpackLimit` (100) on, synced as `core.fsync` and `core.fsyncMethod` say, with `core.sharedRepository`'s
   modes. By default git syncs a pack and not a file of one object, which a power cut may then lose; so here.
 - An object already there, in a pack or an alternate too, is not written but made young, as git's upkeep deletes one no
-  ref leads to once it is two weeks old.
+  ref leads to once it is two weeks old. It is written again where it cannot be made young (another user's file, a cruft
+  pack), or where a power cut left its file empty or its pack cut.
 - `{ fresh: true }` is for a repository you have just made, such as a test's fixture: three new objects or more are one
   pack, two files, nothing waits for the disk, and that config is not followed. In a repository in use many small packs
   would pile up.

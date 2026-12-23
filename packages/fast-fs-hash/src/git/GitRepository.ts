@@ -1490,12 +1490,13 @@ export class GitRepository {
    * `fetch.unpackLimit` or `transfer.unpackLimit` says (100), synced as `core.fsync` and `core.fsyncMethod` say, with
    * the modes of `core.sharedRepository`. By default a pack is synced and a file of its own is not, so such an object
    * is no safer in a power cut than git's own. One already there is only made young, so that git's upkeep, which
-   * deletes an object no ref leads to after two weeks, starts to count anew. With `{ fresh: true }` a repository just
+   * deletes an object no ref leads to after two weeks, starts to count anew; it is written again where it cannot be
+   * made young, or where a power cut left its file empty or its pack cut. With `{ fresh: true }` a repository just
    * made, such as a test's fixture, is written quicker, none of that followed.
    *
-   * Each file appears whole or not at all, what names an object after it: where the process ends half way, git reads
-   * all it had, and passes over what is left behind. `null` where git finds no repository, refuses its config or only
-   * git can read it: then nothing is written.
+   * Each file appears whole or not at all: blobs, then trees, commits and tags, those of a type in the order given.
+   * Where the process ends half way, git reads all it had, and passes over what is left behind. `null` where git finds
+   * no repository, refuses its config or only git can read it: then nothing is written.
    * @throws TypeError, before anything is written, for an object `git hash-object` refuses (a tree out of order, a
    *  commit without its author), one over 1 GiB, data that is no `Uint8Array`, or a `fresh` that is no boolean.
    * @throws Error with the system's `code` (`"ENOSPC"`, `"EACCES"`) where a file cannot be written: some of the

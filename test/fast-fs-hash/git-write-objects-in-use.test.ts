@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -181,6 +182,29 @@ describe("GitRepository.writeObjects in a repository in use", () => {
     );
   });
 
+  it.runIf(process.platform === "darwin")(
+    "writes its own copy of one whose file in an alternate cannot be made young",
+    () => {
+      const [lent] = blobs(1);
+      const other = join(ROOT, `other-${made}`);
+      mkdirSync(other);
+      runGit(other, ["init", "-q"]);
+      const lender = join(other, ".git", "objects");
+      new GitRepository({ root: other }).writeObjectsSync([lent!]);
+      writeFileSync(join(objects, "info", "alternates"), `${lender}\n`);
+      const path = looseOf(idOf(lent!), lender);
+      age(path);
+      execFileSync("chflags", ["uchg", path]); // the owner may set the time of any other file
+      try {
+        expect(opened().writeObjectsSync([lent!])).toEqual([idOf(lent!)]);
+      } finally {
+        execFileSync("chflags", ["nouchg", path]);
+      }
+      expect(files()).toContain(looseOf(idOf(lent!)));
+      expect(isYoung(path)).toBe(false);
+    },
+  );
+
   it("writes one again that only a cruft pack has, as git does", () => {
     const [lost] = blobs(1);
     opened().writeObjectsSync([lost!]);
@@ -197,6 +221,23 @@ describe("GitRepository.writeObjects in a repository in use", () => {
     writeFileSync(looseOf(idOf(cut!)), "");
     expect(opened().writeObjectsSync([cut!])).toEqual([idOf(cut!)]);
     expect(readGit(root, ["cat-file", "blob", idOf(cut!)])).toEqual(cut!.data);
+  });
+
+  it.each<[what: string, cut: (pack: Buffer) => Buffer]>([
+    ["empty", () => Buffer.alloc(0)],
+    ["without its end", (pack) => pack.subarray(0, -1)],
+    ["with zeros for its start", (pack) => Buffer.concat([Buffer.alloc(12), pack.subarray(12)])],
+  ])("writes one again whose pack a power cut left %s", (_what, cut) => {
+    const all = blobs(3);
+    const repository = opened();
+    repository.writeObjectsSync(all, { fresh: true });
+    const [pack] = packs();
+    repository.readSync([idOf(all[0]!)]); // which may keep the pack as it was
+    chmodSync(pack!, 0o644);
+    writeFileSync(pack!, cut(readFileSync(pack!)));
+    expect(repository.writeObjectsSync(all)).toEqual(all.map(idOf));
+    expect(all.map((object) => existsSync(looseOf(idOf(object))))).toEqual([true, true, true]);
+    expect(readGit(root, ["cat-file", "blob", idOf(all[0]!)])).toEqual(all[0]!.data);
   });
 
   it("writes where GIT_OBJECT_DIRECTORY says, and takes what GIT_ALTERNATE_OBJECT_DIRECTORIES has as there", () => {
@@ -285,19 +326,22 @@ describe("GitRepository.writeObjects in a repository in use", () => {
     const source = blobs(3, "s");
     opened().writeObjectsSync(source, { fresh: true });
     const pack = readFileSync(packs()[0]!);
-    /** Whether git, or we, hand files to the disk, and whether it is waited for in full. */
+    /** The files git, or we, hand to the disk, and those waited for in full; git's index of a pack by offset apart. */
     const byGit = (args: string[], config: Config, input: Buffer) => {
       writeFileSync(trace, "");
-      runGit(root, args, { env: envOf(config, { GIT_TRACE2_EVENT: trace }), input });
+      const env = envOf([...config, ["pack.writeReverseIndex", "false"]], { GIT_TRACE2_EVENT: trace });
+      runGit(root, args, { env, input });
       const counted = readFileSync(trace, "utf8")
         .split("\n")
         .filter((line) => line.includes('"category":"fsync"') && !line.includes('"event":"th_counter"'));
-      return ["writeout-only", "hardware-flush"].map((name) => counted.some((line) => line.includes(`"${name}"`)));
+      return ["writeout-only", "hardware-flush"].map((name) =>
+        Number(counted.find((line) => line.includes(`"${name}"`))?.match(/"count":(\d+)/)?.[1] ?? 0),
+      );
     };
     const byUs = (count: number, config: Config) => {
       const before = binding.gitSyncsForTests();
       opened(config).writeObjectsSync(blobs(count, `${JSON.stringify(config)} ${count}`));
-      return binding.gitSyncsForTests().map((syncs, i) => syncs > before[i]!);
+      return binding.gitSyncsForTests().map((syncs, i) => syncs - before[i]!);
     };
     const words = [
       "loose-object",
@@ -312,7 +356,27 @@ describe("GitRepository.writeObjects in a repository in use", () => {
     ];
     const odd = ["-pack", "none,loose-object", "loose-object,none", "all,-pack", "-pack,pack", "Pack", " loose-object"];
     const odder = ["loose-object ", "pack,", ",", "", "-all", "reference,index", "none,none", "all,none,-loose-object"];
-    const fsyncs = [...words, ...odd, "bogus", ...odder];
+    const starts = [
+      "loose",
+      "obj",
+      "com",
+      "c",
+      "a",
+      "p",
+      "d",
+      "i",
+      "n",
+      "no",
+      "-pac",
+      "-p",
+      "-obj",
+      "all,-loose",
+      "Loose",
+    ];
+    const dashes = ["-", "-,all", "all,-", "loose,-,-pack", "- pack", "-none", "none,", "none,-"];
+    const ofIndex = ["pack-metadata", "-pack-metadata", "-derived-metadata", "none,pack-metadata", "none,objects"];
+    const alone = ["none,pack", "none,pac", "none,committed", "none,added", "none,all", "none,derived"];
+    const fsyncs = [...words, ...odd, "bogus", ...odder, ...starts, ...dashes, ...ofIndex, ...alone];
     const configs: Config[] = [
       [],
       ...fsyncs.map((value): Config => [["core.fsync", value]]),

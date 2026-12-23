@@ -30,16 +30,34 @@ namespace fast_fs_hash {
     size_t packFrom = 100;  // from this many new objects on, a pack; 0: never
     GitSync loose = GitSync::NONE;
     GitSync pack = GitSync::NONE;  // never BATCH
+    GitSync packIndex = GitSync::NONE;  // the same
     int shared = 0;  // git_shared_perm_'s
   };
 
   inline constexpr uint8_t GIT_FSYNC_LOOSE = 1;
   inline constexpr uint8_t GIT_FSYNC_PACK = 2;
+  inline constexpr uint8_t GIT_FSYNC_PACK_INDEX = 4;
 
-  /** Which objects `value` of core.fsync has synced, of GIT_FSYNC_*: a word git does not know is passed over, and
-   *  `none` counts as the last one alone. */
+  /** The words of core.fsync but for `none`, and what each has synced of GIT_FSYNC_*. */
+  struct GitFsyncWord {
+    std::string_view name;
+    uint8_t parts;
+  };
+  inline constexpr GitFsyncWord GIT_FSYNC_WORDS[] = {
+    {"loose-object", GIT_FSYNC_LOOSE},
+    {"pack", GIT_FSYNC_PACK},
+    {"pack-metadata", GIT_FSYNC_PACK_INDEX},
+    {"derived-metadata", GIT_FSYNC_PACK_INDEX},
+    {"objects", GIT_FSYNC_LOOSE | GIT_FSYNC_PACK},
+    {"committed", GIT_FSYNC_LOOSE | GIT_FSYNC_PACK},
+    {"added", GIT_FSYNC_LOOSE | GIT_FSYNC_PACK},
+    {"all", GIT_FSYNC_LOOSE | GIT_FSYNC_PACK | GIT_FSYNC_PACK_INDEX},
+  };
+
+  /** What `value` of core.fsync has synced, of GIT_FSYNC_*: a word stands for each it is the start of, one of none is
+   *  passed over, a `-` alone ends the list, and `none` counts as the last one alone. */
   inline uint8_t git_fsync_parts_(std::string_view value) noexcept {
-    uint8_t parts = GIT_FSYNC_PACK;
+    uint8_t parts = GIT_FSYNC_PACK | GIT_FSYNC_PACK_INDEX;
     uint8_t added = 0;
     uint8_t dropped = 0;
     while (!value.empty()) {
@@ -51,13 +69,13 @@ namespace fast_fs_hash {
       }
       const bool minus = word.starts_with('-');
       word.remove_prefix(minus ? 1 : 0);
-      uint8_t & to = minus ? dropped : added;
-      if (word == "loose-object") {
-        to |= GIT_FSYNC_LOOSE;
-      } else if (word == "pack") {
-        to |= GIT_FSYNC_PACK;
-      } else if (word == "objects" || word == "committed" || word == "added" || word == "all") {
-        to |= GIT_FSYNC_LOOSE | GIT_FSYNC_PACK;
+      if (minus && word.empty()) {
+        break;
+      }
+      for (const GitFsyncWord & each : GIT_FSYNC_WORDS) {
+        if (!word.empty() && each.name.starts_with(word)) {
+          (minus ? dropped : added) |= each.parts;
+        }
       }
       value.remove_prefix(comma == std::string_view::npos ? value.size() : comma + 1);
     }
@@ -126,7 +144,7 @@ namespace fast_fs_hash {
     GitSync method = GitSync::FULL;
 #endif
     GitWriteForm form;
-    uint8_t parts = GIT_FSYNC_PACK;
+    uint8_t parts = GIT_FSYNC_PACK | GIT_FSYNC_PACK_INDEX;
     bool looseToo = false;
     int fetch = -1;
     int transfer = -1;
@@ -164,9 +182,9 @@ namespace fast_fs_hash {
       form.packFrom = static_cast<size_t>(fetch >= 0 ? fetch : transfer);
     }
     form.loose = looseToo || (parts & GIT_FSYNC_LOOSE) != 0 ? method : GitSync::NONE;
-    if ((parts & GIT_FSYNC_PACK) != 0) {
-      form.pack = method == GitSync::BATCH ? GitSync::FULL : method;
-    }
+    const GitSync packs = method == GitSync::BATCH ? GitSync::FULL : method;
+    form.pack = (parts & GIT_FSYNC_PACK) != 0 ? packs : GitSync::NONE;
+    form.packIndex = (parts & GIT_FSYNC_PACK_INDEX) != 0 ? packs : GitSync::NONE;
     return form;
   }
 
