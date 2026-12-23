@@ -1152,9 +1152,9 @@ if (repository.resetWorkTreeSync(commit) === null) {
 - A file the index does not list is never changed or deleted, ignored or not. Where one is in the way of a file of the
   tree, the answer is `null`; git would delete it.
 - `null`, with nothing changed, wherever git does more than write each blob as it is: filters, line ends, `ident` and
-  encodings, submodules, a sparse checkout, a split index, a `post-index-change` hook, `core.ignoreStat`, replaced
-  objects, names that may be one file on disk (on macOS any that is not ASCII); where an object is gone that a partial
-  clone may fetch; where `root` is below the work tree's top; and always on Windows.
+  encodings, submodules, a sparse checkout, an index that is split or of version 4, a `post-index-change` hook,
+  `core.ignoreStat`, replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an
+  object is gone that a partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
 - An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`, an object the tree
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an
   `Error` with its `code`: the files done so far stay, the index is the one of before, as git leaves them.

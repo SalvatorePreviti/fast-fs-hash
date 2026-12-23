@@ -21,6 +21,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { BOTH_FORMATS } from "./_git-cases";
 import { addIndexExtension } from "./_git-index";
+import { ordinaryConfig } from "./_ordinary-config";
 import { askGitSync, readGit, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
@@ -148,6 +149,8 @@ function make(
 }
 
 const open = (root: string): GitRepository => new GitRepository({ root, env });
+
+const indexOf = (root: string): string => join(root, ".git", "index");
 
 const ALL: Files = {
   a: "a\n",
@@ -292,6 +295,48 @@ const AS_GIT: Case[] = [
     { a: "$Id$\n", ".gitattributes": "a -ident\n" },
     (root) => put(root, { ".gitattributes": "a eol=crlf\n" }),
   ],
+  [
+    "core.autocrlf input, a file with CRLF ends in either tree",
+    { a: "a\r\nb\n", c: "c\r\n" },
+    { a: "a\nb\r\n", c: "c\r\n", n: "n\r\n" },
+    (root) => {
+      git(root, "config", "core.autocrlf", "true");
+      git(root, "config", "--add", "core.autocrlf", "input");
+    },
+  ],
+  ["core.splitIndex", ALL, { a: "b\n" }, (root) => git(root, "config", "core.splitIndex", "true")],
+  [
+    "core.fsmonitor, a program that names no file changed",
+    ALL,
+    { ...ALL, a: "b\n" },
+    (root) => {
+      put(root, { ".git/monitor": { run: "#!/bin/sh\nprintf 'now\\0'\n" } });
+      git(root, "config", "core.fsmonitor", ".git/monitor");
+      git(root, "update-index", "--fsmonitor");
+      put(root, { a: "changed\n" });
+    },
+  ],
+  [
+    "core.fsmonitor set no more",
+    ALL,
+    { ...ALL, a: "b\n" },
+    (root) => {
+      put(root, { ".git/monitor": { run: "#!/bin/sh\nprintf 'now\\0'\n" } });
+      git(root, "-c", "core.fsmonitor=.git/monitor", "update-index", "--fsmonitor");
+    },
+  ],
+  [
+    "a conflict resolved, an index read by threads",
+    { ...ALL, c: "c" },
+    { ...ALL, a: "b\n" },
+    (root) => {
+      const id = git(root, "rev-parse", "HEAD:c").trim();
+      const input = `0 ${"0".repeat(id.length)}\tc\n100644 ${id} 1\tc\n100644 ${id} 2\tc\n`;
+      git(root, "config", "index.threads", "2");
+      runGit(root, ["update-index", "--index-info"], { env, input });
+      git(root, "add", "c");
+    },
+  ],
 ];
 
 describe.skipIf(isWindows).each(BOTH_FORMATS)("GitRepository.resetWorkTree in %s", (_, init) => {
@@ -324,6 +369,56 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expect(open(root).resetWorkTreeSync(git(root, "rev-parse", "HEAD").trim())).toBe(true);
     expect(inodes()).toEqual(before);
     expect(said(root)).toMatchObject({ status: "", stale: "" });
+  });
+
+  it.each([
+    ["its first name past its end", "ab"],
+    ["its last name with no end", `\x01a${"x".repeat(36 + 36 + 4 + 20 + 20)}`],
+    ["cut in its ids", `\x01a${"x".repeat(100)}`],
+  ])("drops an untracked cache whose head does not read, as git: %s", (_name, data) => {
+    const { root, tree } = make(init, ALL, { a: "b\n" });
+    addIndexExtension(indexOf(root), "UNTR", data);
+    expect(open(root).resetWorkTreeSync(tree)).toBe(true);
+    expect(readFileSync(indexOf(root)).includes("UNTR")).toBe(false);
+    expect(said(root)).toMatchObject({ disk: ["a 644 b\n"], stale: "" });
+  });
+
+  // git status writes its untracked cache into the index, where a repository or the user asks for one
+  it.each<[string, (root: string) => void]>([
+    ["an ordinary global config", () => {}],
+    ["a cache update-index alone asked for", (root) => git(root, "update-index", "--untracked-cache")],
+  ])("leaves what git does, reset again after each git status: %s", (name, ask) => {
+    const files = { ...ALL, ".gitignore": "*.log\n", "d/.gitignore": "x.*\n" };
+    const next = { ...ALL, ".gitignore": "*.tmp\n", "e/f": "f" };
+    const own = {
+      ...env,
+      GIT_OPTIONAL_LOCKS: "1",
+      ...(name.startsWith("an ordinary") ? { GIT_CONFIG_GLOBAL: ordinaryConfig(join(ROOT, "ordinary")) } : {}),
+    };
+    const ours = make(init, files, next);
+    const gits = make(init, files, next);
+    const roots = [ours.root, gits.root];
+    const repository = new GitRepository({ root: ours.root, env: own });
+    const status = (root: string) => runGit(root, ["status", "--porcelain", "-uall"], { env: own }).toString();
+    roots.forEach(ask);
+    for (const [round, tree] of [ours.tree, "HEAD", ours.tree].entries()) {
+      for (const root of roots) {
+        put(root, { a: `changed ${round}`, [`d/u${round}`]: "u", "d/x.y": "y", "m.log": "l", "m.tmp": "t" });
+        status(root);
+        expect(readFileSync(indexOf(root)).includes("UNTR")).toBe(true);
+      }
+      const id = git(ours.root, "rev-parse", tree).trim();
+      expect(repository.resetWorkTreeSync(id)).toBe(true);
+      runGit(gits.root, [...RESET, id], { env: own });
+      expect(readFileSync(indexOf(ours.root)).includes("UNTR")).toBe(true);
+      expect(said(ours.root)).toEqual(said(gits.root));
+      for (const root of roots) {
+        runGit(root, ["update-index", "--refresh"], { env: own });
+        runGit(root, ["fsck", "--strict"], { env: own });
+      }
+      expect(status(ours.root)).toBe(status(gits.root));
+      expect(status(ours.root)).toContain(`?? d/u${round}`);
+    }
   });
 
   it("fills a linked work tree just added, and a folder named by GIT_WORK_TREE with its own index", () => {
@@ -422,12 +517,19 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     ["the same by an untracked .gitattributes", A, AN, (root) => put(root, { ".gitattributes": "n eol=crlf" })],
     ["the same by info/attributes", A, AN, (root) => put(root, { ".git/info/attributes": "n eol=crlf" })],
     ["core.autocrlf", A, AN, config("core.autocrlf", "true")],
+    [
+      "core.autocrlf after an input",
+      A,
+      AN,
+      (root) => {
+        git(root, "config", "core.autocrlf", "input");
+        git(root, "config", "--add", "core.autocrlf", "true");
+      },
+    ],
     ["core.eol", A, AN, config("core.eol", "crlf")],
     ["core.fileMode false", A, AN, config("core.fileMode", "false")],
     ["core.symlinks false", A, AN, config("core.symlinks", "false")],
     ["core.sharedRepository", A, AN, config("core.sharedRepository", "group")],
-    ["core.splitIndex", A, AN, config("core.splitIndex", "true")],
-    ["core.fsmonitor", A, AN, config("core.fsmonitor", "true")],
     ["core.ignoreStat", A, AN, config("core.ignoreStat", "true")],
     ["index.maxPathLen", A, AN, config("index.maxPathLen", "0")],
     ["core.sparseCheckout", A, AN, config("core.sparseCheckout", "true")],
