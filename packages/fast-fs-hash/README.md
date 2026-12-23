@@ -33,7 +33,7 @@ a "watched-set" change signal, and stat-metadata change confirmation (size/mtime
   - [xxHash128](#xxhash128--direct-hashing) — buffers, strings, files, streaming
 - Reading files fast
 - Filesystem helpers
-  - [File Comparison](#file-comparison) — byte-exact `filesEqual`
+  - [File Comparison](#file-comparison) — byte-exact `filesEqual`, `filesEqualSync`
   - [Values Kept per File](#values-kept-per-file) — `get(path, compute)`, computed again only when the file changes
   - [Atomic File Writes](#atomic-file-writes) — temp + rename, and a write that skips an unchanged file
   - [Clone a Tree](#clone-a-tree) — a file or folder copied whole, copy-on-write where the disk can
@@ -65,7 +65,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Hash without allocating**                   | [`…To` variants](#zero-allocation-to-variants)                                                                         |
 | **Hash incrementally**                        | [`XxHash128Stream`](#streaming-class)                                                                                  |
 | **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience)                 |
-| **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                                       |
+| **Compare two files**                         | [`filesEqual`, `filesEqualSync`](#file-comparison)                                                                     |
 | **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicSync`](#atomic-file-writes)                                                        |
 | **Copy a folder whole**                       | [`cloneTree`](#clone-a-tree)                                                                                           |
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                                     |
@@ -1806,9 +1806,10 @@ if (await filesEqual("output.bin", "expected.bin")) {
 }
 ```
 
-| Function                   | Description                                                   |
-| -------------------------- | ------------------------------------------------------------- |
-| `filesEqual(pathA, pathB)` | Async byte-equality check on pool thread → `Promise<boolean>` |
+| Function                       | Description                                                   |
+| ------------------------------ | ------------------------------------------------------------- |
+| `filesEqual(pathA, pathB)`     | Async byte-equality check on pool thread → `Promise<boolean>` |
+| `filesEqualSync(pathA, pathB)` | The same, blocking the JS thread → `boolean`                  |
 
 ---
 

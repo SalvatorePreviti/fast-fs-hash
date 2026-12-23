@@ -417,6 +417,7 @@ export interface BindingExportNative {
   cacheFireCancel(this: void, stateBuf: Uint8Array): void;
   cacheStatHash(this: void, cachePath: Uint8Array, stat0: number, stat1: number): boolean;
   filesEqual(this: void, pathA: string, pathB: string): Promise<boolean>;
+  filesEqualSync(this: void, pathA: string, pathB: string): boolean;
   writeFileAtomic(
     this: void,
     path: string,
