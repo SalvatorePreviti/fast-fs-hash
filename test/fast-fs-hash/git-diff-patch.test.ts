@@ -325,13 +325,39 @@ describe("a patch by the config and the attributes", () => {
 
   it.each([
     ["diff.algorithm", "histogram"],
+    ["diff.algorithm", "minimal"],
     ["diff.x.algorithm", "patience"],
-    ["diff.indentHeuristic", "false"],
-  ])("is left to git under %s=%s", (key, value) => {
-    const attributes = { ".gitattributes": "*.x diff=x\n" };
-    const { dir, options, set } = configurable({ ...attributes, "f.x": "1\n" }, { ...attributes, "f.x": "2\n" });
-    expect(cases.repository(dir).diffSync({ ...options, format: "patch" })).not.toBeNull();
+    ["diff.x.algorithm", "histogram"],
+  ])("finds the lines as git does under %s=%s, in the files after too", async (key, value) => {
+    const [old, now] = ["a ".repeat(23) + "b" + " a".repeat(10), "a a a b" + " a".repeat(22)].map((words) =>
+      text(words.split(" ")),
+    );
+    const { dir, options, set } = configurable(
+      { ".gitattributes": "*.x diff=x\n", "f.x": old!, y: old! },
+      { ".gitattributes": "*.x diff=x\n", "f.x": now!, y: now! },
+    );
+    const plain = await cases.keepAnswers(() => patchOf(dir, options));
     set(key, value);
+    const says = await cases.keepAnswers(async () => {
+      await patchOf(dir, { ...options, context: 0 });
+      await patchOf(dir, { ...options, context: 1 });
+      return patchOf(dir, options);
+    });
+    expect(says === plain).toBe(value === "minimal");
+  });
+
+  it("slides a hunk to its lowest place under diff.indentHeuristic=false, and is left to git at no boolean", async () => {
+    const documented = (name: string) => ["  /**", `   * ${name}.`, "   */", `  ${name}();`, ""];
+    const { dir, options, set } = configurable(
+      { f: text(["{", ...documented("b"), "}"]) },
+      { f: text(["{", ...documented("a"), ...documented("b"), "}"]) },
+    );
+    const plain = await cases.keepAnswers(() => patchOf(dir, options));
+    set("diff.indentHeuristic", "false");
+    const lowest = await cases.keepAnswers(() => patchOf(dir, options));
+    const added = (patch: string) => linesOf(patch).filter((line) => /^\+[^+]/.test(line))[0];
+    expect([added(plain), added(lowest)]).toEqual(["+  /**", "+   * a."]);
+    set("diff.indentHeuristic", "maybe");
     expect(cases.repository(dir).diffSync({ ...options, format: "patch" })).toBeNull();
   });
 

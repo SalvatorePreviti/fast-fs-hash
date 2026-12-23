@@ -1,5 +1,6 @@
 /**
- * git-lines-binding.h — gitLines(from, to, hunks, context): the line comparison on two buffers, for its tests.
+ * git-lines-binding.h — gitLines(from, to, hunks, context, algorithm, indents): the line comparison on two buffers, for
+ * its tests.
  */
 
 #ifndef _FAST_FS_HASH_GIT_LINES_BINDING_H
@@ -16,8 +17,8 @@
 
 namespace fast_fs_hash {
 
-  /** (from, to, hunks, context) → { binary, removed, added, hunks: four numbers each } | null where only git can tell
-   */
+  /** (from, to, hunks, context, algorithm: GitLineAlgorithm's number, 0 when left out, indents: true then) → { binary,
+   *  removed, added, hunks: four numbers each } | null where only git can tell */
   static Napi::Value bindGitLines(const Napi::CallbackInfo & info) {
     const Napi::Env env = info.Env();
     uint8_t * from = nullptr;
@@ -36,7 +37,11 @@ namespace fast_fs_hash {
     const GitLinesFor what = !arg_bool_(info, 2) ? GitLinesFor::COUNTS
       : arg_bool_(info, 3)                       ? GitLinesFor::CONTEXT
                                                  : GitLinesFor::HUNKS;
-    if (!diff.run(a, b, what)) [[unlikely]] {
+    const GitLineRules rules{
+      .algorithm = static_cast<GitLineAlgorithm>(info[4].IsNumber() ? info[4].As<Napi::Number>().Uint32Value() : 0),
+      .indents = info[5].IsUndefined() || arg_bool_(info, 5),
+    };
+    if (!diff.run(a, b, what, rules)) [[unlikely]] {
       return env.Null();
     }
     auto hunks = Napi::Uint32Array::New(env, diff.hunks.size() * 4);

@@ -197,6 +197,7 @@ namespace fast_fs_hash {
       uint32_t percent,
       bool binary,
       GitLineDiff & lines,
+      GitLineRules lineRules,
       uint32_t context,
       GitHeadingRule rule,
       GitPatchText * out,
@@ -209,7 +210,7 @@ namespace fast_fs_hash {
       const bool differs = from.id != to.id;
       if (!binary) {
         if (
-          !lines.run(from.text, to.text, context == 0 ? GitLinesFor::HUNKS : GitLinesFor::CONTEXT) ||
+          !lines.run(from.text, to.text, context == 0 ? GitLinesFor::HUNKS : GitLinesFor::CONTEXT, lineRules) ||
           !this->collect_(from.text, to.text, lines, context, rule, facts)
         ) {
           return false;
