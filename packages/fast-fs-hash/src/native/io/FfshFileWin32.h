@@ -357,8 +357,9 @@ namespace fast_fs_hash {
     /** Open-or-create a file for read/write with mkdir-p. No locking. */
     static FSH_NO_INLINE FfshFile open_rw(const char * path) noexcept { return open_rw_with_(path, open_rw_handle_); }
 
-    /** Create `path` for read/write, its parent folders too, failing when it exists: a name no other writer holds. */
-    static FSH_NO_INLINE FfshFile create_new(const char * path) noexcept {
+    /** Create `path` for read/write, its parent folders too, failing when it exists: a name no other writer holds.
+     *  The mode is POSIX's alone. */
+    static FSH_NO_INLINE FfshFile create_new(const char * path, int /* mode */ = 0666) noexcept {
       return open_rw_with_(path, create_new_handle_);
     }
 
@@ -648,6 +649,9 @@ namespace fast_fs_hash {
       li.QuadPart = static_cast<LONGLONG>(offset);
       return SetFilePointerEx(h, li, nullptr, FILE_BEGIN) != FALSE;
     }
+
+    /** Puts the bytes written so far on the disk, so that no rename of the file comes before them. */
+    bool barrier() noexcept { return ::FlushFileBuffers(this->get_handle()) != 0; }
 
     /** Close a raw fd. */
     static inline void close_fd(int f) noexcept { ::_close(f); }

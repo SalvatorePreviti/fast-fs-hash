@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "core/napi-helpers.h"
 #include "io/file-stamp.h"
 #include "io/FfshFile.h"
 
@@ -18,20 +19,10 @@
 #  include <unistd.h>
 #endif
 
+#include <string>
 #include <utility>
 
 namespace fast_fs_hash {
-
-  /**
-   * What a write did, as the numbers `writeFileAtomic` resolves to. Negative is the only failure, so a
-   * caller tests `< 0` rather than remembering which of the three successes it got.
-   */
-  enum class FshWriteFileResult : int8_t {
-    FAILED = -1,
-    UNCHANGED = 0,
-    WRITTEN = 1,
-    RACED = 2,
-  };
 
   /** This process, for the temp name — two runs share a cache directory and must not share temps. */
   inline unsigned long fsh_current_pid() noexcept {
@@ -53,16 +44,10 @@ namespace fast_fs_hash {
     return XXH3_64bits(parts, sizeof(parts));
   }
 
-  /**
-   * Does `path` already hold exactly these bytes? A writer that leaves an unchanged file alone keeps
-   * its mtime — which is what everything watching it keys on, from a test runner deciding to rerun to a
-   * reader gating its own reload.
-   *
-   * Compared here rather than in the caller so the old bytes never cross into a JS string, and so the
-   * read and the write that may follow it are one trip to the pool.
-   */
-  inline bool fsh_file_content_equals(const char * path, const char * data, size_t len) noexcept {
-    FfshFile file(path);
+  /** Whether `path` is a file, or a link to one, that holds exactly these bytes, with the mode `mode` (-1: any), which
+   *  is set when it differs; false too where it cannot be: a file put in its place can have it. */
+  inline bool fsh_file_holds(const char * path, const char * data, size_t len, [[maybe_unused]] int mode) noexcept {
+    FfshFile file = FfshFile::open_regular(path);
     if (!file) {
       return false;
     }
@@ -75,14 +60,18 @@ namespace fast_fs_hash {
     while (pos < len) {
       const size_t want = len - pos < sizeof(buf) ? len - pos : sizeof(buf);
       const int64_t n = file.read_at_most(buf, want);
-      if (n <= 0 || std::cmp_not_equal(n, want)) {
-        return false;
-      }
-      if (memcmp(buf, data + pos, want) != 0) {
+      if (n <= 0 || std::cmp_not_equal(n, want) || memcmp(buf, data + pos, want) != 0) {
         return false;
       }
       pos += want;
     }
+#ifndef _WIN32
+    if (mode >= 0) {
+      struct stat st;
+      return ::fstat(file.fd, &st) == 0 &&
+        (std::cmp_equal(st.st_mode & 07777, mode) || ::fchmod(file.fd, static_cast<mode_t>(mode)) == 0);
+    }
+#endif
     return true;
   }
 
@@ -123,68 +112,89 @@ namespace fast_fs_hash {
   }
 
   /**
-   * Write `len` bytes to `path` so a concurrent reader sees either the old file or the new one, never a
-   * partial write: the bytes go to a temp file beside the target, which is then renamed over it. On POSIX a
-   * symlink to a regular file is written through (its target replaced, the link kept), and the file keeps its mode.
+   * Write `len` bytes to `path` so a concurrent reader, and the machine after a power cut, sees either the old file or
+   * the new one, never a partial one: the bytes go to a temp file beside the target, are ordered on the disk before
+   * what follows, and the temp is renamed over it. On POSIX a link to a regular file is written through (its target
+   * replaced, the link kept), and the file has the mode `mode`, or with -1 the one it had.
    *
    * Beside it, because a rename is only atomic within a filesystem and a sibling always is — which is
    * also why the parent directory is created for the temp rather than for the target. The temp is created
    * exclusively under a fresh name (pid, a counter and the clock, hashed to 8 hex digits: a name taken is
    * retried), so no two writers, in one process or across PID namespaces sharing a folder, ever share one.
    *
-   * Any failure removes the temp file: an interrupted write would otherwise leave a partial file that
-   * matches no retention glob, so nothing would ever collect it.
-   *
-   * Returns `nullptr` on success, or a static message. Deliberately does NOT fsync: this exists for
-   * caches and generated artifacts, where a machine that dies mid-write rebuilds them, and the barrier
-   * costs more than the whole write.
+   * Any failure removes the temp file. Returns 0, or libuv's code of the system's error.
    */
-  inline const char * fsh_write_file_atomic(const char * path, const void * data, size_t len) noexcept {
-    if ((path == nullptr) || path[0] == '\0') [[unlikely]] {
-      return "writeFileAtomic: path must not be empty";
+  inline int fsh_write_file_atomic(
+    const char * path, const char * data, size_t len, [[maybe_unused]] int mode
+  ) noexcept {
+    if (path[0] == '\0') [[unlikely]] {
+      return UV_ENOENT;
     }
 #ifndef _WIN32
     char resolved[PATH_MAX];
-    int mode = -1;
-    const char * const target = fsh_write_target_(path, resolved, mode);
+    int kept = -1;
+    const char * const target = fsh_write_target_(path, resolved, kept);
+    const int newMode = mode >= 0 ? mode : kept;
+    const int tempMode = newMode >= 0 ? 0600 : 0666;  // never open wider than the file is to be
 #else
     const char * const target = path;
+    const int tempMode = 0666;
 #endif
     char tmp[FSH_MAX_PATH];
     FfshFile file;
     for (int attempt = 0; !file; ++attempt) {
-      if (attempt == 8) [[unlikely]] {
-        return "writeFileAtomic: cannot create temp file";
-      }
       const int n = snprintf(tmp, sizeof(tmp), "%s.%08x.tmp", target, static_cast<unsigned>(fsh_temp_id()));
       if (n <= 0 || static_cast<size_t>(n) >= sizeof(tmp)) [[unlikely]] {
-        return "writeFileAtomic: path too long";
+        return UV_ENAMETOOLONG;
       }
-      file = FfshFile::create_new(tmp);  // creates parent directories
-      if (!file && !fsh_create_collided_()) [[unlikely]] {
-        return "writeFileAtomic: cannot create temp file";
+      file = FfshFile::create_new(tmp, tempMode);  // creates parent directories
+      if (!file && (attempt == 7 || !fsh_create_collided_())) [[unlikely]] {
+        return fsh_last_system_error();
       }
     }
 
-    {
+    int error = file.write_all(reinterpret_cast<const uint8_t *>(data), len) ? 0 : fsh_last_system_error();
 #ifndef _WIN32
-      if (mode >= 0) {
-        ::fchmod(file.fd, static_cast<mode_t>(mode));  // best-effort: a mode this user cannot set keeps the default
-      }
+    // After the bytes, as a write clears the set-user-ID bit. The mode the file had is kept where it can be.
+    if (error == 0 && newMode >= 0 && ::fchmod(file.fd, static_cast<mode_t>(newMode)) != 0 && mode >= 0) [[unlikely]] {
+      error = fsh_last_system_error();
+    }
 #endif
-      const bool written = file.write_all(static_cast<const uint8_t *>(data), len);
-      if (!file.close() || !written) [[unlikely]] {  // closed first: Windows cannot rename or delete an open file
-        FfshFile::unlink_file(tmp);
-        return "writeFileAtomic: write failed";
-      }
+    if (error == 0 && !file.barrier()) [[unlikely]] {
+      error = fsh_last_system_error();
     }
-
-    if (!FfshFile::rename_file(tmp, target)) [[unlikely]] {
+    if (!file.close() && error == 0) [[unlikely]] {  // closed first: Windows cannot rename or delete an open file
+      error = fsh_last_system_error();
+    }
+    if (error == 0 && !FfshFile::rename_file(tmp, target)) [[unlikely]] {
+      error = fsh_last_system_error();
+    }
+    if (error != 0) [[unlikely]] {
       FfshFile::unlink_file(tmp);
-      return "writeFileAtomic: rename failed";
     }
-    return nullptr;
+    return error;
   }
+
+  /** One writeFileAtomic, on whichever thread runs it. */
+  struct FshAtomicWrite {
+    std::string path;
+    int mode = -1;  // -1: the one the file has, or a new file's default
+    bool onlyIfChanged = true;
+
+    /** 1 when it wrote, 0 when the file held the bytes already, else libuv's code of the system's error. */
+    int run(const char * data, size_t len) const noexcept {
+      const char * const at = this->path.c_str();
+      if (this->onlyIfChanged && fsh_file_holds(at, data, len, this->mode)) {
+        return 0;
+      }
+      const int error = fsh_write_file_atomic(at, data, len, this->mode);
+      if (error == 0) [[likely]] {
+        return 1;
+      }
+      // Another writer of the same bytes, in between, leaves the caller with what it wanted.
+      return this->onlyIfChanged && fsh_file_holds(at, data, len, this->mode) ? 0 : error;
+    }
+  };
 
 }  // namespace fast_fs_hash
 

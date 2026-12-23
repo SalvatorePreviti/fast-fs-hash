@@ -542,9 +542,17 @@ export interface IXxHash128Functions {
   ): Promise<TOut>;
 }
 
-/**
- * What {@link writeFileAtomic} did — see the `WRITE_FILE_*` constants. It never rejects: writing a
- * cache file is something the caller decides how to survive, and only one of these outcomes is a
- * failure. Negative is that one, so `result < 0` is the whole check.
- */
-export type WriteFileAtomicResult = -1 | 0 | 1 | 2;
+/** Options of {@link writeFileAtomic} and {@link writeFileAtomicSync}. */
+export interface WriteFileAtomicOptions {
+  /**
+   * The file's permissions, from `0` to `0o7777`, set exactly (the umask is not applied), on a file already there too.
+   * Default: the ones the file has; for a new file, those any new file gets. Ignored on Windows.
+   */
+  mode?: number | undefined;
+
+  /**
+   * Write nothing when the file already holds exactly these bytes, so that it keeps its mtime. `false` replaces the
+   * file always, which gives it a new mtime. Default: `true`.
+   */
+  onlyIfChanged?: boolean | undefined;
+}

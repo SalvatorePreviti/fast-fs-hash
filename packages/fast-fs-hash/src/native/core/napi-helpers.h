@@ -32,6 +32,37 @@ static FSH_FORCE_INLINE bool fsh_require_string(napi_env env, napi_value value, 
   return false;
 }
 
+/** The system's last error in this thread, as libuv's code (under 0): node's `errno`. */
+static FSH_FORCE_INLINE int fsh_last_system_error() noexcept {
+#ifdef _WIN32
+  const int error = uv_translate_sys_error(static_cast<int>(::GetLastError()));
+#else
+  const int error = uv_translate_sys_error(errno);
+#endif
+  return error != 0 ? error : UV_EIO;  // a failure the system gave no code for
+}
+
+/** The failure `error` (libuv's code) as the error node's fs throws: code, errno, syscall, path, and dest if given. */
+inline Napi::Error fsh_system_error(
+  Napi::Env env, int error, const char * syscall, const std::string & path, const std::string * dest = nullptr
+) {
+  const std::string code = uv_err_name(error);
+  std::string message = code + ": " + uv_strerror(error) + ", " + syscall + " '" + path + "'";
+  if (dest != nullptr) {
+    message += " -> '" + *dest + "'";
+  }
+  const Napi::Error result = Napi::Error::New(env, message);
+  Napi::Object obj = result.Value();
+  obj.Set("errno", Napi::Number::New(env, error));
+  obj.Set("code", Napi::String::New(env, code));
+  obj.Set("syscall", Napi::String::New(env, syscall));
+  obj.Set("path", Napi::String::New(env, path));
+  if (dest != nullptr) {
+    obj.Set("dest", Napi::String::New(env, *dest));
+  }
+  return result;
+}
+
 /** Where `deferred` was to be settled: rejects it with the exception that making its answer left pending, as no Resolve
  *  nor Reject does anything while one is. */
 static FSH_FORCE_INLINE void fsh_reject_pending(const Napi::Env & env, const Napi::Promise::Deferred & deferred) {

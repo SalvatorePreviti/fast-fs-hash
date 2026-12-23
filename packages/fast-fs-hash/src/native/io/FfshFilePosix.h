@@ -278,13 +278,14 @@ namespace fast_fs_hash {
       return file;
     }
 
-    /** Create `path` for read/write, its parent folders too, failing when it exists: a name no other writer holds. */
-    static FSH_NO_INLINE FfshFile create_new(const char * path) noexcept {
+    /** Create `path` for read/write, its parent folders too, failing when it exists: a name no other writer holds.
+     *  Its mode is `mode` less the umask. */
+    static FSH_NO_INLINE FfshFile create_new(const char * path, int mode = 0666) noexcept {
       FfshFile file;
       if ((path == nullptr) || path[0] == '\0') [[unlikely]] {
         return file;
       }
-      file.fd = open_rw_mkdir_fd_(path, O_EXCL);
+      file.fd = open_rw_mkdir_fd_(path, O_EXCL, mode);
       return file;
     }
 
@@ -498,6 +499,29 @@ namespace fast_fs_hash {
         this->fd, static_cast<off_t>(offset), static_cast<off_t>(len > 0 ? len : 0), POSIX_FADV_SEQUENTIAL
       );
 #  endif
+    }
+
+    /** Orders the bytes written so far before what is written next, a rename of the file too: a machine that stops in
+     *  between never keeps the second without the first. */
+    bool barrier() noexcept {
+#  ifdef __APPLE__
+      // Refused by some volumes, as a network's. EIO is no refusal: the fsync after it could tell success.
+      if (::fcntl(this->fd, F_BARRIERFSYNC) != -1) [[likely]] {
+        return true;
+      }
+      if (errno == EIO) [[unlikely]] {
+        return false;
+      }
+#  endif
+      int rc;
+      do {
+#  ifdef __APPLE__
+        rc = ::fsync(this->fd);
+#  else
+        rc = ::fdatasync(this->fd);
+#  endif
+      } while (rc != 0 && errno == EINTR);
+      return rc == 0;
     }
 
     /** Close a raw fd. */
@@ -958,8 +982,8 @@ namespace fast_fs_hash {
       }
     }
 
-    static int open_rw_fd_(const char * path, int extra) noexcept {
-      return open_eintr_(path, O_RDWR | O_CREAT | O_CLOEXEC | extra, 0666);
+    static int open_rw_fd_(const char * path, int extra, int mode) noexcept {
+      return open_eintr_(path, O_RDWR | O_CREAT | O_CLOEXEC | extra, static_cast<mode_t>(mode));
     }
 
     static int mkdir_p(const char * path, size_t len) noexcept {
@@ -981,8 +1005,8 @@ namespace fast_fs_hash {
       return (::mkdir(buf, 0777) == 0 || errno == EEXIST) ? 0 : -1;
     }
 
-    static int open_rw_mkdir_fd_(const char * path, int extra = 0) noexcept {
-      int fileFd = open_rw_fd_(path, extra);
+    static int open_rw_mkdir_fd_(const char * path, int extra = 0, int mode = 0666) noexcept {
+      int fileFd = open_rw_fd_(path, extra, mode);
       if (fileFd >= 0 || errno != ENOENT) [[likely]] {
         return fileFd;
       }
@@ -991,7 +1015,7 @@ namespace fast_fs_hash {
       while (sep > 0 && path[sep - 1] != '/')
         --sep;
       if (sep > 1 && mkdir_p(path, sep - 1) == 0) {
-        fileFd = open_rw_fd_(path, extra);
+        fileFd = open_rw_fd_(path, extra, mode);
       }
       return fileFd;
     }

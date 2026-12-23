@@ -65,7 +65,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Hash incrementally**                        | [`XxHash128Stream`](#streaming-class)                                                                                  |
 | **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience)                 |
 | **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                                       |
-| **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicIfChanged`](#atomic-file-writes)                                                   |
+| **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicSync`](#atomic-file-writes)                                                        |
 | **Copy a folder whole**                       | [`cloneTree`](#clone-a-tree)                                                                                           |
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                                     |
 | **Find the nearest file walking up**          | [`findNearestFile`](#find-nearest-file)                                                                                |
@@ -1812,51 +1812,45 @@ if (await filesEqual("output.bin", "expected.bin")) {
 
 ## Atomic File Writes
 
-Write a file so a concurrent reader sees either the old bytes or the new ones, never a partial
-write: the data goes to a temp file **beside** the target — a rename is only atomic within one
-filesystem — which is then renamed over it. Parent directories are created on the way, and any
-failure removes the temp file rather than leaving a partial one nothing will ever collect.
-
-Deliberately no `fsync`. This is for caches and generated artifacts, where a machine that dies
-mid-write rebuilds them, and the barrier costs more than the whole write.
-
-`writeFileAtomicIfChanged` compares first and leaves an identical file — and its **mtime** — alone.
-That is the whole point of it: a watcher, a test runner and a reader's own reload gate all key on
-mtime, so rewriting identical bytes is what makes everything rerun. The comparison runs on the pool
-thread, so an unchanged file costs one trip and the old bytes never become a JS string.
-
-On POSIX both keep the file's mode, and write through a symlink to a file (its target replaced, the
-link kept); a symlink to anything else, or to nothing, is replaced by the file.
-
-**Neither one rejects.** Both resolve to a number, and `< 0` is the only failure:
-
-| Constant               | Value | Meaning                                                       |
-| ---------------------- | ----- | ------------------------------------------------------------- |
-| `WRITE_FILE_FAILED`    | `-1`  | The bytes are **not** there. Nothing partial was left behind. |
-| `WRITE_FILE_UNCHANGED` | `0`   | The file already held exactly these bytes; mtime untouched.   |
-| `WRITE_FILE_WRITTEN`   | `1`   | Written.                                                      |
-| `WRITE_FILE_RACED`     | `2`   | Our write lost a race, and the file holds these exact bytes.  |
-
-`RACED` is a success on purpose. The usual caller is a content-addressed cache, where the filename
-derives from the contents — so a concurrent writer of _identical_ bytes is the expected collision,
-not a fault, and throwing would make the recoverable case look like a defect.
+Write a file whole or not at all: a process that stops, or a machine that loses power, in the middle leaves the old
+file or the new one, never an empty or a cut one, and no reader meets a partial file.
 
 ```ts
-import { WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
+import { writeFileAtomic, writeFileAtomicSync } from "fast-fs-hash";
 
-if ((await writeFileAtomicIfChanged(file, code)) === WRITE_FILE_FAILED) {
-  throw new Error(`could not write ${file}`);
-}
+await writeFileAtomic("dist/index.js", code);
+
+// as a process ends, readable by its user alone
+writeFileAtomicSync("settings.json", JSON.stringify(settings), { mode: 0o600 });
 ```
 
-| Function                               | Description                                           |
-| -------------------------------------- | ----------------------------------------------------- |
-| `writeFileAtomic(path, data)`          | Temp file + rename → `Promise<WriteFileAtomicResult>` |
-| `writeFileAtomicIfChanged(path, data)` | Same write, skipped when the file already holds it    |
+| Function                                    | Description                                               |
+| ------------------------------------------- | --------------------------------------------------------- |
+| `writeFileAtomic(path, data, options?)`     | On the thread pool → `Promise<boolean>`: whether it wrote |
+| `writeFileAtomicSync(path, data, options?)` | The same, blocking the JS thread → `boolean`              |
 
-`data` may be a string (written as UTF-8), a `Buffer`, any typed array, a `DataView`, or an
-`ArrayBuffer`. It is copied before the write is queued, so the caller may reuse the buffer
-immediately.
+| Option          | Default        | Description                                                                       |
+| --------------- | -------------- | --------------------------------------------------------------------------------- |
+| `onlyIfChanged` | `true`         | Write nothing when the file already holds these bytes; `false` always replaces it |
+| `mode`          | the file's own | Permissions, set exactly, on a file already there too. Ignored on Windows         |
+
+A file that already holds the bytes keeps its **mtime**, which a watcher, a test runner and a reader's own reload key
+on; the call then costs one read and gives `false`. A `mode` that differs is still set. Pass `onlyIfChanged: false`
+where the new mtime is the point, as for a stamp.
+
+**A failure throws** the system's error, with its `code` (`"EACCES"`, `"ENOSPC"`, …), `errno`, `syscall` and `path`,
+and leaves no temp file.
+
+The bytes go to a temp file **beside** the target (missing parent folders are created), are put in order on the disk
+before the rename, and the temp is renamed over the target.
+
+- That is an order, not a wait for the disk: right after a power cut the file may still be the old one, whole.
+- A crash in the middle may leave the temp file, `<name>.<8 hex digits>.tmp`, which nothing removes.
+- On POSIX a link to a file is kept and its target replaced; a link to anything else, or to nothing, is replaced by the
+  file. On Windows every link is replaced.
+
+`data` may be a string (written as UTF-8), a `Buffer`, any typed array, a `DataView`, or an `ArrayBuffer`. It is
+copied before `writeFileAtomic` returns, so the caller may reuse the buffer immediately.
 
 ---
 
