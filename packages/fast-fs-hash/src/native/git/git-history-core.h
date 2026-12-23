@@ -310,29 +310,13 @@ namespace fast_fs_hash {
       return this->inGraph(commit) ? this->graph_->time(commit) : this->nodes_[commit - this->graph_->count()].time;
     }
 
-    /** The id of the tree of `commit`, loaded, into `oid`: read again from its object only where neither the graph nor
-     *  a record kept with the packs tells it. False, the call failed as damaged, where that no longer reads. */
-    bool tree(uint32_t commit, uint8_t * oid) {
-      if (this->inGraph(commit)) {
-        std::memcpy(oid, this->graph_->tree(commit), this->oidSize_);
-        return true;
-      }
-      const uint8_t * const id = this->id(commit);
-      const GitKeptParses::Table * const table = this->records_();
-      const std::string_view record = table == nullptr ? std::string_view() : table->find(id);
-      if (!record.empty()) {
-        return RecordSource(record, this->oidSize_).tree(oid);
-      }
-      const bool read = this->objects_.read(id, this->object_);
-      if (!read || this->object_.type != GIT_OBJECT_COMMIT) [[unlikely]] {
-        this->objects_.lost(id, read);
-        return false;
-      }
-      if (!TextSource(this->object_.text(), this->oidSize_).tree(oid)) [[unlikely]] {
-        this->objects_.unparsed(id);
-        return false;
-      }
-      return true;
+    /** Has tree() answer for each commit loaded from now on: asked before the first is. */
+    void keepTrees() noexcept { this->keepsTrees_ = true; }
+
+    /** The id of the tree of `commit`, one of the graph or loaded since keepTrees(). */
+    const uint8_t * tree(uint32_t commit) const noexcept {
+      return this->inGraph(commit) ? this->graph_->tree(commit)
+                                   : this->trees_.data() + ((commit - this->graph_->count()) * this->oidSize_);
     }
 
     /** Calls `each` with every parent's number, in order; false when the graph is damaged. */
@@ -728,6 +712,10 @@ namespace fast_fs_hash {
       if (!source.tree(oid)) [[unlikely]] {
         return false;
       }
+      if (this->keepsTrees_) [[unlikely]] {
+        this->trees_.resize(this->ids_.size());
+        std::memcpy(this->trees_.data() + ((commit - this->graph_->count()) * this->oidSize_), oid, this->oidSize_);
+      }
       const auto start = static_cast<uint32_t>(this->parents_.size());
       // an id with no node yet, or of the graph, is not entered as a tree, as that would cost every walk a lookup: one
       // named a parent after this is not known to git's table as a tree, nor a graph commit git looked up before it
@@ -804,6 +792,8 @@ namespace fast_fs_hash {
     std::vector<uint32_t> shallowIds_;  // of the shallow file, until the first parse looks them up
     std::vector<Node> nodes_;  // of the commits after the graph's
     std::vector<uint8_t> ids_;  // theirs
+    std::vector<uint8_t> trees_;  // their trees', once keepsTrees_
+    bool keepsTrees_ = false;
     std::vector<uint32_t> parents_;
     std::vector<uint32_t> slots_;  // of nodes_, by id
     GitObject object_;

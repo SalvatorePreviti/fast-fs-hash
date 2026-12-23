@@ -332,11 +332,7 @@ namespace fast_fs_hash {
     for (const uint32_t commit : commits) {
       put(table.id(commit));
       if ((fields & GIT_LOG_TREE) != 0) {
-        uint8_t tree[GIT_OID_MAX];
-        if (!table.tree(commit, tree)) [[unlikely]] {
-          return false;
-        }
-        put(tree);
+        put(table.tree(commit));
       }
       if ((fields & GIT_LOG_PARENTS) != 0) {
         uint32_t parents = 0;
@@ -426,6 +422,9 @@ namespace fast_fs_hash {
       GitMessageFilter filter(text, std::move(encoding));
       GitLogOptions asked = this->options;
       asked.message = this->searched ? &filter : nullptr;
+      if ((this->fields & GIT_LOG_TREE) != 0) {
+        git.commits().keepTrees();
+      }
       std::vector<uint32_t> commits;
       if (
         !git.commitsOf(this->from, asked.from, GitRevisions::For::FROM) ||
