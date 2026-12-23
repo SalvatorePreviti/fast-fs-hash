@@ -111,9 +111,10 @@ if (!isMainThread && parentPort && workerData) {
     parentPort.postMessage((await external()) - before);
     setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "lock-file") {
-    // Holds the lock `hold` and waits for `wait`, or blocks for `block`; until terminated.
+    // Holds the lock `hold` and waits for `wait`, or blocks for `block`; until terminated. With `removes`, a lock file:
+    // deletes it once this process is told to wait in it, and only then frees `hold`.
     const { LockFile } = await import("fast-fs-hash");
-    const { path: file, hold, wait, block, maxHeldMs } = workerData;
+    const { path: file, hold, wait, block, maxHeldMs, removes } = workerData;
     const locks = new LockFile(file, { tellWaits: true });
     if (block) {
       locks.lockSync(block, { onWait: () => parentPort.postMessage("blocking") });
@@ -123,6 +124,16 @@ if (!isMainThread && parentPort && workerData) {
       void locks.lock(wait);
     }
     parentPort.postMessage(lock.state);
+    if (removes) {
+      const fs = await import("node:fs");
+      const its = new LockFile(removes);
+      while (!its.waits(process.pid)) {
+        // real wait: a wait tells nobody that it began
+        await new Promise((done) => setTimeout(done, 1));
+      }
+      fs.rmSync(removes);
+      lock.release();
+    }
     setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "lock-and-hang") {
     const cache = new FileHashCache({

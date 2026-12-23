@@ -2966,26 +2966,28 @@ try {
 | `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block.      |
 
 A **key** is any string, or `{ path }` for a lock on a path: one lock under every spelling of the path's folder,
-whether the file is there or not, and no file is made there.
+whether the file is there or not, and no file is made there. The folder itself must be there, else the lock is
+`"unavailable"` (`"ENOENT"`), and must stay while the lock is held: lock nothing by a path in a folder that is deleted
+and made anew meanwhile, as a build's output.
 
 ```ts
-using lock = locks.tryLock({ path: "build/output" });
+using lock = locks.tryLock({ path: "data/report.json" });
 if (lock.state === "held") {
-  await rebuild();
+  await writeReport();
 } else {
-  console.log(`process ${locks.holder({ path: "build/output" })} is at it`);
+  console.log(`process ${locks.holder({ path: "data/report.json" })} is at it`);
 }
 ```
 
 `lock`, `lockSync`, `lockAll` and `run` throw a **`FileLockError`** when they end without the lock. `error.code` says
 why, and `error.state` is the state the lock would have:
 
-| `code`                      | `state`         | Meaning                                                                                                   |
-| --------------------------- | --------------- | --------------------------------------------------------------------------------------------------------- |
-| `"ETIMEDOUT"`               | `"busy"`        | Another still had it after `timeoutMs`.                                                                   |
-| `"ABORT_ERR"`               | `"busy"`        | Its `signal` ended the wait; `error.cause` is the signal's reason.                                        |
-| `"EDEADLK"`                 | `"busy"`        | `lockSync` of a lock this very thread has.                                                                |
-| the system's, as `"EACCES"` | `"unavailable"` | No lock can be had: a file you may not write, a disk without locks. `error.cause` has the system's error. |
+| `code`                      | `state`         | Meaning                                                                                                                                              |
+| --------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"ETIMEDOUT"`               | `"busy"`        | Another still had it after `timeoutMs`.                                                                                                              |
+| `"ABORT_ERR"`               | `"busy"`        | Its `signal` ended the wait; `error.cause` is the signal's reason.                                                                                   |
+| `"EDEADLK"`                 | `"busy"`        | `lockSync` of a lock this very thread has.                                                                                                           |
+| the system's, as `"EACCES"` | `"unavailable"` | No lock can be had: a lock file you may not write, a disk without locks, a `{ path }` whose folder is missing. `error.cause` has the system's error. |
 
 With `orState: true` they give the lock in that state in place of throwing, as `tryLock` does: for a caller that goes on
 without it. `run` then calls `fn` without the lock too.
@@ -3022,6 +3024,8 @@ await locks.run("index", { timeoutMs: 1_000, orState: true }, async (lock) => {
 - Callers share a lock when they give the same file and the same key.
 - A `{ path }` is told by its folder's device and inode numbers and its base name as written. So `A` and `a` are two
   locks also where the disk takes them for one name, and on a network disk two machines may not share the lock.
+- **The folder of a `{ path }` must stay while its lock is held**: once it is deleted, moved or replaced and made anew,
+  the same path is another lock, and a second process has it too.
 - **Never delete, move or replace the lock file, nor its folder, while a lock in it is held**: who takes one after that
   takes it in a new file. So keep it out of folders that are swept, and on a local disk.
 - A lock guards nothing by itself: a write needs none, and goes on working where none can be had.

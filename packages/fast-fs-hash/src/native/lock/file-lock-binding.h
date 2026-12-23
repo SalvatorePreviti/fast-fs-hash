@@ -15,6 +15,10 @@ namespace fast_fs_hash {
     return info[0].As<Napi::Number>().Uint32Value();
   }
 
+  static FSH_FORCE_INLINE int64_t file_lock_mark_(const Napi::Value & slot) {
+    return slot.As<Napi::Number>().Int64Value();
+  }
+
   /** fileLockPath(path) → number, the path's in the calls below */
   static Napi::Value bindFileLockPath(const Napi::CallbackInfo & info) {
     return Napi::Number::New(info.Env(), FileLocks::path(info[0].As<Napi::String>().Utf8Value()));
@@ -36,7 +40,8 @@ namespace fast_fs_hash {
     return Napi::Number::New(info.Env(), static_cast<double>(FileLocks::waitId()));
   }
 
-  /** fileLockWait(path, key, shared, id) → Promise<number>, as fileLockTake once the lock is had or cannot be */
+  /** fileLockWait(path, key, shared, id, mark) → Promise<number>, as fileLockTake once the lock is had or cannot be.
+   *  `mark`: the slot held, shared, in the file the wait is in, for as long as it waits; under 0: none */
   static Napi::Value bindFileLockWait(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (!file_lock_key_(info)) [[unlikely]] {
@@ -44,7 +49,8 @@ namespace fast_fs_hash {
     }
     const auto deferred = Napi::Promise::Deferred::New(env);
     const uint64_t id = fsh_u64_saturating(info[3].As<Napi::Number>().DoubleValue());
-    auto * waiter = new FileLockPromise(env, deferred, file_lock_path_(info), id, arg_bool_(info, 2));
+    auto * waiter =
+      new FileLockPromise(env, deferred, file_lock_path_(info), id, arg_bool_(info, 2), file_lock_mark_(info[4]));
     FileLocks::wait(FileLocks::slot(env, info[1]), waiter);
     return deferred.Promise();
   }
@@ -57,8 +63,7 @@ namespace fast_fs_hash {
   }
 
   /** fileLockBlock(path, key, shared, ms, nothing, mark) → number as fileLockTake. `nothing` is a function that does
-   *  nothing: its call fails once JavaScript is cut, which no other call of N-API tells. `mark`: a key held, shared,
-   *  while it blocks, freed here as code that is cut runs no more. */
+   *  nothing: its call fails once JavaScript is cut, which no other call of N-API tells. `mark`: as fileLockWait's */
   static Napi::Value bindFileLockBlock(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     const uint64_t slot = FileLocks::slot(env, info[1]);
@@ -69,14 +74,9 @@ namespace fast_fs_hash {
       napi_value returned;
       return napi_call_function(env, env.Undefined(), nothing, 0, nullptr, &returned) == napi_ok;
     };
-    AddonData * const addonData = AddonData::get(env);
-    const uint32_t path = file_lock_path_(info);
-    const int64_t mark =
-      info[5].IsString() ? FileLocks::take(path, FileLocks::slot(env, info[5]), true, addonData) : int64_t{0};
-    const int64_t result = FileLocks::block(path, slot, arg_bool_(info, 2), addonData, ms, goesOn);
-    if (mark > 0) {
-      FileLocks::release(static_cast<uint64_t>(mark));
-    }
+    const int64_t result = FileLocks::block(
+      file_lock_path_(info), slot, arg_bool_(info, 2), AddonData::get(env), ms, file_lock_mark_(info[5]), goesOn
+    );
     return Napi::Number::New(env, static_cast<double>(result));
   }
 

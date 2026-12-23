@@ -4,7 +4,7 @@
  * @module
  */
 
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { getSystemErrorMap } from "node:util";
 
@@ -26,6 +26,9 @@ const {
  * What names a lock: any string, or a path, whose file need not exist and is never made. By `{ path }` it is one lock
  * under every spelling of the path's folder (a link, a relative path), told by its device and inode numbers, which on a
  * network disk differ between machines. The base name counts as written, though the disk may take `A` and `a` for one.
+ *
+ * The folder must be there, else the lock is `"unavailable"`, and must stay while the lock is held: in one deleted,
+ * moved or replaced and made anew, the same path is another lock.
  */
 export type LockKey = string | { readonly path: string };
 
@@ -115,16 +118,18 @@ export class FileLock {
   #timer: NodeJS.Timeout | undefined;
 
   /** @internal */
-  public constructor(
-    path: string,
-    result: number | NodeJS.ErrnoException,
-    options?: FileLockOptions,
-    tokens: number | readonly number[] = typeof result === "number" ? result : 0,
-  ) {
-    const error = typeof result !== "number" ? result : result < 0 ? unavailable(path, result) : null;
-    this.#state = error !== null ? "unavailable" : result === 0 ? "busy" : "held";
-    this.error = error;
-    this.#tokens = tokens;
+  public constructor(path: string, result: number | number[] | NodeJS.ErrnoException, options?: FileLockOptions) {
+    this.error = null;
+    if (Array.isArray(result) || (typeof result === "number" && result > 0)) {
+      this.#tokens = result; // what frees it: without, it is never "held"
+      this.#state = "held";
+    } else {
+      this.#tokens = 0;
+      this.#state = result === 0 ? "busy" : "unavailable";
+      if (result !== 0) {
+        this.error = typeof result === "number" ? unavailable(path, result) : result;
+      }
+    }
     const maxHeldMs = options?.maxHeldMs;
     if (this.#state === "held" && maxHeldMs !== undefined && isLimit(maxHeldMs)) {
       this.#timer = setTimeout(() => this.#free("expired"), maxHeldMs).unref();
@@ -185,8 +190,8 @@ export class LockFile {
   /** The lock file's absolute path. */
   public readonly path: string;
   readonly #path: number;
-  /** The key a wait holds, shared, when it is to be told. */
-  readonly #mark: string | undefined;
+  /** The slot of {@link waitKey} when waits are to be told, else -1. */
+  readonly #mark: number;
 
   /** Touches no file: a path no lock file can be made at shows as an `"unavailable"` lock. */
   public constructor(path: string, options?: LockFileOptions) {
@@ -195,7 +200,7 @@ export class LockFile {
       throw new TypeError("LockFile: path must not contain a null character");
     }
     this.#path = fileLockPath(this.path);
-    this.#mark = options?.tellWaits === true ? waitKey(process.pid) : undefined;
+    this.#mark = options?.tellWaits === true ? fileLockSlot(waitKey(process.pid)) : -1;
   }
 
   /**
@@ -208,8 +213,9 @@ export class LockFile {
 
   /**
    * The pid of a process that has the lock now, one of them when it is shared: this process's own when any thread or
-   * `LockFile` of it has it. `null` when it is free, or when the lock file cannot be opened. It takes nothing, so
-   * nobody finds the lock busy for it, and makes no file. It may be another's by the time you read it.
+   * `LockFile` of it has it. `null` when it is free, when the lock file cannot be opened, or for a `{ path }`
+   * whose folder is missing or closed. It takes nothing, so nobody finds the lock busy for it, and makes no file. It
+   * may be another's by the time you read it.
    *
    * The pid is of the process that took the lock. A child given its open lock file (by `stdio`, or forked with no exec)
    * keeps the lock when that process ends, and the pid told stays the first one's. A holder in a container is told by
@@ -251,22 +257,22 @@ export class LockFile {
 
   /**
    * As {@link lock}, blocking this thread while it waits, and served before the waits of {@link lock} this thread began
-   * earlier. A lock this thread has itself is refused at once (`"EDEADLK"`), as nothing could free it meanwhile.
+   * earlier. A lock this thread has itself is refused at once (`"EDEADLK"`), whatever `timeoutMs` is, as nothing could
+   * free it meanwhile.
    */
   public lockSync(key: LockKey, options?: FileLockSyncOptions): FileLock {
     const name = nameOf(key);
     let result = this.#take(name, options);
-    let own = false;
-    const timeoutMs = options?.timeoutMs;
-    if (result === 0 && typeof name === "string" && timeoutMs !== 0) {
-      own = fileLockHolder(this.#path, name, false) < 0;
-      if (!own) {
-        options?.onWait?.(this.#holder(name));
-        const ms = timeoutMs !== undefined && isLimit(timeoutMs) ? timeoutMs : -1;
-        result = fileLockBlock(this.#path, name, options?.shared === true, ms, nothing, this.#mark);
-      }
+    if (result !== 0 || typeof name !== "string") {
+      return this.#answer(key, result, options);
     }
-    return this.#answer(key, result, options, own);
+    const timeoutMs = options?.timeoutMs;
+    if (timeoutMs !== 0 && !this.#isOwn(name)) {
+      options?.onWait?.(this.#holder(name));
+      const ms = timeoutMs !== undefined && isLimit(timeoutMs) ? timeoutMs : -1;
+      result = fileLockBlock(this.#path, name, options?.shared === true, ms, nothing, this.#mark);
+    }
+    return this.#answer(key, result, options, result === 0 && this.#isOwn(name)); // onWait may have taken it
   }
 
   /**
@@ -275,9 +281,12 @@ export class LockFile {
    * two lock files, they can. `timeoutMs` is for them all, and `maxHeldMs` starts when all are held.
    */
   public async lockAll(keys: Iterable<LockKey>, options?: FileLockWaitOptions): Promise<FileLock> {
+    const named = Array.from(keys, (key) => [nameOf(key), key] as const);
+    if (options?.signal?.aborted) {
+      return this.#answer(named[0]?.[1] ?? { path: this.path }, 0, options);
+    }
     const bySlot = new Map<number, [name: string, key: LockKey]>();
-    for (const key of keys) {
-      const name = nameOf(key);
+    for (const [name, key] of named) {
       if (typeof name === "object") {
         return this.#answer(key, name, options);
       }
@@ -288,9 +297,8 @@ export class LockFile {
     let waited = false;
     try {
       for (const [, [name, key]] of [...bySlot].sort(([a], [b]) => a - b)) {
-        const aborted = options?.signal?.aborted === true;
-        let result = aborted ? 0 : fileLockTake(this.#path, name, options?.shared === true);
-        if (result === 0 && !aborted && options?.timeoutMs !== 0) {
+        let result = fileLockTake(this.#path, name, options?.shared === true);
+        if (result === 0 && options?.timeoutMs !== 0) {
           if (!waited) {
             waited = true;
             options?.onWait?.(this.#holder(name));
@@ -308,7 +316,7 @@ export class LockFile {
       free(tokens);
       throw error;
     }
-    return new FileLock(this.path, 1, options, tokens);
+    return new FileLock(this.path, tokens, options);
   }
 
   /**
@@ -367,6 +375,11 @@ export class LockFile {
     return typeof name === "object" ? name : fileLockTake(this.#path, name, options?.shared === true);
   }
 
+  /** Whether this very thread has it. */
+  #isOwn(name: string): boolean {
+    return fileLockHolder(this.#path, name, false) < 0;
+  }
+
   #holder(name: string, anew = false): number | null {
     return Math.abs(fileLockHolder(this.#path, name, anew)) || null;
   }
@@ -377,16 +390,12 @@ export class LockFile {
       return 0; // by onWait
     }
     const id = fileLockWaitId();
-    const mark = this.#mark === undefined ? 0 : fileLockTake(this.#path, this.#mark, true);
     const cancel = (): void => fileLockCancel(name, id);
     const timer = timeoutMs !== undefined && isLimit(timeoutMs) ? setTimeout(cancel, timeoutMs) : undefined;
     signal?.addEventListener("abort", cancel);
-    const result = await fileLockWait(this.#path, name, options?.shared === true, id);
+    const result = await fileLockWait(this.#path, name, options?.shared === true, id, this.#mark);
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
-    if (mark > 0) {
-      fileLockRelease(mark);
-    }
     if (signal?.aborted) {
       if (result > 0) {
         fileLockRelease(result); // granted as the signal aborted
@@ -402,18 +411,25 @@ function waitKey(pid: number): string {
   return `\0waits/${pid}`;
 }
 
-/** The string that names `key`'s lock in the file, or why its folder cannot be read. One of a wrong type is left to the
- *  native call, which throws for it. */
+/** The string that names `key`'s lock in the file, or why its folder cannot be read. Throws for a wrong type. */
 function nameOf(key: LockKey): string | NodeJS.ErrnoException {
-  if (typeof key !== "object" || key === null) {
+  if (typeof key === "string") {
     return key;
   }
-  const path = resolve(key.path);
+  if (typeof key !== "object" || key === null) {
+    throw new TypeError("LockFile: key must be a string or a { path }");
+  }
+  let path = key.path; // as given: `link/..` is where the system goes by it, not what its text says
+  let name = basename(path);
   try {
+    if (name === "" || name === "." || name === "..") {
+      path = realpathSync.native(path); // a folder, by its own name
+      name = basename(path);
+    }
     const { dev, ino } = statSync(dirname(path), { bigint: true });
-    return `${dev}:${ino}/${basename(path)}`;
+    return `${dev}:${ino}/${name}`;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).syscall !== "stat") {
+    if ((error as NodeJS.ErrnoException).syscall === undefined) {
       throw error; // a path no call takes
     }
     return error as NodeJS.ErrnoException;

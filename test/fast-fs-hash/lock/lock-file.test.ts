@@ -16,7 +16,14 @@ import { join, relative, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 
-import { digestFile, FileLockError, type FileLockWaitOptions, LockFile, type LockKey } from "fast-fs-hash";
+import {
+  digestFile,
+  type FileLock,
+  FileLockError,
+  type FileLockWaitOptions,
+  LockFile,
+  type LockKey,
+} from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
@@ -323,6 +330,8 @@ describe.skipIf(NONE)("LockFile", () => {
       const before = { signal: AbortSignal.abort(reason), onWait: () => expect.unreachable() };
       expect(await refusal(() => locks.lock(key, before))).toEqual(refused);
       expect(await refusal(() => locks.lockAll([key], before))).toEqual(refused);
+      const none = `cannot lock '${PATH}': its wait was aborted`;
+      expect(await refusal(() => locks.lockAll([], before))).toEqual(["ABORT_ERR", "busy", none, reason]);
       expect([(await locks.lock(key, { ...before, orState })).state, look(key)]).toEqual(["busy", FREE]);
       for (const holder of [locks, other]) {
         for (const when of ["waiting", "before the grant", "after the grant"]) {
@@ -475,8 +484,19 @@ describe.skipIf(NONE)("LockFile", () => {
         `cannot lock '${key}': this thread has it already`,
         undefined,
       ]);
+      expect((await refusal(() => locks.lockSync(key, { timeoutMs: 0 })))[0]).toBe("EDEADLK");
       expect([own.state, waits]).toEqual(["held", 0]);
       own.release();
+
+      const theirs = other.tryLock(key);
+      let taken: FileLock | undefined;
+      const takes = (): void => {
+        theirs.release();
+        taken = locks.tryLock(key);
+      };
+      expect((await refusal(() => locks.lockSync(key, { onWait: takes })))[0]).toBe("EDEADLK");
+      expect(taken?.state).toBe("held");
+      taken?.release();
 
       const linked = new LockFile(join(ROOT, "link", "locks")).lockSync(key);
       expect(locks.lockSync(key, { timeoutMs: 1000, onWait: () => ++waits, orState }).state).toBe("busy");
@@ -612,14 +632,16 @@ describe.skipIf(NONE)("LockFile", () => {
 
   it("is one lock for a path under every spelling of its folder, no file made there", async () => {
     const folder = join(ROOT, "paths");
-    mkdirSync(folder);
+    mkdirSync(join(folder, "in"), { recursive: true });
     symlinkSync(folder, join(ROOT, "paths link"));
+    symlinkSync(join(folder, "in"), join(ROOT, "paths in"));
     const { dev, ino } = statSync(folder, { bigint: true });
     const at = { path: join(folder, "work.lock") };
     const spellings: LockKey[] = [
       at,
       { path: join(ROOT, "paths link", "work.lock") },
       { path: relative(process.cwd(), at.path) },
+      { path: `${ROOT}/paths in/../work.lock` }, // the system goes to the link's folder first
       `${dev}:${ino}/work.lock`, // part of the format: other versions must agree
     ];
     const takes = [() => locks.tryLock(at), () => locks.lock(at), () => locks.lockSync(at), () => locks.lockAll([at])];
@@ -632,7 +654,11 @@ describe.skipIf(NONE)("LockFile", () => {
       ]);
       held.release();
     }
-    expect([await locks.run(at, (lock) => lock.state), look(at), readdirSync(folder)]).toEqual(["held", FREE, []]);
+    expect([await locks.run(at, (lock) => lock.state), look(at), readdirSync(folder)]).toEqual(["held", FREE, ["in"]]);
+    const whole = locks.tryLock({ path: folder });
+    const named = ["paths/", "paths/.", "paths in/.."].map((name) => look({ path: `${ROOT}/${name}` }));
+    expect([whole.state, named]).toEqual(["held", [TAKEN, TAKEN, TAKEN]]);
+    whole.release();
     const gone = { path: join(folder, "gone", "work.lock") };
     const refused = [
       locks.tryLock(gone),
@@ -650,6 +676,18 @@ describe.skipIf(NONE)("LockFile", () => {
     // @ts-expect-error deliberate wrong type
     expect(() => locks.tryLock({ path: 5 })).toThrow(TypeError);
     expect(() => locks.tryLock({ path: "a/\0/b" })).toThrow(TypeError);
+  });
+
+  it("is another lock for a path whose folder was made anew: the first goes with the folder", () => {
+    const [folder, moved] = [join(ROOT, "rebuilt"), join(ROOT, "rebuilt before")];
+    const at = { path: join(folder, "output") };
+    mkdirSync(folder);
+    const held = locks.tryLock(at);
+    renameSync(folder, moved);
+    expect(locks.tryLock(at).error?.code).toBe("ENOENT");
+    mkdirSync(folder);
+    expect([held.state, look(at), look({ path: join(moved, "output") })]).toEqual(["held", FREE, TAKEN]);
+    held.release();
   });
 
   describe("holder", () => {
@@ -824,6 +862,51 @@ describe.skipIf(NONE)("LockFile", () => {
       (await waits[1])?.release();
     });
 
+    it.each<[string, (told: LockFile) => FileLock | Promise<FileLock>]>([
+      ["lock", (told) => told.lock("a")],
+      ["lockSync", (told) => told.lockSync("a")],
+      ["lockAll", (told) => told.lockAll(["a"])],
+    ])("deleted during a told wait by %s: the wait goes on in the new one", async (how, call) => {
+      const at = join(ROOT, `told ${how}`);
+      const told = new LockFile(at, { tellWaits: true });
+      told.tryLock("a").release();
+      linkSync(at, `${at} apart`);
+      expect(await message(worker({ path: `${at} apart`, hold: "a", removes: at }))).toBe("held");
+      const lock = await call(told);
+      const theirs = apart(at, `told ${how} new`);
+      expect([lock.state, theirs.tryLock("a").state, theirs.waits(process.pid)]).toEqual(["held", "busy", false]);
+      lock.release();
+    });
+
+    it("replaced during a told wait: the new one tells it, and the wait ends there", async () => {
+      const at = join(ROOT, "told on");
+      const told = new LockFile(at, { tellWaits: true });
+      told.tryLock("a").release();
+      const old = apart(at, "told on 1");
+      const first = old.tryLock("a");
+      const wait = told.lock("a");
+      expect(old.waits(process.pid)).toBe(true);
+      // Its lock taken before it is there: the wait may look at any moment, and would have a free one
+      writeFileSync(`${at} new`, "");
+      const next = apart(`${at} new`, "told on 2");
+      const second = next.tryLock("a");
+      renameSync(`${at} new`, at);
+      first.release();
+      let ended = false;
+      const end = (): void => {
+        ended = true;
+      };
+      wait.then(end, end);
+      while (!ended && !next.waits(process.pid)) {
+        await nap(1); // the wait moves on another thread, and tells nobody
+      }
+      expect([told.waits(process.pid), old.waits(process.pid)]).toEqual([true, false]);
+      second.release();
+      const lock = await wait;
+      expect([lock.state, next.tryLock("a").state, next.waits(process.pid)]).toEqual(["held", "busy", false]);
+      lock.release();
+    });
+
     it("as its folder's link leads elsewhere: a take and a wait go there", async () => {
       const links = ["", 1, 2, 3].map((n) => join(ROOT, `leads${n}`));
       const [here, there] = ["here", "there"].map((name) => {
@@ -887,15 +970,26 @@ describe.skipIf(NONE)("LockFile", () => {
       ]);
     }
     // @ts-expect-error deliberate wrong type
-    const wrong: string = 5;
-    expect(() => new LockFile(wrong)).toThrow(TypeError);
+    expect(() => new LockFile(5)).toThrow(TypeError);
     expect(() => new LockFile("a\0b")).toThrow(TypeError);
-    expect(() => locks.tryLock(wrong)).toThrow(TypeError);
-    expect(() => locks.lockSync(wrong)).toThrow(TypeError);
-    await expect(locks.lock(wrong)).rejects.toThrow(TypeError);
-    const key = newKey();
-    await expect(locks.lockAll([key, wrong])).rejects.toThrow(TypeError);
-    expect(look(key)).toEqual(FREE);
+  });
+
+  it.each([null, undefined, 5])("throws a TypeError for the key %s, by any call", async (key) => {
+    // @ts-expect-error deliberate wrong type
+    const wrong: LockKey = key;
+    const free = newKey();
+    const calls = [
+      () => locks.tryLock(wrong),
+      () => locks.lock(wrong, { orState }),
+      () => locks.lockSync(wrong, { orState }),
+      () => locks.lockAll([free, wrong], { orState }),
+      () => locks.run(wrong, { orState }, (lock) => lock.state),
+      () => locks.holder(wrong),
+    ];
+    for (const call of calls) {
+      await expect((async () => call())()).rejects.toThrow(TypeError);
+    }
+    expect(look(free)).toEqual(FREE);
   });
 
   describe("under processes killed at any moment", () => {

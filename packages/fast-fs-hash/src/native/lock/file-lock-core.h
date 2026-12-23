@@ -47,9 +47,10 @@ namespace fast_fs_hash {
     const uint32_t path;
     const uint64_t id;  // one in the process
     const bool shared;
+    const int64_t mark;  // the slot that tells every process of this wait; under 0: it is not told
 
-    FileLockWaiter(AddonData * pOwner, uint32_t pPath, uint64_t pId, bool pShared) noexcept :
-      owner(pOwner), path(pPath), id(pId), shared(pShared) {}
+    FileLockWaiter(AddonData * pOwner, uint32_t pPath, uint64_t pId, bool pShared, int64_t pMark) noexcept :
+      owner(pOwner), path(pPath), id(pId), shared(pShared), mark(pMark) {}
     virtual ~FileLockWaiter() = default;
 
     /** Ends the wait with what FileLocks::take answers. Out of its queue by then, and maybe gone after this call. */
@@ -63,9 +64,9 @@ namespace fast_fs_hash {
   class FileLockPromise final : public AddonWorker, public FileLockWaiter {
    public:
     FileLockPromise(
-      Napi::Env pEnv, Napi::Promise::Deferred pDeferred, uint32_t pPath, uint64_t pId, bool pShared
+      Napi::Env pEnv, Napi::Promise::Deferred pDeferred, uint32_t pPath, uint64_t pId, bool pShared, int64_t pMark
     ) noexcept :
-      AddonWorker(pEnv, pDeferred), FileLockWaiter(AddonData::get(pEnv), pPath, pId, pShared) {}
+      AddonWorker(pEnv, pDeferred), FileLockWaiter(AddonData::get(pEnv), pPath, pId, pShared, pMark) {}
 
     void settle(int64_t result) override {
       this->result_ = result;
@@ -189,12 +190,14 @@ namespace fast_fs_hash {
      * which nobody could free. `goesOn`, asked each BLOCK_SLICE without the mutex: false when JavaScript was cut (a
      * worker ended, a vm's timeout), and then nothing is waited for nor held. */
     template <typename GoesOn>
-    static int64_t block(uint32_t path, uint64_t slot, bool shared, AddonData * env, double ms, GoesOn && goesOn) {
+    static int64_t block(
+      uint32_t path, uint64_t slot, bool shared, AddonData * env, double ms, int64_t mark, GoesOn && goesOn
+    ) {
       using Clock = std::chrono::steady_clock;
       auto & self = instance_();
       std::unique_lock guard(self.mutex_);
       File & f = *self.paths_[path]->file;
-      FileLockBlock wait(env, path, ++self.lastWait_, shared);
+      FileLockBlock wait(env, path, ++self.lastWait_, shared, mark);
       self.enqueue_(f, slot, &wait);
       self.pump_(f, slot);
       const auto end = Clock::now() + std::chrono::microseconds(static_cast<int64_t>(ms * 1000));
@@ -240,6 +243,9 @@ namespace fast_fs_hash {
         return 0;
       }
       const File & f = *p.file;
+      if (f.told != 0 && static_cast<int64_t>(slot) == f.mark) {
+        return uv_os_getpid();  // the kernel tells nobody of a range its own file has
+      }
       const auto it = f.entries.find(slot);
       if (it == f.entries.end() || it->second.holders == 0) {
         return holder_(f, slot);
@@ -256,10 +262,9 @@ namespace fast_fs_hash {
       for (File * f : self.files_) {
         for (auto & [slot, e] : f->entries) {
           const size_t before = e.queue.size();
-          for (auto at = e.queue.begin(); at != e.queue.end();) {
-            if ((*at)->owner == env) {
-              delete *at;
-              at = e.queue.erase(at);
+          for (size_t at = 0; at < e.queue.size();) {
+            if (e.queue[at]->owner == env) {
+              delete leave_(*f, e, at);
             } else {
               ++at;
             }
@@ -319,6 +324,8 @@ namespace fast_fs_hash {
 #endif
       size_t holds = 0;
       size_t asks = 0;
+      size_t told = 0;  // waits queued here that are told: `mark`, a slot, is held shared while there is one
+      int64_t mark = -1;  // no hold: it guards nothing, so it keeps no waiter in this file
       bool watched = false;
       std::unordered_map<uint64_t, Entry> entries;
     };
@@ -379,9 +386,18 @@ namespace fast_fs_hash {
 
     /** Gives the lock to the first waiter, the range being this process's. */
     void grant_(File & f, uint64_t slot, Entry & e) {
-      FileLockWaiter * front = e.queue.front();
-      e.queue.pop_front();
+      FileLockWaiter * front = leave_(f, e);
       front->settle(this->hold_(f, slot, e, front->shared, front->owner));
+    }
+
+    /** Takes a waiter out of its queue, as every way out of it does: the file's mark goes with the last told one. */
+    static FileLockWaiter * leave_(File & f, Entry & e, size_t at = 0) {
+      FileLockWaiter * waiter = e.queue[at];
+      e.queue.erase(e.queue.begin() + static_cast<std::ptrdiff_t>(at));
+      if (waiter->mark >= 0 && --f.told == 0) {
+        unlock_(f, static_cast<uint64_t>(f.mark));
+      }
+      return waiter;
     }
 
     /** Queues `waiter` in `f`, where it begins or moves to. One that blocks its thread goes before that thread's own
@@ -391,6 +407,7 @@ namespace fast_fs_hash {
         f.entries[slot].queue.push_back(waiter);
       } else if (this->isOwn_(f, slot, waiter->owner)) {
         waiter->settle(0);
+        return;
       } else {
         auto & queue = f.entries[slot].queue;
         const auto own = std::find_if(queue.begin(), queue.end(), [waiter](const auto * w) {
@@ -398,7 +415,14 @@ namespace fast_fs_hash {
         });
         queue.insert(own, waiter);
       }
+      if (waiter->mark >= 0 && f.told++ == 0) {
+        f.mark = waiter->mark;
+        mark_(f);
+      }
     }
+
+    /** Tells that this process waits. Where it cannot, the wait goes on untold. */
+    static void mark_(const File & f) noexcept { static_cast<void>(try_(f, static_cast<uint64_t>(f.mark), true)); }
 
     /** Takes the wait `id` out of its queue: null when it is settled. Its file may have changed since it began. */
     FileLockWaiter * unqueue_(uint64_t slot, uint64_t id) {
@@ -412,8 +436,7 @@ namespace fast_fs_hash {
           return w->id == id;
         });
         if (at != queue.end()) {
-          FileLockWaiter * waiter = *at;
-          queue.erase(at);
+          FileLockWaiter * waiter = leave_(*f, it->second, static_cast<size_t>(at - queue.begin()));
           this->pump_(*f, slot);
           return waiter;
         }
@@ -445,8 +468,7 @@ namespace fast_fs_hash {
       while (!e.queue.empty()) {
         FileLockWaiter * front = e.queue.front();
         if (this->paths_[front->path]->file != &f) [[unlikely]] {
-          e.queue.pop_front();
-          moved.push_back(front);
+          moved.push_back(leave_(f, e));
           continue;
         }
         if (e.holders != 0) {
@@ -486,8 +508,7 @@ namespace fast_fs_hash {
             return;
           }
         }
-        e.queue.pop_front();
-        front->settle(error);
+        leave_(f, e)->settle(error);
       }
       if (e.holders == 0) {
         this->cancelAsk_(f, slot, e);
@@ -532,9 +553,7 @@ namespace fast_fs_hash {
       e.ask = nullptr;
       --f.asks;
       if (error != 0) [[unlikely]] {
-        FileLockWaiter * front = e.queue.front();
-        e.queue.pop_front();
-        front->settle(error);
+        leave_(f, e)->settle(error);
       } else if (this->named_(e.queue.front()->path, f)) [[likely]] {
         this->grant_(f, slot, e);
       } else {
@@ -605,6 +624,9 @@ namespace fast_fs_hash {
 #  ifdef __APPLE__
         f->walked = {};
 #  endif
+        if (f->told != 0) {
+          mark_(*f);  // the waiter that asked for it goes on in the new file
+        }
       }
       p.file = f;
       return 0;

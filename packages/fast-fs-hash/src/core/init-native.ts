@@ -845,14 +845,16 @@ export interface BindingExportNative {
   fileLockTake(this: void, path: number, key: string, shared: boolean): number;
   /** A number for one fileLockWait, no other's in this process. */
   fileLockWaitId(this: void): number;
-  /** As fileLockTake, once the lock is had or cannot be, and after one that answered 0; `id`: for fileLockCancel. */
-  fileLockWait(this: void, path: number, key: string, shared: boolean, id: number): Promise<number>;
+  /**
+   * As fileLockTake, once the lock is had or cannot be, and after one that answered 0; `id`: for fileLockCancel.
+   * `mark`: a slot held, shared, while it waits, in whichever file that is; under 0: none.
+   */
+  fileLockWait(this: void, path: number, key: string, shared: boolean, id: number, mark: number): Promise<number>;
   /** The wait resolves to 0, unless it was settled before. */
   fileLockCancel(this: void, key: string, id: number): void;
   /**
    * As fileLockWait, blocking `ms` at most (under 0: no limit). `nothing`, called now and then, does nothing: a call
-   * that fails tells that this code was cut (a worker ended, a vm's timeout), and then nothing is held. `mark`: a key
-   * held, shared, meanwhile.
+   * that fails tells that this code was cut (a worker ended, a vm's timeout), and then nothing is held.
    */
   fileLockBlock(
     this: void,
@@ -861,7 +863,7 @@ export interface BindingExportNative {
     shared: boolean,
     ms: number,
     nothing: () => void,
-    mark: string | undefined,
+    mark: number,
   ): number;
   /** Two keys of one slot are one lock. */
   fileLockSlot(this: void, key: string): number;
