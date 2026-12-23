@@ -34,6 +34,10 @@ const twins: [string, Write][] = [
   ["writeFileAtomicSync", async (file, data, options) => writeFileAtomicSync(file, data, options)],
 ];
 
+// Root gives a file to anyone, another user to a second group of its own alone
+const root = process.getuid?.() === 0;
+const otherGroup = root ? 1 : process.getgroups?.().find((id) => id !== process.getgid!());
+
 const modeOf = (file: string): number => statSync(file).mode & 0o7777;
 
 beforeAll(() => rmSync(ROOT, { recursive: true, force: true }));
@@ -80,13 +84,11 @@ describe.each(twins)("%s", (name, write) => {
     expect([readFileSync(file, "utf8"), modeOf(file)]).toEqual(["echo 2\n", mode]);
   });
 
-  posixTest("a set-ID bit of the file's owner or group does not pass to another one", async () => {
+  test.skipIf(otherGroup === undefined)("a set-ID bit does not pass to another owner or group", async () => {
     const file = path.join(dir, "script.sh");
-    const root = process.getuid!() === 0;
-    const group = root ? 1 : process.getgroups!().find((id) => id !== process.getgid!())!;
     chownSync(dir, -1, process.getgid!());
     writeFileSync(file, "echo 1\n");
-    chownSync(file, root ? 1 : -1, group);
+    chownSync(file, root ? 1 : -1, otherGroup!);
     chmodSync(file, 0o6750);
     await write(file, "echo 2\n");
     expect(modeOf(file)).toBe(root ? 0o750 : 0o4750);
