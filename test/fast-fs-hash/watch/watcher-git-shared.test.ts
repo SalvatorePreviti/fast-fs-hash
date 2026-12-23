@@ -697,6 +697,99 @@ describe("the memory a Watcher tells JS of", () => {
     near(await external(), one, "one copy");
   });
 
+  it("is one copy of a folder two repositories read at once", async () => {
+    const dir = repo();
+    const folders = Array.from({ length: 10 }, (_, i) => `${dir}/sub${i}`);
+    for (const folder of folders) {
+      put(`${folder}/.gitignore`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
+    }
+    await sleep(100); // as above
+    const [first, second] = [keeping(dir), new GitRepository({ root: folders[0], env: GIT_ENV, revalidate: false })];
+    onTestFinished(() => second.dispose());
+    const before = await external();
+    expect([first, second].map((one) => one.isIgnoredSync([`${folders[0]}/name7`]))).toEqual([[true], [true]]);
+    const one = (await external()) - before;
+    for (const folder of folders.slice(1)) {
+      const pooled = second.isIgnored([`${folder}/name7`]);
+      expect([first.isIgnoredSync([`${folder}/name7`]), await pooled]).toEqual([[true], [true]]);
+    }
+    near((await external()) - before, one * folders.length, "one copy of each");
+  });
+
+  /** Reads `dir`/sub on the pool in another repository, runs `meanwhile` `ms` after it was asked, and disposes of it:
+   *  whether it was not answered then. */
+  const during = async (dir: string, ms: number, meanwhile: () => void) => {
+    // Its own folder's config, so that its first read takes nothing the other's calls wait for
+    const other = new GitRepository({ root: `${dir}/other`, env: GIT_ENV, revalidate: false });
+    const pooled = other.isIgnored([`${dir}/sub/name7`]);
+    let under = true;
+    void pooled.finally(() => {
+      under = false;
+    });
+    await sleep(ms);
+    const met = under;
+    meanwhile();
+    await pooled;
+    other.dispose();
+    return met;
+  };
+  // A read of so many lines takes tens of milliseconds: one of the moments falls into it
+  const many = Array.from({ length: LINES * 20 }, (_, i) => `name${i}\n`).join("");
+  const moments = [1, 5, 10, 20, 30, 45, 60];
+
+  it("answers by the new rules of a folder whose file is replaced while another repository reads it", async () => {
+    const dir = repo();
+    mkdirSync(`${dir}/other`);
+    const answers: unknown[] = [];
+    for (const ms of moments) {
+      put(`${dir}/sub/.gitignore`, many);
+      put(`${dir}/next`, `${many}!name7\n`);
+      const first = keeping(dir);
+      await during(dir, ms, () => {
+        renameSync(`${dir}/next`, `${dir}/sub/.gitignore`);
+        answers.push(first.isIgnoredSync([`${dir}/sub/name7`])?.[0]);
+      });
+      first.dispose();
+    }
+    expect(answers).toEqual(moments.map(() => false));
+  });
+
+  it("keeps a folder's records for the next repository, once the one that read them is gone", async () => {
+    const dir = repo();
+    mkdirSync(`${dir}/other`);
+    put(`${dir}/sub/.gitignore`, many);
+    await sleep(100); // as above: its stamp tells it unchanged
+    const first = keeping(dir);
+    expect(first.isIgnoredSync([`${dir}/f`])).toEqual([false]);
+    const before = await external();
+    await during(dir, 0, () => {});
+    expect((await external()) - before).toBeGreaterThan(LINES * 40);
+  });
+
+  it("keeps nothing of a folder whose read a clear() met", async () => {
+    const dir = repo();
+    mkdirSync(`${dir}/other`);
+    put(`${dir}/sub/.gitignore`, many);
+    const first = keeping(dir);
+    expect(first.isIgnoredSync([`${dir}/f`])).toEqual([false]);
+    const before = await external();
+    // A read that began after the clear() is rightly kept, and one that had ended says nothing: rounds until one met it
+    const met = async (round: number) => {
+      const under = await during(dir, 1 + (round % 4), () => {
+        first.clear();
+        first.isIgnoredSync([`${dir}/f`]); // holds the tree's records again, as clear() let go of them
+      });
+      return under && (await external()) - before < LINES * 20;
+    };
+    let round = 0;
+    while (round < 30 && !(await met(round))) {
+      first.clear();
+      first.isIgnoredSync([`${dir}/f`]);
+      ++round;
+    }
+    expect(round).toBeLessThan(30);
+  });
+
   it("is one copy of a core.excludesFile the work trees below one root share", async () => {
     const dir = repo();
     const trees = ["one", "two", "three", "four"].map((name) => join(dir, name));
