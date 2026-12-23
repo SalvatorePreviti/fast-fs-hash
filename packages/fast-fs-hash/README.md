@@ -669,6 +669,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `untracked(options?)`          | `git ls-files -z --others --exclude-standard`        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `search(texts, options?)`      | `git grep -l -z -F`                                  | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `searchLines(texts, options?)` | `git grep -n -z -I -F`                               | a `Buffer` of [lines](#git-tracked-and-untracked-files) |
+| `searchLineRecords(texts)`     | `git grep -n -z -I -F`                               | `{ path, line, text }` per line                         |
 | `changes(options?)`            | `git status --porcelain -z --no-renames`             | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
 | `config({ local }?)`           | `git config --list`                                  | `[key, value]` pairs in git's order                     |
 | `refs(names)`                  | `git rev-parse`                                      | `{ name, oid, target }` or `null` per name              |
@@ -716,7 +717,7 @@ Objects asked the same `root` with the same environment share one state in the p
 own `revalidate` and `filters`. That state lives as long as any of them: a long-lived process answering short requests
 holds one object per repository, as one made for each request may read everything again. The first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
-`isIgnored()`, `status()`, `untracked()` and, with `untracked`, `search()` and `searchLines()` read. The index is checked at each call and its parse kept while it is
+`isIgnored()`, `status()`, `untracked()` and, with `untracked`, `search()`, `searchLines()` and `searchLineRecords()` read. The index is checked at each call and its parse kept while it is
 unchanged; the refs, the objects and the attributes files are read at each call. Any number of
 calls may run at once. `clear()` forgets what was read from the disk, for every object sharing its state, the `git` found on its `PATH` and its system files too; the environment a filter's program gets is each object's own, and only this one's is read again.
 
@@ -735,7 +736,7 @@ tree's index and the ignore rules of its folders below the top: every `GitReposi
 directory and top), from any folder in it or any environment, shares them. So does a `Watcher` with its `gitignore`
 rules, until its `close()`, but for those its `kqueue` backend reads from a folder it holds open, which are its own.
 After a `clear()`, the ignore rules another object still holds stay counted until it lets them go: at its next
-`isIgnored()`, `status()`, `untracked()`, `search(text, { untracked: true })` or `searchLines(text, { untracked: true })` call, which reads them again, or its `dispose()`.
+`isIgnored()`, `status()`, `untracked()`, `search(text, { untracked: true })`, `searchLines(text, { untracked: true })` or `searchLineRecords(text, { untracked: true })` call, which reads them again, or its `dispose()`.
 
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; what an object
 sharing its state read before this one was made is checked once (but where git keeps its system config, asked of git
@@ -779,7 +780,7 @@ two cases, there is no answer where
   holds `root`, or the folder of the `.git` it found), `GIT_REF_STORAGE_FORMAT` names no format git knows,
   `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
-- for `status`, `blobIds`, `isIgnored`, `untracked`, `search`, `searchLines`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
+- for `status`, `blobIds`, `isIgnored`, `untracked`, `search`, `searchLines`, `searchLineRecords`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
   in a bare repository: there is no work tree. A repository kept apart from its files (`core.worktree`,
   `GIT_WORK_TREE`) has one;
 - a config file the method reads cannot be read or parsed, or has an include only git can follow. `isIgnored`
@@ -794,7 +795,7 @@ two cases, there is no answer where
   V8's longest string on 32 bits;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them).
-  `isIgnored`, `tracked`, `untracked`, `search`, `searchLines`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
+  `isIgnored`, `tracked`, `untracked`, `search`, `searchLines`, `searchLineRecords`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
   does not rest on that key, but where an object is replaced: on `push.default` it does not, on `core.ignoreCase` it
   may. `diff` rests on the same keys whatever it compares, and on none of `changes`' own, such as `diff.renames`.
 
@@ -944,7 +945,7 @@ const left = await repository.untracked({ ignored: true, directory: true });
 | `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                                                                                                                                                                                                                                                                                                     |
 | `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                                                                                                                                                                                                                                                                                                         |
 
-`search` names the files whose text holds one of some strings, or each of them on any of its lines (`allTexts`): whole words (`words`), in any ASCII case (`ignoreCase`),
+`search` names the files whose text holds one of some strings, or each of them on any of its lines (`allTexts`): whole words (`words`), in any case (`ignoreCase`: of ASCII letters and, in a UTF-8 locale, most accented ones of Latin-1),
 without the binary files (`binary: false`), in the index's content (`index`) or with the untracked files (`untracked`), or in a commit (`revision: "HEAD"`, its files named without git's `HEAD:`),
 stopped by a `signal`. A file whose stat is the index's is searched in the blob a pack has, not opened:
 
@@ -953,12 +954,13 @@ const users = await repository.search(["useCallback", "useMemo"], { words: true,
 ```
 
 `searchLines` gives the lines that hold one, of the files that are not binary, as `git grep -n -z -I -F` prints them:
-the name, a NUL, the line's number, a NUL, the line and a `\n`. It takes the options of `search` but `binary`:
+the name, a NUL, the line's number, a NUL, the line and a `\n`. It takes the options of `search` but `binary`, as does
+`searchLineRecords`, which gives the same lines as records:
 
 ```ts
-const lines = await repository.searchLines("TODO", { words: true, untracked: true });
-for (const [, name, line, text] of lines?.toString().matchAll(/([^\0]*)\0(\d+)\0([^\n]*)\n/g) ?? []) {
-  console.log(`${name}:${line}: ${text}`);
+const lines = await repository.searchLineRecords("TODO", { words: true, untracked: true });
+for (const { path, line, text } of lines ?? []) {
+  console.log(`${path}:${line}: ${text}`);
 }
 ```
 
@@ -1003,23 +1005,25 @@ const unstaged = await repository.diff({ from: { index: true }, format: "name-on
 const between = await repository.diff({ from: "v1", to: "v2", folders: ["packages/a"] });
 ```
 
-| Option      | Default       | Meaning                                                                                                                                              |
-| ----------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `from`      | `"HEAD"`      | the old side: a revision, or `{ index: true }` for what is not staged, as `git diff` with no revision                                                |
-| `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                                                                 |
-| `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                                                    |
-| `untracked` | `false`       | a revision against the work tree: files git neither tracks nor ignores are added, as by `git add -N`; a list of names: those at or below one         |
-| `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
-| `context`   | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                 |
-| `binary`    | `false`       | `--binary`, for `"patch"`: a binary file's data too, which `git apply` takes back, forward and `-R`                                                  |
-| `srcPrefix` | `"a/"`        | `--src-prefix`, for `"patch"` and `diffRecords`: what stands before the old side's name, whatever the config has                                     |
-| `dstPrefix` | `"b/"`        | `--dst-prefix`: before the new side's                                                                                                                |
-| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                         |
-| `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                                                         |
-| `folders`   | everything    | files and folders, literal names from the top or absolute ones in the work tree, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
-| `pathspecs` | everything    | [git's pathspecs](#git-pathspecs), as after `--` in `git diff`; not beside `folders`                                                                 |
+| Option             | Default       | Meaning                                                                                                                                                              |
+| ------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `from`             | `"HEAD"`      | the old side: a revision, or `{ index: true }` for what is not staged, as `git diff` with no revision                                                                |
+| `mergeBase`        | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                                                                                 |
+| `to`               | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                                                                    |
+| `untracked`        | `false`       | a revision against the work tree: files git neither tracks nor ignores are added, as by `git add -N`; a list of names: those at or below one                         |
+| `format`           | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                                 |
+| `context`          | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                                 |
+| `algorithm`        | as configured | `--diff-algorithm`: `"myers"`, `"minimal"`, `"patience"` or `"histogram"`, whatever `diff.algorithm` and a file's driver say                                         |
+| `binary`           | `false`       | `--binary`, for `"patch"`: a binary file's data too, which `git apply` takes back, forward and `-R`                                                                  |
+| `srcPrefix`        | `"a/"`        | `--src-prefix`, for `"patch"` and `diffRecords`: what stands before the old side's name, whatever the config has                                                     |
+| `dstPrefix`        | `"b/"`        | `--dst-prefix`: before the new side's                                                                                                                                |
+| `ignoreSubmodules` | `"untracked"` | `--ignore-submodules`: `"none"`, `"untracked"`, `"dirty"` or `"all"`, any change of one but where the index or a revision has a file made a submodule or the reverse |
+| `filter`           | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                                         |
+| `renames`          | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                                                                         |
+| `folders`          | everything    | files and folders, literal names from the top or absolute ones in the work tree, `.`, `..` and empty parts taken off as git does; `[]` lists nothing                 |
+| `pathspecs`        | everything    | [git's pathspecs](#git-pathspecs), as after `--` in `git diff`; not beside `folders`                                                                                 |
 
-A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
+A submodule is compared as with `--ignore-submodules=untracked`, git's own default, or as `ignoreSubmodules` says, whatever the config has, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
 where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder or `:(optional)` with a stat that fails but for its absence, where a revision names no object there is (a partial clone),
 where there is no merge base or more than one, where a name `untracked` lists is neither new nor tracked, nor a folder of such
@@ -1039,7 +1043,7 @@ a file so converted;
 `"hunks"` also for a submodule where the last value of
 `diff.submodule` git knows is `diff` (under `log` a submodule has no hunks).
 
-The lines are found by the algorithm `diff.algorithm` names (`myers`, `minimal`, `patience` or `histogram`) or
+The lines are found by the algorithm `algorithm` says, else the one `diff.algorithm` names (`myers`, `minimal`, `patience` or `histogram`) or
 `diff.<driver>.algorithm` does for a file's `diff` attribute, which git then keeps for the files after it. Those of
 `histogram` are git 2.54's and later, which looks again for equal lines in a hunk it moved.
 
@@ -1055,7 +1059,7 @@ external programs, `textconv`):
 ```text
 git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U<context>
   --inter-hunk-context=0 --src-prefix=<srcPrefix> --dst-prefix=<dstPrefix> --submodule=short --no-color
-  --no-ext-diff --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
+  --no-ext-diff --no-textconv --ignore-submodules=<ignoreSubmodules> (-M -l0 | --no-renames) <sides> -- <paths>
 ```
 
 A binary file is one line, `Binary files <srcPrefix><name> and <dstPrefix><name> differ`. With `binary: true` the command has `--binary` and
@@ -1097,6 +1101,8 @@ is replaced, and past the memory there is.
 
 `diffRecords()` tells what the patch shows with nothing to parse: a record a file, with its hunks. It takes the options
 of `diff()` but `format` and `binary`, and `text: true` for the patch too, made in the same pass, which the records then point into.
+With `untracked`, `untrackedApart: true` tells the untracked files as `git status -uall` does: each on its own, no rename's
+new side and beside the deletion of a tracked file whose name it has, and the repositories among them in `nested`, by name.
 
 ```ts
 const changed = await repository.diffRecords({ from: "main", renames: true, text: true });
@@ -1114,6 +1120,8 @@ for (const { status, path, oldPath, binary, hunks, textStart, textEnd } of chang
 | `path`, `oldPath`      | the names, never quoted; `oldPath` is `null` for a file not renamed                                                                         |
 | `oldMode`, `newMode`   | git's modes (`0o100644`); 0: no file, or an unmerged one's new side `to` the index; `0o160000`: a submodule                                 |
 | `binary`               | git shows no lines of a side, taken for binary; the other side of a `T` may have a hunk                                                     |
+| `untracked`            | the index does not hold the file: git status' `?`, with the option `untracked`                                                              |
+| `unread`               | with `untrackedApart`, an untracked file the user may not read, its `hunks` empty; on Windows the answer is `null`                          |
 | `hunks`                | the four numbers of the `@@` line, its `heading` and the `runs` changed; a count of 0 starts at the line before                             |
 | `moved`                | of a hunk, with the option `moved: true`: the changed lines that were moved, `{ old, new }`, each a list of `{ start, count }`; else `null` |
 | `textStart`, `textEnd` | of a file and of a hunk: its bytes in `text`, 0 and 0 without it                                                                            |
@@ -1225,7 +1233,7 @@ if (repository.resetWorkTreeSync(commit) === null) {
 
 #### Git pathspecs
 
-`tracked()`, `untracked()`, `search()`, `searchLines()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
+`tracked()`, `untracked()`, `search()`, `searchLines()`, `searchLineRecords()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
 work tree: a file, a folder (all below it) or a pattern, with any magic, long or short. Folders no pathspec
 leads to are not read but, with `ignored`, as git does, `untracked()` reads an ignored folder whose name starts as a
 pathspec does before its first wildcard, or the other way round.
@@ -1252,7 +1260,8 @@ const sources = await repository.diff({
 `folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
 where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), for `attr:` of a built-in
 attribute (`builtin_`), where the system's attributes cannot be read, or in the git directory of a repository with a
-work tree, for any `attr:` in `search()` and `searchLines()`, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
+work tree but for a search of a `revision`, for `attr:` in a search with `untracked` or in one of a `revision` asked from outside the
+work tree, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
 untracked files, are also `null` by one with an empty part (`:(top)a//b`) where the folder before that part is there,
 as git fails there. `GIT_LITERAL_PATHSPECS`,
 `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.

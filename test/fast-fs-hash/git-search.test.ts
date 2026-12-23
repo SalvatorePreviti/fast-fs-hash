@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 
-import type { GitSearchLinesOptions, GitSearchOptions } from "fast-fs-hash";
+import type { GitRepository, GitSearchLinesOptions, GitSearchOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
@@ -11,6 +11,8 @@ import type { Files } from "./_git-import";
 const cases = new GitCases("git-search");
 const isWindows = process.platform === "win32";
 const isRoot = process.getuid?.() === 0;
+const isMac = process.platform === "darwin";
+const isGlibc = process.platform === "linux" && JSON.stringify(process.report.getReport()).includes('"glibcVersionR');
 
 afterAll(() => cases.clean());
 
@@ -428,7 +430,162 @@ describe("GitRepository.search", () => {
     ]);
     expect(namesIn(await repository.search("needle", { folders: [] }))).toEqual([]);
     expect(await repository.search("needle", { folders: [".."] })).toBeNull();
-    expect(await repository.search("needle", { pathspecs: [":(attr:x)"] })).toBeNull();
+  });
+
+  it("takes pathspecs by the attributes on the disk, then the index's but for a commit", async () => {
+    const dir = aged({
+      ".gitattributes": "*.ts doc kind=x\n*.md -doc\n",
+      "a.ts": "needle",
+      "b.md": "needle",
+      c: "needle",
+      "in/d.ts": "needle",
+    });
+    cases.puts(dir, { new: "needle", "new.ts": "needle" });
+    using repository = cases.repository(dir);
+    const doc = { pathspecs: [":(attr:doc)"] };
+    const commit = { ...doc, revision: "HEAD" };
+    expect(await expectSearch(dir, "needle", doc)).toEqual(["a.ts", "in/d.ts"]);
+    // git grep takes each folder, a tracked one too, for an untracked one, and asks the folder's own attributes
+    expect(gitSays(dir, ["needle"], { ...doc, untracked: true })).toEqual(["a.ts", "new.ts"]);
+    expect.soft(await repository.search("needle", { ...doc, untracked: true })).toBeNull();
+    expect(await expectSearch(dir, "needle", { pathspecs: ["*", ":(exclude,attr:kind=x)"] })).toEqual(["b.md", "c"]);
+    expect(await expectSearch(dir, "needle", commit)).toEqual(["a.ts", "in/d.ts"]);
+    writeFileSync(`${dir}/.gitattributes`, "c doc\n");
+    for (const options of [doc, { ...doc, index: true }, commit]) {
+      expect(await expectSearch(dir, "needle", options)).toEqual(["c"]);
+    }
+    rmSync(`${dir}/.gitattributes`);
+    expect(await expectSearch(dir, "needle", doc)).toEqual(["a.ts", "in/d.ts"]);
+    expect(await expectSearch(dir, "needle", { ...doc, index: true })).toEqual(["a.ts", "in/d.ts"]);
+    expect.soft(repository.searchLinesSync("needle", { ...doc, untracked: true })).toBeNull(); // git: none
+    expect(await expectSearch(dir, "needle", commit)).toEqual([]);
+    cases.puts(dir, { ".gitattributes": "a.ts doc\n", "../elsewhere/f": "" });
+    const root = `${dir}/../elsewhere`;
+    using outside = cases.repository(root, { ...cases.env, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: dir });
+    expect(namesIn(outside.searchSync("needle", doc))).toEqual(["a.ts"]);
+    expect(outside.searchSync("needle", commit)).toBeNull(); // git reads no attribute of the work tree there
+    using refused = cases.repository(dir, { ...cases.env, GIT_ATTR_SOURCE: "gone" });
+    expect(refused.searchSync("needle", doc)).toBeNull();
+  });
+
+  it("searches a commit where there is no work tree: in a bare repository, and from inside a git directory", async () => {
+    const { bare, own } = cases.kept(() => {
+      const dir = aged({ ".gitattributes": "*.no -diff\n", "a.no": "needle", b: "\0needle", "in/c.ts": "x\nneedle\n" });
+      const bare = `${dir}.git`;
+      cases.git(dir, "clone", "-q", "--bare", ".", bare);
+      cases.puts(bare, { "info/attributes": "b diff\n*.ts doc\n" });
+      cases.puts(`${dir}/.git`, { "info/attributes": "b diff\n*.ts doc\n" });
+      return { bare, own: `${dir}/.git` };
+    });
+    for (const dir of [bare, own]) {
+      expect(await expectSearch(dir, "needle", { revision: "HEAD" })).toEqual(["a.no", "b", "in/c.ts"]);
+      expect(await expectLines(dir, "needle", { revision: "main" })).toEqual([
+        "a.no|1|needle",
+        "b|1||needle",
+        "in/c.ts|2|needle",
+      ]);
+      for (const pathspecs of [["*.ts"], [":(attr:doc)"]]) {
+        expect(await expectSearch(dir, "needle", { revision: "HEAD", pathspecs })).toEqual(["in/c.ts"]);
+      }
+      expect(await expectSearch(dir, "needle")).toBeNull();
+    }
+  });
+
+  describe("in any case of a text past ASCII", () => {
+    const UTF8 = isMac ? "en_US.UTF-8" : "C.UTF-8";
+    const LATIN = Array.from({ length: 96 }, (_, i) => String.fromCodePoint(0xa0 + i));
+    const ELSEWHERE = ["\u{b5}", "\u{c5}", "\u{df}", "\u{e5}", "\u{ff}"]; // one of its cases is in another block
+    const made = () =>
+      cases.shared("letters", () => {
+        const dir = cases.repo({ latin: LATIN.map((letter) => `${letter}\n`).join("") });
+        writeFileSync(
+          `${dir}/words`,
+          Buffer.from(
+            "caf\xc3\xa9\nCAF\xc3\x89\nx\xc3\x89x\n\xff\xc3\x89\n\xc3\n\xce\xa3\n\xc3\xa9[\n\xc3\x89{\n",
+            "latin1",
+          ),
+        );
+        cases.git(dir, "add", "words");
+        return dir;
+      });
+    const asked = (locale: string | undefined) =>
+      cases.repository(made(), { ...cases.env, LC_ALL: locale, LC_CTYPE: undefined, LANG: undefined });
+
+    it.runIf(isMac || isGlibc).each([UTF8, "C"])("gives git's lines in the locale %s", async (locale) => {
+      using repository = asked(locale);
+      for (const words of [false, true]) {
+        // The helper has git's own LC_ALL be C: an alias of the shell sets another
+        const alias = `alias.spoken=!LC_ALL=${locale} git grep -n -z -I -F -i ${words ? "-w" : ""}`;
+        for (const text of [
+          "\u{e9}",
+          "Caf\u{c9}",
+          "\u{c9}",
+          "\u{d7}",
+          "\u{f7}",
+          "\u{ab}",
+          "\u{de}",
+          "f\u{e9}",
+          "\u{e9}[",
+        ]) {
+          const said = cases.askSync(made(), ["-c", alias, "spoken", "-e", text]);
+          expect(said.code).toBeLessThan(2);
+          expectRows(await repository.searchLines(text, { ignoreCase: true, words }), said.out, `${text} ${words}`);
+        }
+      }
+      const found = await repository.searchLineRecords(["caf\u{e9}"], { ignoreCase: true });
+      expect(found?.map(({ line }) => line)).toEqual(locale === "C" ? [1] : [1, 2]);
+    });
+
+    it.runIf(isMac || isGlibc)("folds each letter of Latin-1 whose cases are both there, and no other sign", () => {
+      using repository = asked(UTF8);
+      using inC = asked("C");
+      for (const letter of LATIN) {
+        const lines = (one: GitRepository) =>
+          one.searchLineRecordsSync(letter, { ignoreCase: true, pathspecs: ["latin"] })?.map(({ text }) => text) ??
+          null;
+        const same = LATIN.filter((other) => other.toLowerCase() === letter.toLowerCase());
+        expect([letter, lines(repository)]).toEqual([letter, ELSEWHERE.includes(letter) ? null : same]);
+        expect([letter, lines(inC)]).toEqual([letter, [letter]]);
+      }
+      expect(repository.searchSync("\u{3c3}", { ignoreCase: true })).toBeNull();
+      expect(repository.searchSync(["x", "\u{3c3}"], { ignoreCase: true })).toBeNull();
+      expect(namesIn(repository.searchSync("\u{3a3}"))).toEqual(["words"]);
+    });
+
+    it("answers where no locale there is is named as git's C has it with glibc alone", () => {
+      for (const locale of [undefined, "no_SUCH"]) {
+        using repository = asked(locale);
+        const lines = repository.searchLineRecordsSync("caf\u{e9}", { ignoreCase: true });
+        expect(lines).toEqual(isGlibc ? [{ path: "words", line: 1, text: "caf\u{e9}" }] : null);
+      }
+    });
+  });
+
+  it("gives as records the lines git prints, a name with a line end whole", async () => {
+    const odd = isWindows ? "new line" : "new\nline\n";
+    const dir = cases.kept(() =>
+      cases.repo({
+        ".gitattributes": "*.yes diff\n",
+        "in/f": "one\nneedle \u{e9}\r\n\nneedle needle",
+        [odd]: "needle\nneedle\n",
+        "w.yes": "a\0needle\0b\n",
+      }),
+    );
+    await expectLines(dir, "needle");
+    using repository = cases.repository(dir);
+    const records = [
+      { path: "in/f", line: 2, text: "needle \u{e9}\r" },
+      { path: "in/f", line: 4, text: "needle needle" },
+      { path: odd, line: 1, text: "needle" },
+      { path: odd, line: 2, text: "needle" },
+      { path: "w.yes", line: 1, text: "a\0needle\0b" },
+    ];
+    expect(await repository.searchLineRecords("needle")).toEqual(records);
+    expect(repository.searchLineRecordsSync("needle")).toEqual(records);
+    expect(repository.searchLineRecordsSync("needle", { pathspecs: ["w.yes"] })).toEqual(records.slice(4));
+    expect(await repository.searchLineRecords("none")).toEqual([]);
+    const reason = new Error("enough");
+    await expect(repository.searchLineRecords("needle", { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
   });
 
   it("answers in a sparse index, of the folders on disk or of all", async () => {
@@ -473,7 +630,6 @@ describe("GitRepository.search", () => {
   it("has no answer where only git can tell, or git refuses", async () => {
     const dir = aged({ f: "needle \u{e9}" });
     using repository = cases.repository(dir);
-    expect(await repository.search("\u{c9}", { ignoreCase: true })).toBeNull();
     expect(gitSays(dir, ["needle"], { index: true, untracked: true })).toBeNull();
     expect(await repository.search("needle", { index: true, untracked: true })).toBeNull();
     cases.git(dir, "config", "status.showUntrackedFiles", "maybe"); // git grep does not read it
@@ -494,7 +650,7 @@ describe("GitRepository.search", () => {
     using bare = cases.repository(dir);
     expect(await bare.search("needle")).toBeNull();
     expect(await bare.search("needle", { index: true })).toBeNull();
-    expect(await bare.search("needle", { revision: "HEAD" })).toBeNull();
+    expect(await expectSearch(dir, "needle", { revision: "HEAD" })).toEqual(["f"]);
   });
 
   it("throws where an object the index names is gone or no blob, but in a partial clone, which may fetch it", async () => {
