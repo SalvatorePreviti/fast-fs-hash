@@ -202,13 +202,13 @@ describe.skipIf(process.platform === "win32")("pre-commit", () => {
     expect(state("NOTICES.md", ...COPIES)).toEqual(before);
   });
 
-  it("refuses a staged NOTICES.md whose package copies are stale, naming build-readme, touching nothing", () => {
+  it("refuses a staged NOTICES.md whose package copies are stale, naming what copies them, touching nothing", () => {
     write("NOTICES.md", "new\n");
     git("add", "NOTICES.md");
     const before = state("NOTICES.md", ...COPIES);
     const r = commit();
     expect(r.status).not.toBe(0);
-    expect(r.stderr + r.stdout).toContain("node scripts/build-readme.js");
+    expect(r.stderr + r.stdout).toContain("node scripts/update-versions.js");
     expect(r.stderr + r.stdout).toContain(COPIES[1]);
     expect(state("NOTICES.md", ...COPIES)).toEqual(before);
   });

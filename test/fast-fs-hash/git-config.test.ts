@@ -1199,7 +1199,7 @@ describe("GitRepository.config", () => {
   );
 
   it.skipIf(isWindows)(
-    "reads the system's file of the git that exec finds, and answers null for one of a relative folder",
+    "reads the system's file of the git that exec finds, a relative or empty folder being from root",
     () => {
       const dir = cases.kept(() => {
         const dir = tree("[a]\nb = 1\n", { "sys/bin/git": "\u{7f}ELF", "sys/etc/gitconfig": "[s]\nt = 1\n" });
@@ -1216,20 +1216,47 @@ describe("GitRepository.config", () => {
       if (existsSync("/usr/bin/git") || existsSync("/bin/git")) {
         expect(ask(dir, at(undefined))).toEqual(gitSays(dir, at(undefined)));
       }
-      for (const [path, entries] of [
+      const none = ask(dir, at("/none"));
+      expect(none?.at(-1)).toEqual(["a.b", "1"]);
+      for (const [path, entries, from = ""] of [
         [`${sys}:bin`, read],
         [`${sys}:`, read],
         [`/none:${sys}`, read],
-        ["", null],
-        ["sys/bin", null],
-        [`bin:${sys}`, null],
-        [`:${sys}`, null],
-        ["/none:./bin:/none", null],
-        ["/none:", null],
+        ["sys/bin", read],
+        ["./sys/bin/:/none", read],
+        ["bin", read, "sys"],
+        ["../sys/bin", read, "sys"],
+        ["", read, "sys/bin"],
+        ["/none:", read, "sys/bin"],
+        ["/none::/none", read, "sys/bin"],
+        [`node_modules/.bin:${sys}`, read],
+        [`:${sys}`, read],
+        ["", none],
+        ["bin", none],
+        ["/none:./bin:/none", none],
       ] as const) {
-        expect(ask(dir, at(path)), path).toEqual(entries);
-        expect(ask(dir, at(path), true), path).toEqual([["a.b", "1"]]);
+        const root = join(dir, from);
+        expect(ask(root, at(path)), `${path} from ${from}`).toEqual(entries);
+        expect(ask(root, at(path), true), `${path} from ${from}`).toEqual([["a.b", "1"]]);
       }
+      // A path from where that git is installed, asked by the same PATH from two folders of one repository
+      const include = "%(prefix)/own.inc";
+      const own = cases.next(dir, (dir) => {
+        writeFileSync(join(dir, ".git/config"), `[include]\npath = ${include}\n`);
+        writeFileSync(join(dir, "sys/own.inc"), "[p]\nq = 1\n");
+      });
+      const installed = [
+        ["s.t", "1"],
+        ["include.path", include],
+        ["p.q", "1"],
+      ];
+      expect(["", "sys", ""].map((from) => ask(join(own, from), at("bin")))).toEqual([null, installed, null]);
+      expect(ask(own, at(`sys/bin:${sys}`))).toEqual(installed);
+      // A git found there is judged as any other
+      const script = cases.next(dir, (dir) => {
+        writeFileSync(join(dir, "git"), '#!/bin/sh\nexec git "$@"\n', { mode: 0o755 });
+      });
+      expect(ask(script, at(`:${sys}`))).toBeNull();
     },
   );
 

@@ -91,7 +91,7 @@ export interface GitRepositoryInfo {
 }
 
 /**
- * A file's state against its work tree's git index, as `git diff` (the work tree against the index) and
+ * A file's or a folder's state against its work tree's git index, as `git diff` (the work tree against the index) and
  * `git ls-files --others` tell it:
  * - `"clean"`: its content and mode are the index's, or git does not compare it: marked assume-unchanged, or
  *   skip-worktree but, in a sparse checkout, for a file that is on disk.
@@ -101,20 +101,25 @@ export interface GitRepositoryInfo {
  * - `"added"`: added with `git add -N` (intent to add).
  * - `"deleted"`: in the index, gone from disk (or, but for a submodule, a folder now that is no repository with a
  *   commit; or behind a folder that is now a symlink).
- * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart.
- * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}.
+ * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart. A folder
+ *   with no entry below it (the top too) that holds such a file at any depth, or that is or holds another repository,
+ *   whatever `status.showUntrackedFiles` is.
+ * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}. A
+ *   folder where they leave out every file it holds, itself ignored or not, as `git status --ignored` lists it.
  * - `"unmerged"`: a conflict, as `git status` has it: whatever is on disk, where a `filter` fails too.
  * - `"tracked"`: anything but a file (a folder, the top too, a symlink, a FIFO) or a path gone, entries below it
  *   (`git ls-files`).
  * - `"absent"`: neither on disk nor in the index, nor below a submodule or a sparse index's folder: its name or a
  *   folder on its way is missing, or a file is on its way; `git status` lists nothing and `git ls-files` matches
- *   nothing. Ignored or not, in a nested repository, in `.git` or asked as a folder (`x/`) alike.
- * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of, or at one it
- *   has no entry for; a submodule git fails on; below a folder a sparse index holds as one entry whose tree cannot be
- *   read here (`tracked()` says where); a folder or a FIFO with no entry below it; in a folder the user may not enter
- *   or, for a file there not in the index, may not list; a file that changes at each of three reads; the index, or
- *   what decides the file's attributes, cannot be read; or git fails on a touched file, as where the program of a
- *   `filter` with `required` fails on it, or converts it by what is not worked out here:
+ *   nothing. Ignored or not, in a nested repository, in `.git` or asked as a folder (`x/`) alike. A folder on disk too
+ *   where git finds no file in it, ignored or not: it is empty, or holds nothing but such folders, FIFOs and sockets.
+ * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of; a submodule
+ *   git fails on; below a folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says
+ *   where); a FIFO with no entry below it; in a folder the user may not enter or, for a file there not in the index,
+ *   may not list, or a folder with no file but in such ones; a folder that holds a repository git fails on, met before
+ *   a file that decides; on Windows a junction; a file that changes at each of three reads; the index, or what decides
+ *   the file's attributes, cannot be read; or git fails on a touched file, as where the program of a `filter` with
+ *   `required` fails on it, or converts it by what is not worked out here:
  *   - a `filter` with a command, on Windows or without {@link GitRepositoryOptions.filters}: but Git LFS's own
  *     (`git-lfs filter-process`, `git-lfs clean -- %f`) with `git-lfs` on `PATH`, no `lfs.extension.*` configured,
  *     and a file that is not under 1,024 bytes, naming Git LFS and no pointer;
@@ -140,7 +145,9 @@ export interface GitStatusOptions {
   /**
    * Answer `"ignored"`, not `"untracked"`, for an untracked file the rules of `.gitignore`, `info/exclude` and
    * `core.excludesFile` leave out, as `git status --ignored` marks it. One below an ignored folder is ignored too; a
-   * tracked file keeps its own state, whatever the rules say. Default `false`.
+   * tracked file keeps its own state, whatever the rules say. A folder with nothing tracked in it is ignored where all
+   * it holds is: read to its first file where the rules leave out the folder itself, else to the first file they do not
+   * leave out, or its end. Default `false`: read to its first file.
    *
    * A `.gitignore` marked skip-worktree that is not on disk is read from the index, as git reads it. An untracked file
    * answers `"unknown"` where only git can tell its rules: such a `.gitignore` above it cannot be read there; its name

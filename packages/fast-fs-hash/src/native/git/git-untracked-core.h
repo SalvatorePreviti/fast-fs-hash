@@ -16,6 +16,7 @@
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 #include "git/git-index-core.h"
+#include "git/git-listing.h"
 #include "git/git-pathspec-core.h"
 #include "git/git-repository-core.h"
 #include "git/git-status-core.h"
@@ -35,15 +36,6 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-
-#ifdef _WIN32
-#  include "io/win-list-dir.h"
-#else
-#  include <dirent.h>
-#  include <fcntl.h>
-#  include <sys/stat.h>
-#  include <unistd.h>
-#endif
 
 namespace fast_fs_hash {
 
@@ -142,14 +134,9 @@ namespace fast_fs_hash {
     }
 
    private:
-#ifdef _WIN32
-    std::vector<uint64_t> buf_;
-    std::vector<PollDirEntry> listed_;
-#endif
-    std::string name_;
+    GitListBuffers buffers_;
 
-    bool add_(GitEntryKind kind, GitNameComposer & composer) {
-      std::string & name = this->name_;
+    bool add_(std::string & name, GitEntryKind kind, GitNameComposer & composer) {
       if (name[0] == '.') {
         this->hasGitignore =
           this->hasGitignore || (name.size() == 10 && watch_equal_n(name.data(), ".gitignore", 10, true));
@@ -177,62 +164,14 @@ namespace fast_fs_hash {
 
     void read_() {
       GitNameComposer composer(this->precompose);
-#ifndef _WIN32
-      const int fd = ::open(this->abs.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
-      if (fd < 0) {
-        this->failed_(git_failed_kind_(errno));
-        return;
-      }
-      DIR * dir = ::fdopendir(fd);
-      if (dir == nullptr) [[unlikely]] {
-        ::close(fd);
-        this->outcome = Outcome::UNREADABLE;
-        return;
-      }
       bool whole = true;
-      for (errno = 0; whole;) {
-        const struct dirent * entry = ::readdir(dir);
-        if (entry == nullptr) {
-          whole = errno == 0;
-          break;
-        }
-        const char * name = entry->d_name;
-        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
-          continue;
-        }
-        GitEntryKind kind = GitEntryKind::OTHER;
-        switch (entry->d_type) {
-          case DT_REG:
-          case DT_LNK: kind = GitEntryKind::FILE; break;
-          case DT_DIR: kind = GitEntryKind::FOLDER; break;
-          case DT_UNKNOWN: kind = git_entry_kind_(fd, name); break;
-          default: break;
-        }
-        this->name_ = name;
-        whole = this->add_(kind, composer);
-        errno = 0;
-      }
-      ::closedir(dir);
-#else
-      bool git = false;
-      bool gitignore = false;
-      bool whole = true;
-      if (!poll_list_dir_(this->abs, false, this->buf_, this->listed_, git, gitignore, &whole)) {
-        this->failed_(git_failed_kind_(::GetLastError()));
-        return;
-      }
-      std::wstring wide;
-      for (PollDirEntry & entry : this->listed_) {
-        GitEntryKind kind = (entry.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 ? GitEntryKind::FOLDER : GitEntryKind::FILE;
-        if ((entry.attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-          kind = git_wide_(this->abs + "/" + entry.name, wide) ? git_entry_kind_(wide, entry.attrs)
-                                                               : GitEntryKind::UNREADABLE;
-        }
-        this->name_ = std::move(entry.name);
-        whole = whole && this->add_(kind, composer);
-      }
-#endif
-      if (!whole) [[unlikely]] {
+      const GitEntryKind kind = git_list_(this->abs, this->buffers_, [&](std::string & name, GitEntryKind entry) {
+        whole = this->add_(name, entry, composer);
+        return whole;
+      });
+      if (kind != GitEntryKind::FOLDER) {
+        this->failed_(kind);
+      } else if (!whole) [[unlikely]] {
         this->outcome = Outcome::UNREADABLE;
       }
     }

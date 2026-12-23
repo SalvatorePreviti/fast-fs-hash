@@ -1,7 +1,9 @@
-import { runGit } from "./_run-git";
+import { GIT_SAID, gitProgram, runGit } from "./_run-git";
 
-/** What the installed git says it is. */
-export const GIT_VERSION = runGit(".", ["version"]).toString();
+const [program, said] = process.env[GIT_SAID]?.split("\n") ?? [];
+
+/** What the installed git says it is: asked once a run, of the program that run's processes find. */
+export const GIT_VERSION = program === gitProgram() && said ? said : runGit(".", ["version"]).toString().trim();
 
 const [major, minor] = GIT_VERSION.match(/\d+/g)!.map(Number);
 
