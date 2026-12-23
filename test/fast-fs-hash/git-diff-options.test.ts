@@ -48,7 +48,7 @@ it("ignoreSubmodules: what git passes over of a submodule by each word, whatever
     cases.git(dir, "config", "diff.ignoreSubmodules", "dirty");
     return dir;
   });
-  const listed: Record<string, string> = {};
+  const listed = new Map<string, string>();
   for (const ignoreSubmodules of ["none", "untracked", "dirty", "all"] as const) {
     const flag = `--ignore-submodules=${ignoreSubmodules}`;
     for (const side of [{}, { from: INDEX }, { to: INDEX }, { from: "HEAD", to: "HEAD~1" }]) {
@@ -57,11 +57,11 @@ it("ignoreSubmodules: what git passes over of a submodule by each word, whatever
       }
     }
     const names = await expectFlag(dir, { format: "name-status", ignoreSubmodules }, flag);
-    listed[ignoreSubmodules] = names.split("\0").join("");
+    listed.set(ignoreSubmodules, names.split("\0").join(""));
     const records = cases.repository(dir).diffRecordsSync({ ignoreSubmodules })!;
-    expect(records.files.map((file) => file.status + file.path).join("")).toBe(listed[ignoreSubmodules]);
+    expect(records.files.map((file) => file.status + file.path).join("")).toBe(listed.get(ignoreSubmodules));
   }
-  expect(listed).toEqual({
+  expect(Object.fromEntries(listed)).toEqual({
     none: "MaTbecameMdirtyTfileDgoneMmovedDremovedMuntracked",
     untracked: "MaTbecameMdirtyTfileDgoneMmovedDremoved",
     dirty: "MaTbecameTfileDgoneMmovedDremoved",
@@ -83,15 +83,44 @@ it("ignoreSubmodules: all keeps an unmerged submodule, as git", async () => {
   expect(await expectFlag(dir, options, "--ignore-submodules=all")).toBe("U\0s\0");
 });
 
+it("algorithm: over the config's and over a driver's own", async () => {
+  const lines = (text: string) => [...text].map((line) => `${line}\n`).join("");
+  const dir = cases.kept(() => {
+    const old = lines("abcabbaxyzzyxabc" + "{}{}{}q{}{}");
+    const dir = cases.repo({ ".gitattributes": "*.d diff=d\n", "f.d": old, g: old });
+    const now = lines("cbabacyxzxyzcab" + "{}q{}{}{}{}");
+    cases.puts(dir, { "f.d": now, g: now });
+    cases.git(dir, "config", "diff.algorithm", "histogram");
+    cases.git(dir, "config", "diff.d.algorithm", "patience");
+    return dir;
+  });
+  const told = new Set<string>();
+  for (const algorithm of ["myers", "minimal", "patience", "histogram"] as const) {
+    const flag = `--diff-algorithm=${algorithm}`;
+    const patch = await expectFlag(dir, { format: "patch", algorithm }, flag);
+    await expectFlag(dir, { format: "numstat", algorithm }, flag);
+    const records = await cases.repository(dir).diffRecords({ text: true, algorithm });
+    expect(records?.text?.toString()).toBe(patch);
+    told.add(patch);
+  }
+  expect(told.size, "algorithms that tell other lines").toBeGreaterThan(2);
+  cases.next(dir, (dir) => {
+    cases.git(dir, "config", "diff.algorithm", "foo");
+    expect(cases.repository(dir).diffSync({ format: "patch", algorithm: "myers" }), "git dies on it").toBeNull();
+  });
+});
+
 it("refuses a word git does not have, under the method's name", async () => {
   const repository = cases.repository(cases.dir);
-  for (const options of [{ ignoreSubmodules: "None" }, { ignoreSubmodules: "" }] as const) {
-    const [[name, word]] = Object.entries(options) as [[string, string]];
+  for (const [options, says] of [
+    [{ algorithm: "Myers" }, "no such algorithm: Myers"],
+    [{ algorithm: "default" }, "no such algorithm: default"],
+    [{ ignoreSubmodules: "None" }, "no such ignoreSubmodules: None"],
+    [{ ignoreSubmodules: "" }, "no such ignoreSubmodules: "],
+  ] as const) {
     // @ts-expect-error deliberate wrong types
-    expect(() => repository.diffSync(options)).toThrow(new TypeError(`diff: no such ${name}: ${word}`));
+    expect(() => repository.diffSync(options)).toThrow(new TypeError(`diff: ${says}`));
     // @ts-expect-error deliberate wrong types
-    await expect(repository.diffRecords(options)).rejects.toThrow(
-      new TypeError(`diffRecords: no such ${name}: ${word}`),
-    );
+    await expect(repository.diffRecords(options)).rejects.toThrow(new TypeError(`diffRecords: ${says}`));
   }
 });

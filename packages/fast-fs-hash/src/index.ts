@@ -99,6 +99,7 @@ export type {
   GitConfigEntry,
   GitConfigOptions,
   GitDiffFile,
+  GitDiffAlgorithm,
   GitDiffFormat,
   GitDiffIgnoreSubmodules,
   GitDiffHunk,

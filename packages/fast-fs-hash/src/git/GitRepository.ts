@@ -37,6 +37,7 @@ import type {
   GitChangesOptions,
   GitConfigEntry,
   GitConfigOptions,
+  GitDiffAlgorithm,
   GitDiffFormat,
   GitDiffIgnoreSubmodules,
   GitDiffOptions,
@@ -172,6 +173,7 @@ const NATIVE_RECORDS_TEXT = 8;
 const GIT_UNTRACKED_MODES: readonly GitUntrackedMode[] = ["no", "normal", "all"];
 
 const GIT_IGNORE_SUBMODULES: readonly GitIgnoreSubmodules[] = ["none", "untracked", "dirty"];
+const GIT_DIFF_ALGORITHMS: readonly GitDiffAlgorithm[] = ["myers", "minimal", "patience", "histogram"];
 const GIT_DIFF_IGNORE_SUBMODULES: readonly GitDiffIgnoreSubmodules[] = [...GIT_IGNORE_SUBMODULES, "all"];
 
 const DEFAULT_PREFIX = "refs/";
@@ -1243,7 +1245,7 @@ export class GitRepository {
    * const backup = await repository.diff({ format: "patch", binary: true });
    * const inside = await repository.diff({ format: "patch", srcPrefix: "a/lib/", dstPrefix: "b/lib/" });
    * ```
-   * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` or `to` is no string,
+   * @throws TypeError when `format`, `algorithm`, `ignoreSubmodules` or a letter of `filter` is none git knows, `from` or `to` is no string,
    *  `{ index: true }` or null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no
    *  number, `srcPrefix` or `dstPrefix` is no string, has a NUL or starts with `/`, `untracked` is neither a boolean
    *  nor an array of strings, `folders` or `pathspecs` is no such array, or both are given.
@@ -1294,7 +1296,7 @@ export class GitRepository {
    * const whole = await repository.diffRecords({ from: "main", text: true });
    * const parts = whole?.files.map((file) => whole.text?.subarray(file.textStart, file.textEnd));
    * ```
-   * @throws TypeError when a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
+   * @throws TypeError when `algorithm`, `ignoreSubmodules` or a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
    *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `srcPrefix` or
    *  `dstPrefix` is no string, has a NUL or starts with `/`, `untracked` is neither a boolean nor an array of strings,
    *  `untrackedApart` is asked without `untracked`, `folders` or `pathspecs` is no such array, or both are given.
@@ -1861,6 +1863,10 @@ export class GitRepository {
     if (ignoreSubmodules !== undefined && !GIT_DIFF_IGNORE_SUBMODULES.includes(ignoreSubmodules)) {
       throw new TypeError(`${method}: no such ignoreSubmodules: ${String(ignoreSubmodules)}`);
     }
+    const algorithm = options?.algorithm ?? undefined;
+    if (algorithm !== undefined && !GIT_DIFF_ALGORITHMS.includes(algorithm)) {
+      throw new TypeError(`${method}: no such algorithm: ${String(algorithm)}`);
+    }
     const untracked = typeof added === "boolean" ? added : (namesOf({ untracked: added }, "untracked") ?? false);
     const renames = options?.renames ?? false;
     const context = Math.min(0x7fffffff, Math.max(0, Math.trunc(numberOf(method, options, "context") ?? 3)));
@@ -1882,6 +1888,7 @@ export class GitRepository {
       patchPrefix(method, options, "dstPrefix", "b/"),
       apart,
       ignoreSubmodules,
+      algorithm,
     ];
   }
 

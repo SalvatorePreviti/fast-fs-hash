@@ -345,6 +345,9 @@ export interface GitWorktree {
  *    user's config has git show a patch changes nothing in it. */
 export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat" | "hunks" | "patch";
 
+/** How {@link GitRepository.diff} finds the lines that changed, as git's `--diff-algorithm`. */
+export type GitDiffAlgorithm = "myers" | "minimal" | "patience" | "histogram";
+
 /** Options for {@link GitRepository.diff}. */
 export interface GitDiffOptions {
   /** The old side: a revision, a commit's, a tag's or a tree's, or `{ index: true }`: the index against the work tree,
@@ -375,6 +378,10 @@ export interface GitDiffOptions {
   /** `-U<n>`, for `"patch"` and {@link GitRepository.diffRecords} alone: how many unchanged lines are shown before and
    *  after each change, a fraction cut off; `Infinity`, the whole file, below 0, none. Default 3. */
   context?: number | undefined;
+  /** `--diff-algorithm`: how the lines are paired, for the formats that count or show them and
+   *  {@link GitRepository.diffRecords}, over `diff.algorithm` and over the `diff.<driver>.algorithm` of a file's own.
+   *  Default: as those say, `"myers"` where none does. */
+  algorithm?: GitDiffAlgorithm | undefined;
   /** `--binary`, for `"patch"` alone: a binary file's change with its data, which `git apply` and `git apply -R` take
    *  back; it is not byte for byte git's, see {@link GitRepository.diff}. Default `false`: one line tells it. */
   binary?: boolean | undefined;

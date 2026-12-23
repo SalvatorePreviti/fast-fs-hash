@@ -1010,6 +1010,7 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `untracked`        | `false`       | a revision against the work tree: files git neither tracks nor ignores are added, as by `git add -N`; a list of names: those at or below one         |
 | `format`           | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
 | `context`          | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                 |
+| `algorithm`        | as configured | `--diff-algorithm`: `"myers"`, `"minimal"`, `"patience"` or `"histogram"`, whatever `diff.algorithm` and a file's driver say                         |
 | `binary`           | `false`       | `--binary`, for `"patch"`: a binary file's data too, which `git apply` takes back, forward and `-R`                                                  |
 | `srcPrefix`        | `"a/"`        | `--src-prefix`, for `"patch"` and `diffRecords`: what stands before the old side's name, whatever the config has                                     |
 | `dstPrefix`        | `"b/"`        | `--dst-prefix`: before the new side's                                                                                                                |

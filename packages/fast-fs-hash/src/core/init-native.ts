@@ -259,6 +259,8 @@ export type NativeGitDiffArgs = [
   untrackedApart: boolean,
   /** git's word for it; `undefined`: untracked. */
   ignoreSubmodules: string | undefined,
+  /** git's word for it; `undefined`: as configured. */
+  algorithm: string | undefined,
 ];
 
 /** One gitShortIds call's. */

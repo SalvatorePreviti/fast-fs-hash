@@ -126,6 +126,7 @@ namespace fast_fs_hash {
     bool moved = false;  // of the records' formats: which lines were moved too
     std::string filter;  // the statuses listed, empty for all; a '*': everything where one is among them, else nothing
     GitSubmoduleIgnore submodules = GitSubmoduleIgnore::UNTRACKED;  // whatever is configured
+    std::optional<GitLineAlgorithm> algorithm;  // in place of the config's and of every driver's
     GitDetect detect = GitDetect::NONE;
     uint32_t renameLimit = 0;  // git's -l, 0 for none
     bool everything = true;
@@ -599,7 +600,7 @@ namespace fast_fs_hash {
           if (!driver.algorithmTold) {
             return false;
           }
-          rules.algorithm = driver.algorithm.value_or(rules.algorithm);
+          rules.algorithm = this->options_.algorithm.value_or(driver.algorithm.value_or(rules.algorithm));
         }
         if (!uncounted) {
           (item++)->rules = rules;
@@ -1144,7 +1145,10 @@ namespace fast_fs_hash {
       // between revisions it converts none
       config.unread = config.unread || (side != GitDiffSide::REVISION && git_filter_refused_(key, value));
     }
-    config.algorithm = settings->systemKnown ? algorithm : std::nullopt;
+    // git dies on a value it does not know, whatever is asked for
+    config.algorithm = algorithm && options.algorithm ? options.algorithm
+      : settings->systemKnown                         ? algorithm
+                                                      : std::nullopt;
     if (order.path) {
       git_diff_order_(*order.path, config);
     }
