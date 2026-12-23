@@ -488,6 +488,7 @@ namespace fast_fs_hash {
     /** What filters it, valid while the GitConversions lives; null: nothing. Beside `pointer`, for a file only Git LFS
      *  tells. One of no command fails it: git asks for a filter, or fails at a `filter.*` value. */
     const GitFilter * filter = nullptr;
+    bool whole = false;  // a command is set of its filter, an empty one too: git's checkout holds it whole
     bool driven = false;  // its filter has a config: git takes it for converted, a command or not
     std::string_view encoding;  // the one it is decoded from, valid while the GitConversions lives; empty: none
     GitLineEnds lines = GitLineEnds::KEPT;
@@ -497,11 +498,13 @@ namespace fast_fs_hash {
 
     /** Whether git's checkout converts it piece by piece, never held whole (classify_conv_attrs). */
     bool streamed() const noexcept {
-      return this->encoding.empty() && (this->lines != GitLineEnds::AUTO || (this->lf && !this->crlf));
+      return !this->whole && this->encoding.empty() && (this->lines != GitLineEnds::AUTO || (this->lf && !this->crlf));
     }
 
-    /** Whether git's checkout may write other bytes than the blob's, but for a filter. */
-    bool smudges() const noexcept { return this->ident || this->crlf || !this->encoding.empty(); }
+    /** Whether git's checkout may write other bytes than the blob's, of a GitConversions of one. */
+    bool smudges() const noexcept {
+      return this->filter != nullptr || this->ident || this->crlf || !this->encoding.empty();
+    }
 
     /** Whether git may change the bytes, as its would_convert_to_git: by what is set, whatever they are. */
     bool converts() const noexcept { return this->driven || !this->linesOnly() || this->lines != GitLineEnds::KEPT; }
@@ -527,16 +530,17 @@ namespace fast_fs_hash {
                               : !value && (name == "clean" || name == "smudge" || name == "process");
   }
 
-  /** Whether the config names a program a file may be told by: any filter's `clean` or `process`. */
+  /** Whether the config names a program a file may be told or made by: of any filter. */
   inline bool git_names_program_(const GitConfigEntries & entries) {
     return std::ranges::any_of(entries.list, [](const auto & entry) {
       const auto & [key, value] = entry;
-      return key.starts_with("filter.") && (key.ends_with(".clean") || key.ends_with(".process")) && value &&
-        !value->empty();
+      return key.starts_with("filter.") &&
+        (key.ends_with(".clean") || key.ends_with(".smudge") || key.ends_with(".process")) && value && !value->empty();
     });
   }
 
-  /** What git's add does to a path's bytes, by its attributes and config (convert.c's convert_attrs). */
+  /** What git's add, or its checkout, does to a path's bytes, by its attributes and config (convert.c's
+   *  convert_attrs). */
   class GitConversions {
    public:
     /** Whether git fails before it converts any file (git_filter_refused_). */
@@ -549,13 +553,14 @@ namespace fast_fs_hash {
       return *this->refused_;
     }
 
-    /** `top`, `inIndex`, `tree`: GitAttributeValues'. */
+    /** `top`, `inIndex`: GitAttributeValues'. `checkout`: a filter is the one git's checkout runs, and no folder's
+     *  file is read from disk. */
     GitConversions(
       GitRepository & repository,
       const GitSettings & settings,
       const std::string & top,
       GitInIndex inIndex,
-      bool tree = true
+      bool checkout = false
     ) :
       values_(
         repository,
@@ -563,9 +568,10 @@ namespace fast_fs_hash {
         top,
         std::move(inIndex),
         {"filter", "ident", "working-tree-encoding", "text", "crlf", "eol"},
-        tree
+        !checkout
       ),
       top_(top),
+      checkout_(checkout),
       repository_(repository),
       systemKnown_(settings.systemKnown),
       entries_(settings.entries),
@@ -618,7 +624,7 @@ namespace fast_fs_hash {
     /** The config of one filter, as convert.c's read_convert_config keeps it. */
     struct Driver {
       bool named = false;  // by any key
-      std::optional<std::string> clean;
+      std::optional<std::string> single;  // `clean`, or a checkout's `smudge`
       std::optional<std::string> process;
       bool required = false;
     };
@@ -630,6 +636,7 @@ namespace fast_fs_hash {
       bool told = false;
       bool pointer = false;
       bool driven = false;
+      bool whole = false;
       std::optional<GitFilter> program;
     };
 
@@ -642,6 +649,7 @@ namespace fast_fs_hash {
       const Filter & filter = at->second;
       how.pointer = filter.pointer;
       how.driven = filter.driven;
+      how.whole = filter.whole;
       how.filter = filter.program ? &*filter.program : nullptr;
       return filter.told;
     }
@@ -653,6 +661,7 @@ namespace fast_fs_hash {
       const std::string section = "filter." + std::string(name) + ".";
       Driver driver;
       bool extended = false;  // Git LFS adds lines to its pointers
+      bool whole = false;
       for (const auto & [key, value] : this->entries_.list) {
         extended = extended || key.starts_with("lfs.extension.");
         if (!key.starts_with(section)) {
@@ -660,15 +669,18 @@ namespace fast_fs_hash {
         }
         const std::string_view last = std::string_view(key).substr(section.size());
         driver.named = true;
+        whole = whole || last == "clean" || last == "smudge" || last == "process";
         if (last == "required") {
           driver.required = git_config_truth_(value).value_or(false);
-        } else if (last == "clean" || last == "process") {
-          (last == "clean" ? driver.clean : driver.process) = value;
+        } else if (last == "process") {
+          driver.process = value;
+        } else if (last == (this->checkout_ ? "smudge" : "clean")) {
+          driver.single = value;
         }
       }
       // git takes the process where one is set, an empty one too
-      const std::string command = driver.process.value_or(driver.clean.value_or(std::string()));
-      Filter filter{.driven = driver.named};
+      const std::string command = driver.process.value_or(driver.single.value_or(std::string()));
+      Filter filter{.driven = driver.named, .whole = whole};
       if (command.empty()) {
         filter.told = true;
         if (driver.required) {
@@ -676,7 +688,7 @@ namespace fast_fs_hash {
         }
         return filter;
       }
-      filter.pointer = !extended &&
+      filter.pointer = !extended && !this->checkout_ &&
         (driver.process ? command == "git-lfs filter-process" || command == "git-lfs filter-process --skip"
                         : command == "git-lfs clean -- %f" || command == "git-lfs clean %f") &&
         this->installed_();
@@ -731,6 +743,7 @@ namespace fast_fs_hash {
 
     GitAttributeValues values_;
     const std::string top_;  // where git runs a filter
+    const bool checkout_;
     GitRepository & repository_;
     const bool systemKnown_;  // GitSettings::systemKnown
     const GitConfigEntries & entries_;

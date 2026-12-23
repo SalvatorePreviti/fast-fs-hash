@@ -30,8 +30,10 @@ export interface GitRepositoryOptions {
   revalidate?: boolean | undefined;
   /** Whether a file under a `filter` attribute may be told by the program git's config names for it,
    *  `filter.<name>.clean` or `filter.<name>.process`, started as git starts it (gitattributes(5)): as the user, in
-   *  the work tree's top, with {@link env} and this process's stderr. Nothing else is ever started: no smudge filter,
-   *  diff driver, `textconv` or hook. Default `false`: no program is started, and a touched file under such a filter
+   *  the work tree's top, with {@link env} and this process's stderr. For {@link GitRepository.resetWorkTree}, which writes
+   *  files, `filter.<name>.smudge` or that `process` in the same way, once for each file it writes; one that fails
+   *  leaves the file as the repository has it, or where `required` ends the call there with an error. Nothing else is
+   *  ever started: no diff driver, `textconv` or hook. Default `false`: no program is started, and a touched file under such a filter
    *  has no answer, `"unknown"`, a `null` of its own (`blobIds`) or one for the whole call. One of Git LFS is told
    *  without its program in both cases, unless only that can tell it.
    *

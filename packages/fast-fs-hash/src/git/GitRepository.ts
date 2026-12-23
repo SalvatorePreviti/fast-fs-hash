@@ -140,7 +140,7 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
   "absent",
 ];
 
-type NativeGitAnswer = string | Buffer | NativeGitDiffRecords | null;
+type NativeGitAnswer = string | Buffer | NativeGitDiffRecords | NativeGitWriteFailure | null;
 
 /** Whether a call's answer is a handle to ask again on (GitRepository's #ask), not the answer itself. */
 function isHandle(answer: NativeGitAnswer | NativeGitRepository): answer is NativeGitRepository {
@@ -1449,8 +1449,8 @@ export class GitRepository {
    * or in `.git` but the index: nothing is written through a link. Where such a file is in the way of one of the
    * tree's, the answer is `null`, though git would delete it.
    *
-   * `null` is for git to do: nothing was changed. It is the answer for a file to write whose `filter` attribute names
-   * one the config has, `core.fileMode` or `core.symlinks` false, `core.ignoreStat`, `index.maxPathLen`, a sparse
+   * `null` is for git to do: nothing was changed. It is the answer for a file to write by a `filter` whose program
+   * {@link GitRepositoryOptions.filters} does not let start, `core.fileMode` or `core.symlinks` false, `core.ignoreStat`, `index.maxPathLen`, a sparse
    * checkout, a hook `post-index-change`, a submodule that becomes a file, any under `submodule.recurse`, a replaced
    * object, one gone that a partial clone may fetch, a repository inside a folder to write in, and names git refuses
    * or that may be one file on disk (on macOS any name that is not ASCII); where `root` is below the work tree's top,
@@ -1469,12 +1469,12 @@ export class GitRepository {
    *  but for a blob in a pack whose head alone reads, met half way.
    */
   public async resetWorkTree(tree: string): Promise<true | null> {
-    return wrote(this.#told("resetWorkTree", await gitReset(this.#native, treeId(tree)))) === null ? null : true;
+    return wrote(this.#told("resetWorkTree", await this.#ask(gitReset, treeId(tree)))) === null ? null : true;
   }
 
   /** {@link resetWorkTree} on the JS thread. */
   public resetWorkTreeSync(tree: string): true | null {
-    return wrote(this.#told("resetWorkTree", gitResetSync(this.#native, treeId(tree)))) === null ? null : true;
+    return wrote(this.#told("resetWorkTree", this.#askSync(gitResetSync, treeId(tree)))) === null ? null : true;
   }
 
   /**

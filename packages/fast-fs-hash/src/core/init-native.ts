@@ -786,8 +786,11 @@ export interface BindingExportNative {
   gitReset(
     this: void,
     ...args: [...NativeGitHistoryArgs, tree: string]
-  ): Promise<string | NativeGitWriteFailure | null>;
-  gitResetSync(this: void, ...args: [...NativeGitHistoryArgs, tree: string]): string | NativeGitWriteFailure | null;
+  ): Promise<string | NativeGitWriteFailure | NativeGitRepository | null>;
+  gitResetSync(
+    this: void,
+    ...args: [...NativeGitHistoryArgs, tree: string]
+  ): string | NativeGitWriteFailure | NativeGitRepository | null;
   gitTree(this: void, ...args: NativeGitTree): Promise<Buffer | null>;
   gitTreeSync(this: void, ...args: NativeGitTree): Buffer | null;
   /** An id a line. */

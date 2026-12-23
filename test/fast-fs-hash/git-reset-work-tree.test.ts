@@ -569,6 +569,12 @@ const AS_GIT: Case[] = [
     },
   ],
   ["core.sharedRepository group", { a: "a" }, { a: "b" }, (root) => configure(root, "core.sharedRepository", "group")],
+  [
+    "a filter that only cleans, with none started",
+    { a: "a\n" },
+    { a: "b\n", n: "$Id$\n", ".gitattributes": "* filter=x ident" },
+    (root) => configure(root, "filter.x.clean", "cat"),
+  ],
   ["a filter no config has", { a: "a\n" }, { a: "b\n", n: "n\n", ".gitattributes": "* filter=x\n" }],
   ["core.splitIndex", ALL, { a: "b\n" }, (root) => configure(root, "core.splitIndex", "true")],
   [
@@ -611,7 +617,7 @@ describe.skipIf(isWindows).each(BOTH_FORMATS)("GitRepository.resetWorkTree in %s
     const gits = nextOf(built(init, first, wanted), ({ root, outside, tree }) => {
       change?.(root, outside);
       git(root, ...RESET, tree);
-      if (readFileSync(indexOf(root)).includes("link")) {
+      if (readdirSync(join(root, ".git")).some((name) => name.startsWith("sharedindex."))) {
         git(root, "-c", "core.splitIndex=false", "update-index", "--force-write-index"); // whole, as indexed() reads one
       }
       return { left: said(root), outside: onDisk(outside) };
@@ -631,6 +637,108 @@ describe.skipIf(isWindows).each(BOTH_FORMATS)("GitRepository.resetWorkTree in %s
 
 describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   const [, init] = BOTH_FORMATS[0]!;
+
+  describe("under `filters: true`", () => {
+    /** Texts in git's packets (gitprotocol-common(5)), null the one that ends some. */
+    const packets = (...lines: (string | null)[]) =>
+      lines.map((line) => (line === null ? "0000" : (line.length + 4).toString(16).padStart(4, "0") + line)).join("");
+    const hello = (can: string) => packets("git-filter-server\n", "version=2\n", null, `capability=${can}\n`, null);
+    const made = (text: string) => packets("status=success\n", null, text, null, null);
+    /** A process that says what is in .git/says, and logs what it is asked. */
+    const SAYING = 'echo start >>"$LOG"; cat .git/says; tee -a "$LOG" >/dev/null';
+
+    /** A copy whose filter x the config has as `driver`, its process saying `says`; `log`: what its programs log. */
+    const filtered = (first: Files, wanted: Files, driver: Readonly<Record<string, string>>, says = "") => {
+      const own = make(init, first, wanted, (root) => {
+        put(root, { ".git/says": says });
+        for (const [key, value] of Object.entries(driver)) {
+          configure(root, `filter.x.${key}`, `"${value.replace(/["\\]/g, "\\$&")}"`);
+        }
+      });
+      const log = join(own.outside, "log");
+      return { ...own, env: { ...env, LOG: log }, log: () => (existsSync(log) ? readFileSync(log, "utf8") : "") };
+    };
+
+    const X = { a: "a\n", ".gitattributes": "* filter=x\n.gitattributes !filter\n" };
+    const XN = { ...X, a: "b\n", "it's %f": "n\n", "d/e": "" };
+
+    it.each<[string, Files, Readonly<Record<string, string>>, string?]>([
+      ["smudge, by the file's name", XN, { smudge: 'echo %f %%f >>"$LOG"; echo %f; cat', clean: "cat" }],
+      [
+        "smudge, after the line ends and the ids",
+        { ...XN, ".gitattributes": "[a-z]* filter=x ident text eol=crlf" },
+        { smudge: "od -An -c" },
+      ],
+      ["a smudge that fails", XN, { smudge: 'echo start >>"$LOG"; cat; exit 1' }],
+      ["a smudge that is no program", XN, { smudge: "none-to-start" }],
+      [
+        "a process",
+        XN,
+        { process: SAYING, smudge: "none-to-start" },
+        hello("smudge") + made("A") + made("B") + made("C"),
+      ],
+      ["a process that cannot smudge", XN, { process: SAYING, required: "false" }, hello("clean")],
+      ["a process that gives up", XN, { process: SAYING }, hello("smudge") + packets("status=abort\n", null)],
+      [
+        "a process that fails for one file",
+        XN,
+        { process: SAYING },
+        hello("smudge") + packets("status=error\n", null) + made("B") + made("C"),
+      ],
+      ["a process of another protocol", XN, { process: SAYING }, packets("git-filter-server\n", "version=3\n", null)],
+    ])("runs what git does, each as often: %s", (_name, wanted, driver, says) => {
+      const left = [true, false].map((ours) => {
+        const { root, tree, env: own, log } = filtered(X, wanted, driver, says);
+        if (ours) {
+          expect(new GitRepository({ root, env: own, filters: true }).resetWorkTreeSync(tree)).toBe(true);
+        } else {
+          runGit(root, [...RESET, tree], { env: own });
+        }
+        return { log: log(), disk: onDisk(root), ...indexed(root) };
+      });
+      expect(left[0]).toEqual(left[1]);
+      expect(left[0]!.stale).toEqual([]);
+    });
+
+    it("throws where a required one fails, that file and those after it left as they were", async () => {
+      const {
+        root,
+        tree,
+        env: own,
+      } = filtered(X, XN, { smudge: "case %f in a) cat;; *) exit 1;; esac", required: "true" });
+      put(root, { "it's %f": "" });
+      git(root, "add", "it's %f");
+      put(root, { a: "mine", "it's %f": "mine" });
+      const index = readFileSync(indexOf(root));
+      const reset = new GitRepository({ root, env: own, filters: true }).resetWorkTree(tree);
+      await expect(reset).rejects.toMatchObject({ code: "EIO", message: expect.stringContaining("d/e") });
+      expect(readFileSync(join(root, "a"), "utf8")).toBe("b\n");
+      expect(readFileSync(join(root, "it's %f"), "utf8")).toBe("mine");
+      expect(readFileSync(indexOf(root))).toEqual(index);
+      expect(existsSync(join(root, ".git", "index.lock"))).toBe(false);
+    });
+
+    it("answers null, nothing changed, for a required one of no command", () => {
+      const { root, tree } = filtered(X, XN, { required: "true" });
+      const before = untouched(root);
+      const told: string[] = [];
+      const repository = new GitRepository({ root, env, filters: true, onNull: (...all) => told.push(all.join(": ")) });
+      expect(repository.resetWorkTreeSync(tree)).toBeNull();
+      expect(told).toEqual(["resetWorkTree: attribute filter a"]);
+      expect(untouched(root)).toEqual(before);
+    });
+
+    it("starts none without it, nor in a repository another user owns", () => {
+      const driver = { smudge: 'echo start >>"$LOG"; cat', clean: 'echo start >>"$LOG"; cat' };
+      const { root, tree, env: own, log } = filtered(X, XN, driver);
+      const before = untouched(root);
+      const others = { ...own, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+      expect(new GitRepository({ root, env: own }).resetWorkTreeSync(tree)).toBeNull();
+      expect(new GitRepository({ root, env: others, filters: true }).resetWorkTreeSync(tree)).toBeNull();
+      expect(log()).toBe("");
+      expect(untouched(root)).toEqual(before);
+    });
+  });
 
   it("keeps a file that is as the index has it, and takes a commit's id", () => {
     const { root, commit } = make(init, ALL, ALL);
