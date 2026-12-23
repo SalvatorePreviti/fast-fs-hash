@@ -43,6 +43,14 @@ const nothing = (): void => {};
  */
 export type FileLockState = "held" | "busy" | "unavailable" | "released" | "expired";
 
+export interface LockFileOptions {
+  /**
+   * Whether {@link LockFile.waits} of any process tells of the waits of this `LockFile`. Default: `false`, as each
+   * wait then takes and frees one lock more, a few microseconds; a lock had at once costs the same either way.
+   */
+  tellWaits?: boolean | undefined;
+}
+
 export interface FileLockOptions {
   /** Hold it together with others that ask for it shared, and with none that does not. Default: `false`. */
   shared?: boolean | undefined;
@@ -153,14 +161,17 @@ export class LockFile {
   /** The lock file's absolute path. */
   public readonly path: string;
   readonly #path: number;
+  /** The key a wait holds, shared, when it is to be told. */
+  readonly #mark: string | undefined;
 
   /** Touches no file: a path no lock file can be made at shows as an `"unavailable"` lock. */
-  public constructor(path: string) {
+  public constructor(path: string, options?: LockFileOptions) {
     this.path = resolve(path);
     if (this.path.includes("\0")) {
       throw new TypeError("LockFile: path must not contain a null character");
     }
     this.#path = fileLockPath(this.path);
+    this.#mark = options?.tellWaits === true ? waitKey(process.pid) : undefined;
   }
 
   /** Takes the lock if it is free now, without waiting. It is `"busy"` too while others of this process wait for it. */
@@ -180,6 +191,14 @@ export class LockFile {
   public holder(key: LockKey): number | null {
     const name = nameOf(key);
     return typeof name === "string" ? this.#holder(name, true) : null;
+  }
+
+  /**
+   * Whether process `pid` waits now for any lock of this file, by a `LockFile` made with `tellWaits`: a wait of one
+   * made without is not seen. It takes nothing, as {@link holder}.
+   */
+  public waits(pid: number): boolean {
+    return this.#holder(waitKey(pid), true) !== null;
   }
 
   /**
@@ -211,7 +230,7 @@ export class LockFile {
     if (result === 0 && typeof name === "string" && timeoutMs !== 0 && fileLockHolder(this.#path, name, false) >= 0) {
       options?.onWait?.(this.#holder(name));
       const ms = timeoutMs !== undefined && isLimit(timeoutMs) ? timeoutMs : -1;
-      result = fileLockBlock(this.#path, name, options?.shared === true, ms, nothing);
+      result = fileLockBlock(this.#path, name, options?.shared === true, ms, nothing, this.#mark);
     }
     return new FileLock(this.path, result, options);
   }
@@ -299,12 +318,16 @@ export class LockFile {
     const signal = options?.signal;
     signal?.throwIfAborted(); // onWait may have aborted it
     const id = fileLockWaitId();
+    const mark = this.#mark === undefined ? 0 : fileLockTake(this.#path, this.#mark, true);
     const cancel = (): void => fileLockCancel(name, id);
     const timer = timeoutMs !== undefined && isLimit(timeoutMs) ? setTimeout(cancel, timeoutMs) : undefined;
     signal?.addEventListener("abort", cancel);
     const result = await fileLockWait(this.#path, name, options?.shared === true, id);
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
+    if (mark > 0) {
+      fileLockRelease(mark);
+    }
     if (signal?.aborted) {
       if (result > 0) {
         fileLockRelease(result); // granted as the signal aborted
@@ -313,6 +336,11 @@ export class LockFile {
     }
     return result;
   }
+}
+
+/** The key process `pid` holds while it waits: no caller's is likely to be of this form. */
+function waitKey(pid: number): string {
+  return `\0waits/${pid}`;
 }
 
 /** The string that names `key`'s lock in the file, or why its folder cannot be read. One of a wrong type is left to the

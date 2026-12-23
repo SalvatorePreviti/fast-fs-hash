@@ -834,9 +834,18 @@ export interface BindingExportNative {
   fileLockCancel(this: void, key: string, id: number): void;
   /**
    * As fileLockWait, blocking `ms` at most (under 0: no limit). `nothing`, called now and then, does nothing: a call
-   * that fails tells that this code was cut (a worker ended, a vm's timeout), and then nothing is held.
+   * that fails tells that this code was cut (a worker ended, a vm's timeout), and then nothing is held. `mark`: a key
+   * held, shared, meanwhile.
    */
-  fileLockBlock(this: void, path: number, key: string, shared: boolean, ms: number, nothing: () => void): number;
+  fileLockBlock(
+    this: void,
+    path: number,
+    key: string,
+    shared: boolean,
+    ms: number,
+    nothing: () => void,
+    mark: string | undefined,
+  ): number;
   /** Two keys of one slot are one lock. */
   fileLockSlot(this: void, key: string): number;
   /**

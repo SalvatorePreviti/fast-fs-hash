@@ -91,7 +91,8 @@ if (args.mode === "lock-and-hang") {
 if (args.mode === "lock-file") {
   process.channel.unref();
   const onWait = (pid) => process.send({ pid });
-  const lock = await new LockFile(args.path).lock(args.key, { onWait, maxHeldMs: args.maxHeldMs });
+  const { path, key, maxHeldMs, tellWaits } = args;
+  const lock = await new LockFile(path, { tellWaits }).lock(key, { onWait, maxHeldMs });
   process.send({ state: lock.state });
 }
 

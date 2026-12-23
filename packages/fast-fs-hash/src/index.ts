@@ -160,6 +160,7 @@ export type {
   FileLockState,
   FileLockSyncOptions,
   FileLockWaitOptions,
+  LockFileOptions,
   LockKey,
 } from "./lock/lock-file";
 export { LockFile } from "./lock/lock-file";

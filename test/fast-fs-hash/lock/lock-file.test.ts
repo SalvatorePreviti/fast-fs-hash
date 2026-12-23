@@ -633,6 +633,59 @@ describe.skipIf(NONE)("LockFile", () => {
     });
   });
 
+  describe("waits", () => {
+    /** Until another file name's look, so the kernel's, finds `pid` waiting: a wait tells nobody that it began. */
+    const seen = async (pid: number): Promise<void> => {
+      while (!other.waits(pid)) {
+        await nap(1);
+      }
+    };
+
+    it("tells of a process that waits, by any call, until its last wait ends", async () => {
+      const told = new LockFile(PATH, { tellWaits: true });
+      const waits = (): boolean[] => [locks, other].map((file) => file.waits(process.pid));
+      const [a, b] = [newKey(), newKey()];
+      const held = [told.tryLock(a), other.tryLock(b)];
+      const abort = new AbortController();
+      const untold = locks.lock(a);
+      expect(waits()).toEqual([false, false]);
+      const all = told.lockAll([b, newKey()]);
+      const aborted = told.lock(a, { signal: abort.signal }).catch(() => {});
+      expect(waits()).toEqual([true, true]);
+      abort.abort();
+      await aborted;
+      expect(waits()).toEqual([true, true]);
+      held[1]?.release();
+      (await all).release();
+      expect(waits()).toEqual([false, false]);
+      const again = other.tryLock(b);
+      told.lockSync(b, { timeoutMs: 1 });
+      await told.lock(b, { timeoutMs: 1 });
+      expect(() => runInNewContext("f()", { f: () => told.lockSync(b) }, { timeout: 5 })).toThrow(/timed out/);
+      expect(waits()).toEqual([false, false]);
+      again.release();
+      held[0]?.release();
+      (await untold).release();
+    });
+
+    it("tells of a thread that blocks, and of another process until it is killed", async () => {
+      const key = newKey();
+      const held = locks.tryLock(key);
+      const blocked = worker({ block: key });
+      await seen(process.pid);
+      await blocked.terminate();
+      expect(other.waits(process.pid)).toBe(false);
+      const waiting = child({ mode: "lock-file", path: PATH, key, tellWaits: true });
+      const pid = Number(waiting.pid);
+      await seen(pid);
+      expect([locks.waits(pid), locks.holder(key)]).toEqual([true, process.pid]);
+      waiting.kill("SIGKILL");
+      await once(waiting, "exit");
+      expect(locks.waits(pid)).toBe(false);
+      held.release();
+    });
+  });
+
   it("holds two keys of one slot as one lock", () => {
     const [a, b] = ONE_SLOT;
     const held = locks.tryLock(a);
