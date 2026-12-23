@@ -4,7 +4,9 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -481,6 +483,39 @@ describe("Watcher gitState: the work tree where git finds it", () => {
         { code: 128, events: 0 },
         { code: 0, events: 1 },
         { code: 0, events: 1 },
+      ]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "finds none for a root while a link on its way leads out of the repository, running as when made then (gitignore: %s)",
+    async (gitignore) => {
+      const dir = repo();
+      const out = join(TMP_DIR, `o${dirSeq++}`); // in no repository
+      const root = join(dir, "pkg", "r");
+      mkdirSync(root, { recursive: true });
+      mkdirSync(join(out, "r"), { recursive: true });
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1" };
+      const s = await started(dir, { paths: root, gitState: true, gitignore, env });
+      const told = async () => {
+        await s.events(); // the work tree came or went
+        git(dir, "commit", "-q", "--allow-empty", "-m", "seen");
+        const running = (await s.events()).filter((e) => e.startsWith("git ")).length;
+        return { running, made: await moves(dir, root, root, env, gitignore) };
+      };
+
+      const answers = [await told()];
+      renameSync(join(dir, "pkg"), join(dir, "was"));
+      symlinkSync(out, join(dir, "pkg"));
+      answers.push(await told());
+      rmSync(join(dir, "pkg"));
+      renameSync(join(dir, "was"), join(dir, "pkg"));
+      answers.push(await told());
+
+      expect(answers).toEqual([
+        { running: 1, made: { code: 0, events: 1 } },
+        { running: 0, made: { code: 128, events: 0 } },
+        { running: 1, made: { code: 0, events: 1 } },
       ]);
     },
   );

@@ -248,8 +248,9 @@ export interface WatchOptions {
    * The work tree is each root's (or listed file's folder's) innermost enclosing folder holding `.git`, where git
    * started there finds it: none where a link on the way leads out of that folder. It is found as the watcher
    * starts and at each target change (with {@link gitState} or {@link gitTracked}, every half second as well, and a
-   * target change made before `start()` ends at its end); repositories nested inside a tree are not checked. `flush()` delivers through the hold. A lock left behind by a git process that crashed holds delivery
-   * until it is removed (git itself refuses to run until then).
+   * target change made before `start()` ends at its end); repositories nested inside a tree are not checked.
+   * `flush()` delivers through the hold. A lock left behind by a git process that crashed holds delivery until it is
+   * removed (git itself refuses to run until then).
    * Default false.
    */
   waitForGit?: boolean;
