@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { GitChangesOptions, GitRepositoryOptions, GitUntrackedOptions } from "fast-fs-hash";
@@ -279,6 +279,95 @@ describe("GitRepository.untracked", () => {
     const env = { ...ENV, XDG_CONFIG_HOME: join(top, "..") };
     const list = split(new GitRepository({ ...set, root: top, env }).untrackedSync({ ...set }));
     expect(list).toEqual(listed(top, { ...set, env }));
+  });
+
+  /** What becomes of a folder that held what the index has in it and no more, most of them of as many names after. */
+  const changes: Record<string, (folder: string) => void> = {
+    "file added": (at) => writeFileSync(join(at, "new"), ""),
+    "file renamed": (at) => renameSync(join(at, "x"), join(at, "z")),
+    "file renamed in case": (at) => renameSync(join(at, "x"), join(at, "X")),
+    "file renamed in a case git does not fold": (at) => renameSync(join(at, "é"), join(at, "É")),
+    "folder renamed": (at) => renameSync(join(at, "in"), join(at, "out")),
+    "folder renamed in case": (at) => renameSync(join(at, "in"), join(at, "IN")),
+    "ignored for a file": (at) => renameSync(join(at, "x"), join(at, "x.log")),
+    "ignored added": (at) => writeFileSync(join(at, "new.log"), ""),
+    "repository added": (at) => git(at, ["init", "-q", "own"]),
+    "repository for a file": (at) => {
+      rmSync(join(at, "x"));
+      git(at, ["init", "-q", "own"]);
+    },
+    "folder at a file's name": (at) => {
+      rmSync(join(at, "x"));
+      mkdirSync(join(at, "x"));
+      writeFileSync(join(at, "x", "new"), "");
+    },
+    "file at a folder's name": (at) => {
+      rmSync(join(at, "in"), { recursive: true });
+      writeFileSync(join(at, "in"), "");
+    },
+    "renamed below": (at) => renameSync(join(at, "in", "deep", "f"), join(at, "in", "deep", "g")),
+    "unmerged and renamed": (at) => renameSync(join(at, "x"), join(at, "z")),
+    "submodule renamed": (at) => renameSync(join(at, "module"), join(at, "other")),
+    "of many files": (at) => renameSync(join(at, "m7"), join(at, "n7")),
+    "folder empty": (at) => mkdirSync(join(at, "none")),
+    unchanged: () => {},
+  };
+  if (!isWindows) {
+    changes["link at a folder's name"] = (at) => {
+      renameSync(join(at, "in"), join(at, "..", "unchanged", "moved"));
+      symlinkSync("../unchanged/moved", join(at, "in"));
+    };
+  }
+
+  it("lists what git lists once a folder that held the index's files alone has changed", () => {
+    const blob = "1".repeat(40);
+    const top = empty();
+    writeFileSync(join(top, ".gitignore"), "*.log\n");
+    for (const name of Object.keys(changes)) {
+      const at = join(top, "w", name);
+      mkdirSync(join(at, "in", "deep"), { recursive: true });
+      for (const file of ["x", "y", "é", "in/f", "in/deep/f"]) {
+        writeFileSync(join(at, file), "");
+      }
+      for (let i = 0; name === "of many files" && i < 100; ++i) {
+        writeFileSync(join(at, `m${i}`), "");
+      }
+    }
+    mkdirSync(join(top, "before")); // so that a pathspec's folder is read from far into the index
+    for (let i = 0; i < 150; ++i) {
+      writeFileSync(join(top, "before", `${i}`), "");
+    }
+    git(top, ["add", "."]);
+    mkdirSync(join(top, "w", "submodule renamed", "module"));
+    const stages = [1, 2, 3].map((stage) => `100644 ${blob} ${stage}\tw/unmerged and renamed/x\n`).join("");
+    const index = `0 ${"0".repeat(40)}\tw/unmerged and renamed/x\n${stages}160000 ${blob} 0\tw/submodule renamed/module\n`;
+    git(top, ["update-index", "--index-info"], index);
+    const sets: GitUntrackedOptions[] = [
+      {},
+      { directory: true },
+      { ignored: true },
+      { ignored: true, directory: true },
+      { excludeStandard: false },
+      { pathspecs: ["w/*"] },
+      { pathspecs: ["*/z", ":(glob)w/*/in/**", ":(exclude)*.log"] },
+    ];
+    const repository = new GitRepository({ root: top, env: ENV });
+    const ours = () => sets.map((set) => split(repository.untrackedSync(set)));
+    const gits = () =>
+      sets.map(({ pathspecs, ...set }) =>
+        pathspecs
+          ? split(git(top, ["ls-files", "-z", "--others", "--exclude-standard", "--", ...pathspecs]))
+          : listed(top, set),
+      );
+    const before = ours();
+    expect(before).toEqual(gits());
+    expect(before[0]).toEqual([""]);
+    for (const [name, change] of Object.entries(changes)) {
+      change(join(top, "w", name));
+    }
+    const after = ours();
+    expect(after).toEqual(gits());
+    expect(after[0]!.filter((name) => name.startsWith("w/")).length).toBeGreaterThan(10);
   });
 
   it.skipIf(isWindows)("follows as many links to a folder's .git as git does, and fails past them as git dies", () => {

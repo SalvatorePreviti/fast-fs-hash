@@ -143,6 +143,11 @@ describe("a call whose options name the path", () => {
     expect(git.refsSync([symbol, "HEAD"])).toEqual([null, expect.objectContaining({ name: "HEAD" })]);
     expect(await git.refs([symbol])).toEqual([null]);
     expect(git.resolveSync([symbol, "HEAD"])).toEqual([null, expect.any(String)]);
+    // @ts-expect-error deliberate wrong type
+    expect(() => git.shortIdsSync("HEAD")).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(git.shortIds("HEAD")).rejects.toThrow(TypeError);
+    expect(git.shortIdsSync([symbol, "HEAD"])).toEqual([null, expect.any(String)]);
     expect(git.readSync([symbol])).toEqual([null]);
     expect(() => git.diffSync({ from: symbol })).toThrow(TypeError);
     expect(() => git.diffSync({ from: "HEAD", to: symbol })).toThrow(TypeError);

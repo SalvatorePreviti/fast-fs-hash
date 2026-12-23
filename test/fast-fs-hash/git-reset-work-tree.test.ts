@@ -103,9 +103,9 @@ function offsetAt(index: Buffer, at: number): [value: number, end: number] {
   return [value, at + 1];
 }
 
-/** The version of the index of `root`; each of its entries, its mode, id, flags and name; and in `stale` each whose
- *  file git would read again, by a stat that is not the one recorded: none of a submodule or one marked
- *  skip-worktree, whose stat git does not ask. */
+/** The version of the index of `root`; each of its entries, its mode, id, flags and name, and of a submodule whether a
+ *  stat is recorded; and in `stale` each whose file git would read again, by a stat that is not the one recorded: none
+ *  of a submodule or one marked skip-worktree, whose stat git does not ask. */
 function indexed(root: string): { version: number; entries: string[]; stale: string[] } {
   const index = readFileSync(indexOf(root));
   const oidBytes = /objectformat = sha256/i.test(readFileSync(join(root, ".git", "config"), "utf8")) ? 32 : 20;
@@ -141,7 +141,11 @@ function indexed(root: string): { version: number; entries: string[]; stale: str
     ) {
       stale.push(name);
     }
-    const marks = [index.readUInt16BE(flags) >> 12, extended.toString(16)];
+    const marks = [
+      index.readUInt16BE(flags) >> 12,
+      extended.toString(16),
+      ...(mode === "160000" ? [recorded.some(Boolean)] : []),
+    ];
     entries.push([mode, index.toString("hex", at + 40, flags), ...marks, name].join(" "));
     at = version === 4 ? end + 1 : at + ((end - at + 8) & ~7);
   }
@@ -465,31 +469,29 @@ const AS_GIT: Case[] = [
     },
   ],
   [
-    "submodules not wanted: empty, gone, one that holds a file or a repository, a file in its place",
+    "submodules not wanted: empty, gone, one that holds a file or a repository",
     {
       a: "a",
       "d/empty": { module: 2 },
       "e/gone": { module: 2 },
       held: { module: 2 },
       own: { module: 2 },
-      file: { module: 2 },
     },
     { a: "b" },
     (root) => {
-      drop(root, "e/gone", "file");
+      drop(root, "e/gone");
       cpSync(join(root, ".git"), join(root, "own/.git"), { recursive: true });
       drop(root, "own/.git/index"); // of stats that are another copy's
-      put(root, { "held/u": "u", file: "mine" });
+      put(root, { "held/u": "u" });
     },
   ],
   [
-    "submodules at another commit, as they are, gone or a file now, and one whose folder gets files",
+    "submodules at another commit, as they are or gone, and one whose folder gets files",
     {
       own: { module: 2 },
       same: { module: 2 },
       gone: { module: 2 },
       other: { module: 2 },
-      file: { module: 2 },
       s: { module: 2 },
     },
     {
@@ -536,7 +538,7 @@ const AS_GIT: Case[] = [
       git(root, "add", "-N", "n", "o");
       git(root, "update-index", "--assume-unchanged", "a", "b", "f");
       git(root, "update-index", "--skip-worktree", "c", "d", "e");
-      put(root, { a: "changed", c: "changed", d: "changed" });
+      put(root, { a: "changed", c: "changed" });
     },
   ],
   [
@@ -953,6 +955,29 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       (root) => put(root, { ".gitattributes": "n eol=crlf" }),
     ],
     ["a submodule that becomes a file", "submodule s", { ...A, s: { module: 2 } }, { ...A, s: "s" }],
+    ["a folder holding one that becomes a file", "in the way d/s", { ...A, "d/s": { module: 2 } }, { ...AN, d: "d" }],
+    ...(
+      [
+        ["not wanted", "s", {}],
+        ["wanted as it is", "s", { s: { module: 2 } }],
+        ["wanted at another commit", "s", { s: { module: 3 } }],
+        ["with a file in it wanted", "s", { "s/f": "f" }],
+        ["with one in it wanted", "s", { "s/t": { module: 2 } }],
+        ["with its folder wanted as a file", "d/s", { d: "d" }],
+        ["with its folder wanted as one", "d/s", { d: { module: 2 } }],
+      ] as const
+    ).flatMap(([what, at, wanted]) =>
+      (["file", "link"] as const).map((kind): Refused => [
+        `a user's ${kind} where a submodule is listed, ${what}`,
+        `in the way ${at}`,
+        { ...A, [at]: { module: 2 } },
+        { ...AN, ...wanted },
+        (root, outside) => {
+          drop(root, at);
+          put(root, { [at]: kind === "file" ? "mine" : { link: outside } });
+        },
+      ]),
+    ),
     [
       "a submodule wanted where an untracked file is",
       "in the way s",
@@ -1093,6 +1118,29 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
         put(root, { ".gitattributes": "a filter=x" });
         configure(root, "filter.x.clean", "none-to-start");
         utimesSync(join(root, "a"), 1e9, 1e9);
+      },
+    ],
+    ...["--assume-unchanged", "--skip-worktree"].flatMap((mark) =>
+      Object.entries({ "another wanted": AN, "not wanted": { n: "new" } }).map(([what, wanted]): Refused => [
+        `a changed file marked ${mark}, ${what}`,
+        "index mark a",
+        A,
+        wanted,
+        (root) => {
+          git(root, "update-index", mark, "a");
+          put(root, { a: "changed" });
+        },
+      ]),
+    ),
+    [
+      "a user's file where one side of a conflict is a submodule",
+      "in the way c",
+      { ...A, c: "c", s: { module: 2 } },
+      { ...AN, s: { module: 2 } },
+      (root) => {
+        const sides = `100644 ${idIn(root, "c")} 1\tc\n160000 ${idIn(root, "s")} 2\tc\n`;
+        runGit(root, ["update-index", "--force-remove", "c"], { env });
+        runGit(root, ["update-index", "--index-info"], { env, input: sides });
       },
     ],
     [

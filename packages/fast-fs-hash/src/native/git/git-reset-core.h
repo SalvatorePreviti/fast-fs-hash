@@ -214,7 +214,7 @@ namespace fast_fs_hash {
 
     /** What is at a path. */
     enum class There : uint8_t {
-      NOTHING,  // or behind something the index lists, which goes
+      NOTHING,  // or behind a file or a link
       FILE,  // or a link
       FOLDER,
       OTHER,  // what only git is to decide on
@@ -232,6 +232,7 @@ namespace fast_fs_hash {
     static constexpr std::string_view METHOD = "resetWorkTree";
     static constexpr size_t NAME_BYTES_MAX = 255;  // of one name, on every file system git writes to
     static constexpr ptrdiff_t FOLDERS_MAX = 100;  // on one way, a descriptor each
+    static constexpr uint32_t ASSUMED = 0x8000;  // assume-unchanged, of GitIndexTable::Entry's flags
     static constexpr uint16_t SKIPPED = 0x4000;  // skip-worktree, of GitIndexTable::Entry's marks
 
     const std::vector<GitNewEntry> & entries_() const noexcept { return this->wanted_.entries(); }
@@ -301,8 +302,8 @@ namespace fast_fs_hash {
       return apart || git_why_("repository of files in the work tree");
     }
 
-    /** Whether each name wanted, of a file or a link, is one a file system can hold, and no two of them, nor one and
-     *  one the index lists, may be one file there: git writes one over the other. */
+    /** Whether each name wanted, of a file, a link or a submodule, is one a file system can hold, and no two of them,
+     * nor one and one the index lists, may be one file there: git writes one over the other. */
     bool takesNames_() {
       std::string_view last;
       return std::ranges::all_of(this->entries_(), [&](const GitNewEntry & entry) {
@@ -391,12 +392,26 @@ namespace fast_fs_hash {
       const std::vector<GitIndexTable::Entry> & listed = this->index_().entries();
       auto was = listed.begin();
       std::string_view last;
+      // git looks at the file of a marked entry it replaces or deletes, as the mark may hide a change, and stops at one
+      const auto unhides = [&](const GitIndexTable::Entry & of) {
+        if (of.stage != 0 || ((of.flags & ASSUMED) == 0 && (of.extended & SKIPPED) == 0)) {
+          return true;
+        }
+        const std::string name(of.text());
+        bool behind = false;
+        const There there = this->there_(way, name, behind);
+        if (!behind && (there == There::NOTHING || of.mode == GIT_MODE_GITLINK)) {
+          return true;
+        }
+        const uint8_t is = judge.of(watch_child_path(this->settings_.spelled, name), this->index_().fields(of));
+        return (is == GIT_STATUS_CLEAN && !judge.touched) || git_why_("index mark ", name);
+      };
       const auto passed = [&](std::string_view until) {  // those listed before it are not wanted
         for (; was != listed.end() && (until.empty() || was->text() < until); ++was) {
           if (was->text() == last) {
             continue;  // another side of a conflict
           }
-          if (!this->takesListed_(*was, last) || !this->planGone_(way, *was)) {
+          if (!this->takesListed_(*was, last) || !unhides(*was) || !this->planGone_(way, *was)) {
             return false;
           }
           last = was->text();
@@ -411,13 +426,16 @@ namespace fast_fs_hash {
         // One in conflict is none of the tree's, whatever its sides are
         const bool same = known && was->stage == 0 && was->mode == entry.mode &&
           std::memcmp(was->oid, entry.oid.data(), this->opened_.oidSize) == 0;
+        if (known && !same && !unhides(*was)) {
+          return false;
+        }
         const GitIndexEntry fields = known ? this->index_().fields(*was) : GitIndexEntry();
         const bool intended = known && was->intended();
         const bool skipped = known && (was->extended & SKIPPED) != 0;
         // git keeps the marks of one it takes as it is, and of another only that it is skipped
         this->wanted_.mark(
           this->acts_.size(),
-          same && (was->flags & 0x8000U) != 0,
+          same && (was->flags & ASSUMED) != 0,
           same        ? was->extended
             : skipped ? SKIPPED
                       : 0
@@ -549,13 +567,31 @@ namespace fast_fs_hash {
       }
     }
 
+    /** Whether the file or link at `name` goes: the index lists one there, or has it in conflict. Of a submodule, one
+     *  side of a conflict too, only the folder goes, so what else is in its place stays. */
+    bool goes_(std::string_view name) const {
+      if (const GitIndexTable::Entry * const only = this->index_().at(name, 0); only != nullptr) {
+        return only->mode != GIT_MODE_GITLINK;
+      }
+      bool goes = false;
+      for (const uint8_t side : {1, 2, 3}) {
+        if (const GitIndexTable::Entry * const each = this->index_().at(name, side); each != nullptr) {
+          if (each->mode == GIT_MODE_GITLINK) {
+            return false;
+          }
+          goes = true;
+        }
+      }
+      return goes;
+    }
+
     /** Whether `name` can be written with nothing lost but what the index lists, by `act`. */
     bool planWrite_(GitFolderWay & way, const GitNewEntry & entry, Act & act) const {
       bool behind = false;
       const There there = this->there_(way, entry.name, behind);
       act = there == There::FILE ? Act::REPLACE : Act::WRITE;
-      const bool taken = there == There::NOTHING ? !behind || this->index_().lists(way.at())
-        : there == There::FILE                   ? this->index_().lists(entry.name)
+      const bool taken = there == There::NOTHING ? !behind || this->goes_(way.at())
+        : there == There::FILE                   ? this->goes_(entry.name)
                                                  : this->listedAll_(way, entry.name);
       return taken || git_why_("in the way ", behind ? way.at() : entry.name);
     }
@@ -592,7 +628,7 @@ namespace fast_fs_hash {
           std::string at = below + each->d_name;
           if (kind == GitEntryKind::FOLDER) {
             open.push_back(std::move(at));
-          } else if (!this->index_().lists(at)) {  // what is no file there, planGone_() refuses
+          } else if (!this->goes_(at)) {  // what is no file there, planGone_() refuses
             return git_why_("in the way ", at);
           }
           errno = 0;
@@ -604,17 +640,18 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Takes `name`, which the index lists and the tree does not have, for one to unlink where it is there: behind a
-     *  link it is another folder's, and a folder in its place is none of the index's. */
+    /** Takes `entry`, which the tree does not have, for one to unlink where it is there: behind a link it is another
+     *  folder's, and a folder in a file's place is none of the index's. A submodule's folder goes only where empty; a
+     *  file or a link in its place is in no object, so that is for git. */
     bool planGone_(GitFolderWay & way, const GitIndexTable::Entry & entry) {
       const std::string_view name = entry.text();
       std::string path(name);
       bool behind = false;
       const There there = this->there_(way, path, behind);
-      if (there == There::OTHER) {
+      const bool module = entry.mode == GIT_MODE_GITLINK || (entry.stage != 0 && !this->goes_(name));
+      if (there == There::OTHER || (module && there == There::FILE)) {
         return git_why_("in the way ", name);
       }
-      const bool module = entry.mode == GIT_MODE_GITLINK;
       // One gone before leaves its folder to be removed all the same
       if (there == There::NOTHING || (there == There::FOLDER) == module) {
         this->gone_.push_back({.name = std::move(path), .module = module});

@@ -381,6 +381,7 @@ namespace fast_fs_hash {
    *  it cannot be told. */
   struct GitDiffDriver {
     GitRenames::Content binary = GitRenames::Content::UNKNOWN;  // AUTO: the content tells
+    bool byConfig = false;  // binary is what the config says of a driver the attributes name
     bool algorithmTold = false;
     std::optional<GitLineAlgorithm> algorithm;  // once told; none: git keeps the one it has
     GitHeadingRule rule = git_heading_untold_;  // what finds the headings of its hunks, null for git's default
@@ -409,7 +410,7 @@ namespace fast_fs_hash {
     }
     // The drivers git has and those any diff.<name>.<key> describes, by the last one set of each key
     struct Driver : GitDiffDriver {
-      Driver() : GitDiffDriver{Content::AUTO, true, std::nullopt, nullptr} {}
+      Driver() : GitDiffDriver{Content::AUTO, false, true, std::nullopt, nullptr} {}
 
       bool told = false;  // binary is set: a system config read before cannot change it
     };
@@ -471,7 +472,7 @@ namespace fast_fs_hash {
           : is != nullptr && settings->systemKnown ? Content::AUTO
                                                    : Content::UNKNOWN;
         if (binary != Content::UNKNOWN) {
-          out[i] = {binary, driver.algorithmTold, driver.algorithm, driver.rule};
+          out[i] = {binary, driver.told, driver.algorithmTold, driver.algorithm, driver.rule};
         }
         if (options.moved) {
           const std::string_view space = values.state(1);

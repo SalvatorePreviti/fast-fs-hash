@@ -118,7 +118,7 @@ const STORE = `${KEPT.replaceAll("\\", "/")}/`;
 type Asked = Map<string, { readonly was: Fixture; readonly answers: Answers }>;
 
 /** The fixture each copy is of, by what the copy's names start with. */
-const copies = new Map<string, string>();
+const copies = new Map<string, { readonly root: string; readonly place: string }>();
 
 /** What {@link KeptFixtures.keepAnswers} asks now: of each copy asked, what it held before and what git says in it. */
 let state: Asked | undefined;
@@ -297,28 +297,45 @@ export const surroundings = (): string =>
       .sort(([a], [b]) => (a! < b! ? -1 : 1)),
   ]);
 
-const METHODS = Object.entries(Object.getOwnPropertyDescriptors(GitRepository.prototype)).filter(
-  ([name, { value }]) => name !== "constructor" && typeof value === "function",
-);
+const methodsOf = (prototype: object) =>
+  Object.entries(Object.getOwnPropertyDescriptors(prototype))
+    .filter(([name, { value }]) => name !== "constructor" && typeof value === "function")
+    .map(([name, method]) => ({ prototype, name, method }));
 
-/** Runs `build` with no method of GitRepository to call: a fixture that code had a part in would outlive that code. */
-function withoutProduct<T>(build: () => T): T {
-  for (const [name, method] of METHODS) {
-    const value = (): never => {
-      throw new Error(`A kept fixture's build calls GitRepository.${name}`);
-    };
-    Object.defineProperty(GitRepository.prototype, name, { ...method, value });
+/** What no build may call, as no fixture is known by its text. */
+const REFUSED = methodsOf(GitRepository.prototype);
+const ASKING = new Set<string>();
+
+/** Leaves the helper `file` out of what a fixture is known by, as it only asks: no build may call the methods of its
+ *  `prototype`, and a function it exports calls {@link refuseInBuild}. */
+export function asksAlone(file: string, prototype: object): void {
+  ASKING.add(file);
+  REFUSED.push(...methodsOf(prototype));
+}
+
+export function refuseInBuild(name: string): void {
+  if (building !== undefined) {
+    throw new Error(`A kept fixture's build calls ${name}`);
+  }
+}
+
+/** Runs `build` with none of {@link REFUSED} to call: a fixture that code had a part in would outlive that code. */
+function withoutAsking<T>(build: () => T): T {
+  for (const { prototype, name, method } of REFUSED) {
+    const value = () => refuseInBuild(`${prototype.constructor.name}.${name}`);
+    Object.defineProperty(prototype, name, { ...method, value });
   }
   try {
     return build();
   } finally {
-    METHODS.forEach(([name, method]) => Object.defineProperty(GitRepository.prototype, name, method));
+    REFUSED.forEach(({ prototype, name, method }) => Object.defineProperty(prototype, name, method));
   }
 }
 
 /** The fixtures of the test file `file`, its `import.meta.filename`. Each is known by the text of that file, for one a
- *  single row reads less the text of the other rows, and of the helpers the file reaches by its imports, by
- *  {@link surroundings}, so what made it is always what would make it now, in whatever checkout. */
+ *  single row reads less the text of the other rows, and of the helpers the file reaches by its imports but for those
+ *  that {@link asksAlone}, by {@link surroundings}, so what made it is always what would make it now, in whatever
+ *  checkout. */
 export class KeptFixtures {
   readonly #set: string;
   readonly #name: string;
@@ -338,7 +355,7 @@ export class KeptFixtures {
     this.#own = tmpRoot(basename(source, ".test.ts"));
     this.#name = basename(source);
     this.#text = readFileSync(source, "utf8");
-    sources.delete(source);
+    [source, ...ASKING].forEach((path) => sources.delete(path));
     this.#set = join(
       store,
       sha([surroundings(), this.#name, ...Array.from(sources, (path) => readFileSync(path))]),
@@ -372,8 +389,9 @@ export class KeptFixtures {
     return this.take(name, false, () => change(this.copy(was, `${madeIn("")}/`)));
   }
 
-  /** `was`, what {@link take} gave, naming a copy of its fixture, whose names start with `to`. */
-  public copy<T>(was: T, to: string): T {
+  /** `was`, what {@link take} gave, naming a copy of its fixture, whose names start with `to`; `place` tells it from
+   *  the other copies of a row. */
+  public copy<T>(was: T, to: string, place = ""): T {
     const text = JSON.stringify(was);
     const root = this.#rootIn(text);
     if (root === undefined) {
@@ -381,7 +399,7 @@ export class KeptFixtures {
     }
     copyAll(root, to);
     if (building === undefined) {
-      copies.set(to, root);
+      copies.set(to, { root, place });
     }
     return JSON.parse(text.replaceAll(`${root}/`, to));
   }
@@ -397,11 +415,12 @@ export class KeptFixtures {
     if (state !== undefined && copy !== undefined) {
       let asked = state.get(copy);
       if (asked === undefined) {
-        // Two copies of one fixture are told apart by which is asked first
-        const name = `.${sha([stateName, String(state.size)])}`;
+        // Two copies of one fixture are told apart by which is made, and which asked, first
+        const { root, place } = copies.get(copy)!;
+        const name = `.${sha([stateName, String(state.size), place])}`;
         asked = {
           was: { root: copy, entries: entriesOfCopy(copy), value: undefined },
-          answers: new Answers(copies.get(copy)!, name, copy),
+          answers: new Answers(root, name, copy),
         };
         state.set(copy, asked);
       }
@@ -496,7 +515,7 @@ export class KeptFixtures {
     building = root;
     let value: T;
     try {
-      value = withoutProduct(build);
+      value = withoutAsking(build);
     } finally {
       building = undefined;
     }
@@ -590,7 +609,7 @@ export function keeper(file: string) {
       }),
     nextOf: <T, U>(was: T, change: (now: T) => U): U => fixtures.next(place(), was, change),
     shared: <T>(name: string, build: () => T): T => fixtures.take(name, true, build),
-    copied: <T>(was: T): T => fixtures.copy(was, `${own}/c${made++}-`),
+    copied: <T>(was: T): T => fixtures.copy(was, `${own}/c${made++}-`, place()),
     keepAnswers: <T>(ask: () => Promise<T>): Promise<T> => fixtures.keepAnswers(place(), ask),
     answers: (cwd: string) => fixtures.answers(cwd, rowNow()),
   };
