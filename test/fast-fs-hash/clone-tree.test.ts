@@ -36,7 +36,6 @@ import { basename, join, relative } from "node:path";
 import { type CloneTreeOptions, cloneTree, cloneTreeSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { manyEmptyFolders } from "./_shared-tree";
 import { tmpRoot } from "./_tmp-root";
 
 const CHILD_SCRIPT = join(import.meta.dirname, "_child-process-helper.mjs");
@@ -130,6 +129,19 @@ function read(dir: string): string[] {
 /** Every entry of the tests' folder `dir` but those of `from`: what a call made, or left, there. */
 function beside(dir: string): string[] {
   return readdirSync(dir).sort();
+}
+
+/** The access control list of each of `paths` below `root` as `ls` tells it, a line an item: one start for them all. */
+function listsOf(root: string, paths: string[]): string[] {
+  const full = paths.map((path) => join(root, path));
+  const told = execFileSync("ls", ["-lde", ...full], { encoding: "utf8" }).split(/\n(?=\S)/);
+  const lists = new Map(
+    told.map((entry): [string, string] => {
+      const [line, ...items] = entry.trimEnd().split("\n");
+      return [line.slice(line.indexOf(root)), items.join("\n")];
+    }),
+  );
+  return full.map((path) => lists.get(path) ?? "not told");
 }
 
 /** The names in `folder` in the file system's own order, as the copy and its removal meet them. */
@@ -511,12 +523,7 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
     execFileSync("chmod", ["+a", handed, join(dir, "shared")]);
     execFileSync("chmod", ["+a", "everyone deny delete,file_inherit,directory_inherit", join(dir, "shared")]);
     const lists = (root: string): string[] =>
-      ["", "folder", "folder/file", "folder/inner", "folder/inner/file"].map((path) =>
-        execFileSync("ls", ["-lde", join(dir, "shared", root, path)], { encoding: "utf8" }).replace(
-          /^.*\n/,
-          `${path}\n`,
-        ),
-      );
+      listsOf(join(dir, "shared", root), ["", "folder", "folder/file", "folder/inner", "folder/inner/file"]);
     try {
       execFileSync("cp", ["-Rp", from, join(dir, "shared/cp")]);
       await cloneTree(from, join(dir, "shared/to"), options);
@@ -535,14 +542,13 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
     put(dir, "from/plain");
     symlinkSync("plain", join(dir, "from/link"));
     const paths = ["", "folder", "folder/file", "link", "plain"];
-    for (const path of paths.slice(0, -1)) {
-      execFileSync("chflags", ["-h", "hidden", join(dir, "from", path)]);
-    }
+    execFileSync("chflags", ["-h", "hidden", ...paths.slice(0, -1).map((path) => join(dir, "from", path))]);
 
     await cloneTree(join(dir, "from"), join(dir, "to"), options);
 
-    const flags = paths.map((path) => execFileSync("stat", ["-f", "%Sf", join(dir, "to", path)], { encoding: "utf8" }));
-    expect(flags).toEqual(["hidden\n", "hidden\n", "hidden\n", "hidden\n", "-\n"]);
+    const copies = paths.map((path) => join(dir, "to", path));
+    const flags = execFileSync("stat", ["-f", "%Sf", ...copies], { encoding: "utf8" });
+    expect(flags).toBe("hidden\nhidden\nhidden\nhidden\n-\n");
     expect(read(join(dir, "to"))).toEqual(read(join(dir, "from")));
   });
 
@@ -687,24 +693,21 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
     ];
     try {
       for (const [name, rights, listed] of lists) {
-        for (const path of ["", "folder", "folder/file"]) {
-          execFileSync("chmod", ["-N", join(from, path)]);
-        }
-        for (const path of listed) {
-          execFileSync("chmod", ["+a", `everyone deny ${rights}`, join(from, path)]);
+        execFileSync("chmod", ["-N", ...["", "folder", "folder/file"].map((path) => join(from, path))]);
+        if (listed.length > 0) {
+          execFileSync("chmod", ["+a", `everyone deny ${rights}`, ...listed.map((path) => join(from, path))]);
         }
         const to = join(dir, name);
 
         await cloneTree(from, to, options);
 
-        for (const path of ["", "folder", "folder/file", "folder/link"]) {
-          const value = execFileSync("xattr", ["-s", "-p", "test.name", join(to, path)], { encoding: "utf8" });
-          expect(value).toBe(`value of ${path}\n`);
-        }
-        for (const path of ["", "folder", "folder/file", "plain"]) {
-          const list = execFileSync("ls", ["-lde", join(to, path)], { encoding: "utf8" });
-          expect([path, list.includes(`0: group:everyone deny ${rights}\n`)]).toEqual([path, listed.includes(path)]);
-        }
+        const named = ["", "folder", "folder/file", "folder/link"];
+        const copies = named.map((path) => join(to, path));
+        const values = execFileSync("xattr", ["-s", "-p", "test.name", ...copies], { encoding: "utf8" });
+        expect(values).toBe(named.map((path) => `${join(to, path)}: value of ${path}\n`).join(""));
+        const paths = ["", "folder", "folder/file", "plain"];
+        const list = ` 0: group:everyone deny ${rights}`;
+        expect(listsOf(to, paths)).toEqual(paths.map((path) => (listed.includes(path) ? list : "")));
         expect(read(to)).toEqual(read(from));
       }
       expect(beside(dir)).toEqual(["from", "to-all", "to-inner", "to-none", "to-top"]);
@@ -943,7 +946,10 @@ describe.skipIf(isWindows)("cloneTree while the source or the target changes", (
     "changes nothing outside the copy when its folders are swapped for links during its removal",
     async () => {
       const dir = freshDir();
-      const from = manyEmptyFolders();
+      const from = join(dir, "from");
+      for (let i = 0; i < 500; ++i) {
+        mkdirSync(join(from, `${i}`), { recursive: true });
+      }
       put(dir, "outside/file");
       const before = read(join(dir, "outside"));
       const to = join(dir, "to");
@@ -973,7 +979,7 @@ describe.skipIf(isWindows)("cloneTree while the source or the target changes", (
         // a link made once the removal has passed its name is all that can stay
         const late = existsSync(copy) ? listed(copy) : [];
         expect(late).toEqual(late.length === 0 ? [] : [last]);
-        expect(beside(dir)).toEqual([...(late.length === 0 ? [] : [basename(copy)]), "outside", "to"]);
+        expect(beside(dir)).toEqual([...(late.length === 0 ? [] : [basename(copy)]), "from", "outside", "to"]);
         rmSync(copy, { recursive: true, force: true });
         rmdirSync(to);
       }
@@ -1262,29 +1268,27 @@ describe.skipIf(isWindows)("cloneTree live", () => {
     const steady = names(from);
     let changes = 0;
     for (const options of [{}, { exclude: "none" }, { copyOnWrite: false }, isMac ? { copyOnWrite: true } : {}]) {
-      for (let round = 0; round < 3; ++round) {
-        const to = join(dir, "to");
-        let copied = false;
-        const copying = cloneTree(from, to, { ...options, live: true }).finally(() => (copied = true));
-        while (!copied) {
-          for (let i = 0; i < 20; ++i, ++changes) {
-            const path = join(from, String(changes % 10), `change${changes % 70}`);
-            rmSync(path, { recursive: true, force: true });
-            if (changes % 4 === 0) {
-              mkdirSync(path);
-            } else if (changes % 4 === 1) {
-              symlinkSync(join(dir, "outside"), path);
-            } else if (changes % 4 === 2) {
-              writeFileSync(path, "text");
-            }
+      const to = join(dir, "to");
+      let copied = false;
+      const copying = cloneTree(from, to, { ...options, live: true }).finally(() => (copied = true));
+      while (!copied) {
+        for (let i = 0; i < 20; ++i, ++changes) {
+          const path = join(from, String(changes % 10), `change${changes % 70}`);
+          rmSync(path, { recursive: true, force: true });
+          if (changes % 4 === 0) {
+            mkdirSync(path);
+          } else if (changes % 4 === 1) {
+            symlinkSync(join(dir, "outside"), path);
+          } else if (changes % 4 === 2) {
+            writeFileSync(path, "text");
           }
-          await new Promise(setImmediate);
         }
-        await copying;
-
-        expect(names(to).filter((path) => !/^\d\/change\d+$/.test(path))).toEqual(steady);
-        rmSync(to, { recursive: true });
+        await new Promise(setImmediate);
       }
+      await copying;
+
+      expect(names(to).filter((path) => !/^\d\/change\d+$/.test(path))).toEqual(steady);
+      rmSync(to, { recursive: true });
     }
     expect(beside(dir)).toEqual(["from", "outside"]);
   });

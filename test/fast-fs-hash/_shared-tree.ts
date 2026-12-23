@@ -49,10 +49,6 @@ const each = (count: number, put: (index: number) => void) => {
 export const manyFiles = (): string =>
   shared("files-2000", 2000, (dir) => each(2000, (i) => writeFileSync(join(dir, `f${i}.txt`), "1")));
 
-/** 3000 folders with nothing in them. */
-export const manyEmptyFolders = (): string =>
-  shared("empty-folders-3000", 3000, (dir) => each(3000, (i) => mkdirSync(join(dir, `${i}`))));
-
 /** 400 folders of a file each. */
 export const manyFolders = (): string =>
   shared("folders-400", 800, (dir) =>
