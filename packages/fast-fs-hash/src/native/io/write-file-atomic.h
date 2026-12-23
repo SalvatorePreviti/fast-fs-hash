@@ -85,13 +85,10 @@ namespace fast_fs_hash {
     const char * path, char (&resolved)[PATH_MAX], struct stat & replaced
   ) noexcept {
     replaced.st_mode = 0;
-    struct stat st;
-    if (::lstat(path, &st) != 0) {
-      return path;
-    }
-    const bool link = S_ISLNK(st.st_mode);
-    if (link && (::realpath(path, resolved) == nullptr || ::stat(resolved, &st) != 0)) {
-      return path;
+    struct stat st{};
+    const bool link = ::lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
+    if (link && ::realpath(path, resolved) != nullptr) {
+      ::stat(resolved, &st);  // failing, it leaves the link's
     }
     if (!S_ISREG(st.st_mode)) {
       return path;
