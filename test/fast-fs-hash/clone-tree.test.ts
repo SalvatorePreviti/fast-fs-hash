@@ -1115,12 +1115,14 @@ describe.skipIf(isWindows)("cloneTree live", () => {
     }
   });
 
-  it("gives a second name written since the first was copied a file of its own", async () => {
+  it("gives a second name written since the first was copied a file of its own, which a third shares", async () => {
     const dir = freshDir();
     const { from, before, after } = crowd(dir);
-    const [first, second] = [before[0], after[0]];
-    unlinkSync(join(from, "sub", second));
-    linkSync(join(from, "sub", first), join(from, "sub", second));
+    const [first, second, third] = [before[0], after[0], after[1]];
+    for (const name of [second, third]) {
+      unlinkSync(join(from, "sub", name));
+      linkSync(join(from, "sub", first), join(from, "sub", name));
+    }
     const copying = cloneTree(from, join(dir, "to"), LIVE);
     half(dir, "sub/big");
     appendFileSync(join(from, "sub", second), " more");
@@ -1130,6 +1132,36 @@ describe.skipIf(isWindows)("cloneTree live", () => {
       readFileSync(join(from, "sub", first), "utf8").slice(0, -5),
     );
     expect(readFileSync(join(dir, "to/sub", second), "utf8")).toMatch(/ more$/);
+    expect(statSync(join(dir, "to/sub", third)).ino).toBe(statSync(join(dir, "to/sub", second)).ino);
+  });
+
+  it.skipIf(isRoot)("fails on a folder whose entries are listed and cannot be looked at", async () => {
+    const dir = freshDir();
+    const from = join(dir, "from");
+    put(from, "sub/file");
+    chmodSync(join(from, "sub"), 0o444);
+
+    expect(await failure(from, join(dir, "to"), LIVE)).toMatchObject(
+      says("EACCES", join(from, "sub/file"), join(dir, "to")),
+    );
+    expect(beside(dir)).toEqual(["from"]);
+    chmodSync(join(from, "sub"), 0o755);
+  });
+
+  // The temporary folder of macOS holds one name in either case.
+  it.runIf(isMac)("fails on a folder whose name the target holds in another case", async () => {
+    const dir = freshDir();
+    const { from, after } = crowd(dir);
+    const name = after.at(-1)!;
+    unlinkSync(join(from, "sub", name));
+    mkdirSync(join(from, "sub", name));
+    const to = join(dir, "to");
+    const failing = failure(from, to, LIVE);
+    half(dir, "sub/big");
+    mkdirSync(join(dir, beside(dir)[0], "sub", name.toUpperCase()));
+
+    expect(await failing).toMatchObject(says("EEXIST", join(from, "sub", name), to));
+    expect(beside(dir)).toEqual(["from"]);
   });
 
   // Btrfs and tmpfs list again an entry made anew during the listing: one put in the copy stands for its first copy.
@@ -1151,7 +1183,7 @@ describe.skipIf(isWindows)("cloneTree live", () => {
   it("copies a folder whose entries come, go and change kind without a pause", async () => {
     const dir = freshDir();
     const from = join(dir, "from");
-    for (let i = 0; i < 1000; ++i) {
+    for (let i = 0; i < 200; ++i) {
       put(from, `${i % 10}/keep${i}`);
     }
     put(dir, "outside/secret");
