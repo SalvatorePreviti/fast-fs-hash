@@ -174,6 +174,22 @@ describe("GitRepository.search", () => {
     expect(words).toHaveLength(Object.keys(files).length + 1 - 14);
   });
 
+  it("judges a file by its own bytes where git converts its line ends, not by its blob's", async () => {
+    // past the first 8000 bytes on the disk alone: git takes the file for text, its blob for binary
+    const text = `${"a\r\n".repeat(3000)}\0${"needle\r\n".repeat(20_000)}`;
+    const files = { ".gitattributes": "* text eol=crlf\n", large: text, small: text.slice(0, 20_000) };
+    const dir = cases.kept(() => {
+      const made = cases.init();
+      cases.puts(made, files);
+      cases.commit(made);
+      cases.git(made, "repack", "-adfq", "--window=0");
+      age(made, files);
+      return made;
+    });
+    expect(await expectSearch(dir, "needle", { binary: false })).toEqual(["large", "small"]);
+    expect(await expectSearch(dir, "needle", { binary: false, index: true })).toEqual([]);
+  });
+
   it("reads blobs of every size whole, a binary one by its start", async () => {
     const long = "text line\n".repeat(20_000);
     const dir = cases.kept(() =>
@@ -393,6 +409,9 @@ describe("GitRepository.search", () => {
     cases.git(dir, "config", "core.autocrlf", "maybe");
     expect(await expectSearch(dir, "needle")).toBeNull();
     cases.git(dir, "config", "--unset", "core.autocrlf");
+    cases.git(dir, "config", "core.trustctime", "maybe");
+    expect(await expectSearch(dir, "needle")).toBeNull();
+    cases.git(dir, "config", "--unset", "core.trustctime");
     cases.git(dir, "config", "core.bare", "true");
     expect(gitSays(dir, ["needle"], {})).toBeNull();
     using bare = cases.repository(dir);
