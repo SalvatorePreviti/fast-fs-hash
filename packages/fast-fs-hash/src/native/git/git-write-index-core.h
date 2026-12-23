@@ -196,6 +196,7 @@ namespace fast_fs_hash {
       if (!whole || !store.readTree(oid, tree, oid, true, false)) {
         // `oid`: where readTree ended, an object that is there but no tree, or one that did not read
         if (whole && !store.absent(oid) && store.typeOf(oid) == 0) {
+          git_why_("object of ", id);
           return Taken::UNREAD;
         }
         this->refuse_("no tree of the repository", id);
@@ -234,6 +235,7 @@ namespace fast_fs_hash {
         }
         GitObject below;
         if (!store.readParsed(entry.oid, below)) [[unlikely]] {
+          git_why_("object of ", name);
           return Taken::UNREAD;  // one gone from a store that holds every object failed the call as damaged
         }
         enter(std::move(below));
@@ -263,9 +265,6 @@ namespace fast_fs_hash {
 
     /** Writes the index, at `path`, of what was taken; false where git would refuse an entry, or the system a file. */
     bool write(const std::string & path) {
-      if (!this->ordered(true)) {
-        return false;
-      }
       // The index's time, by which git tells a file it must read again from one it can trust by its stat: not after a
       // file was read here nor may be written with its time kept (fsh_racy); a tick back, as a kernel's clock may lag
       uint64_t time = fsh_clock_ns() - FSH_RACY_FINE_NS;
@@ -346,10 +345,15 @@ namespace fast_fs_hash {
             })) {
           return this->refuse_("an entry of the null id", entry.name);  // git writes no index that holds one
         }
-        if (
-          blobs && entry.mode != GIT_MODE_GITLINK && this->opened_.store->typeOf(entry.oid.data()) != GIT_OBJECT_BLOB
-        ) {
-          return this->refuse_("an entry whose blob is not in the repository", entry.name);
+        if (blobs && entry.mode != GIT_MODE_GITLINK) {
+          GitObjectStore & store = *this->opened_.store;
+          const uint8_t type = store.typeOf(entry.oid.data());
+          if (type == 0 && !store.absent(entry.oid.data())) {
+            return git_why_("object of ", entry.name);  // one a partial clone may fetch
+          }
+          if (type != GIT_OBJECT_BLOB) {
+            return this->refuse_("an entry whose blob is not in the repository", entry.name);
+          }
         }
         last = name;
       }
@@ -422,18 +426,45 @@ namespace fast_fs_hash {
     std::vector<GitNewEntry> entries_;
   };
 
+  /** Why `repository` does not open for its work tree. */
+  inline const char * git_refused_(GitRepository & repository) {
+    std::shared_ptr<const GitSettings> read = repository.open(GitConfigFiles::ALL);
+    if (read == nullptr) {
+      return "repository not found, or a file of it too large";
+    }
+    if (read->entered != nullptr) {
+      read = read->entered;
+    }
+    return read->entries.failed || read->entries.partial  ? "config not read"
+      : read->entries.refusals.untold(GIT_DECIDES_STATUS) ? "config of a value git refuses"
+                                                          : "repository refused";
+  }
+
+  /** Opens in `opened` a repository whose index is to be written, at `path`; false where git finds no work tree or only
+   *  git can read it. */
+  inline bool git_open_index_(GitRepository & repository, GitRepositoryObjects & opened, std::string & path) {
+    const std::shared_ptr<const GitSettings> settings = repository.openTree(GitConfigFiles::ALL, GIT_DECIDES_STATUS);
+    if (settings == nullptr) {
+      return repository.tells && git_why_(git_refused_(repository));
+    }
+    if (!settings->hasTree()) {
+      return git_why_("repository without a work tree");
+    }
+    if (!opened.open(repository, settings)) {
+      return git_why_("repository not read");
+    }
+    path = repository.indexFile(*settings);
+    return !path.empty() || git_why_("env GIT_INDEX_FILE");
+  }
+
   /** Writes the index of the tree `from`, or where not `isTree` of what it lists (GitIndexWriter::takeListed); false
    *  where git finds no work tree, or only git can read the repository or the tree. */
   inline bool git_write_index_run(
     GitRepository & repository, bool isTree, const std::string & from, GitWriteAnswer & answer
   ) {
-    const std::shared_ptr<const GitSettings> settings = repository.openTree(GitConfigFiles::ALL, GIT_DECIDES_STATUS);
     GitRepositoryObjects opened;
-    if (settings == nullptr || !settings->hasTree() || !opened.open(repository, settings)) {
-      return false;
-    }
-    const std::string path = repository.indexFile(*settings);
-    if (path.empty()) {
+    std::string path;
+    if (!git_open_index_(repository, opened, path)) {
       return false;
     }
     GitIndexWriter writer(repository, opened, answer, "writeIndex");
@@ -441,6 +472,9 @@ namespace fast_fs_hash {
       : writer.takeListed(from)                ? GitIndexWriter::Taken::ALL
                                                : GitIndexWriter::Taken::BROKEN;
     if (taken == GitIndexWriter::Taken::ALL) {
+      if (!writer.ordered(true)) {
+        return !answer.failure.empty();  // none told: a blob only git can fetch
+      }
       writer.write(path);
     }
     return taken != GitIndexWriter::Taken::UNREAD;

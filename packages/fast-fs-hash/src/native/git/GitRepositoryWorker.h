@@ -83,6 +83,14 @@ namespace fast_fs_hash {
     return Napi::Error::New(env, "git repository damaged: " + path).Value();
   }
 
+  /** `answer` for JS; where it is null and the caller asks why, a symbol of the reason in its place. */
+  inline Napi::Value git_told_(Napi::Env env, Napi::Value answer, const GitDamage & damage) {
+    if (!damage.tells || !answer.IsNull()) [[likely]] {
+      return answer;
+    }
+    return Napi::Symbol::New(env, damage.why().empty() ? "unknown" : damage.why());
+  }
+
   /** `Call`: `run(repository, pool)` on the thread, then `result(env)` for JS; `Call::walks(call)`: it may wait for
    *  the disk long. */
   template <typename Call>
@@ -91,7 +99,10 @@ namespace fast_fs_hash {
     GitRepositoryWorker(
       Napi::Env env, Napi::Promise::Deferred deferred, std::shared_ptr<GitRepository> repository, Call call
     ) :
-      AddonWorker(env, deferred, Call::walks(call)), repository_(std::move(repository)), call_(std::move(call)) {}
+      AddonWorker(env, deferred, Call::walks(call)),
+      repository_(std::move(repository)),
+      call_(std::move(call)),
+      damage_(this->repository_->tells) {}
 
    protected:
     void Execute() override {
@@ -110,7 +121,7 @@ namespace fast_fs_hash {
       } else if (git_retries_<Call> && this->damage_.lacked()) {
         answer = git_handle_of_(env, this->repository_);
       } else {
-        answer = this->call_.result(env);
+        answer = git_told_(env, this->call_.result(env), this->damage_);
       }
       git_release_(env, this->repository_);
       if (this->damage_.found()) [[unlikely]] {
