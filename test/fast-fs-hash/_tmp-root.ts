@@ -15,8 +15,8 @@ export const TMP_ROOTS = basename(TMP) === NAME ? TMP : join(TMP, NAME);
 /** What is made once for all runs, and only read: the reaper leaves it, but for old sets in {@link KEPT}. */
 export const SHARED = join(TMP_ROOTS, "shared");
 
-/** The fixtures of _kept.ts, a folder for each text of a test file: the reaper takes one nothing was added to for a
- *  day, and none is read that long. */
+/** The fixtures of _kept.ts, a folder for each text of a test file: the reaper takes one no
+ *  test file began with for two hours. */
 export const KEPT = process.env.FFH_KEPT ?? join(SHARED, "kept"); // FFH_KEPT: for runs given a temp folder of their own
 
 /** What a git that makes a repository in a test copies into it (_run-git.ts). */

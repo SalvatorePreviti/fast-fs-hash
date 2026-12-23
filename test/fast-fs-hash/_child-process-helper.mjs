@@ -2,7 +2,7 @@
 
 import { appendFileSync, readFileSync } from "node:fs";
 
-import { cloneTree, digestFile, FileHashCache, GitRepository, threadPoolTrim, watch } from "fast-fs-hash";
+import { cloneTree, digestFile, FileHashCache, GitRepository, LockFile, threadPoolTrim, watch } from "fast-fs-hash";
 
 // The arguments as JSON: the first one, or else stdin, as Linux takes no argument over 128 KiB
 const args = JSON.parse(process.argv[2] ?? readFileSync(0, "utf8"));
@@ -61,6 +61,60 @@ if (args.mode === "lock-and-hang") {
 
   // Hang until the parent sends "release", kills this process or is gone.
   setTimeout(() => {}, 2147483647);
+}
+
+// Waits for the lock `key` of the file `path`, sending { pid } as the wait begins and { state } at its end; then the
+// event loop decides whether this process ends, the lock still held.
+if (args.mode === "lock-file") {
+  process.channel.unref();
+  const onWait = (pid) => process.send({ pid });
+  const lock = await new LockFile(args.path).lock(args.key, { onWait, maxHeldMs: args.maxHeldMs });
+  process.send({ state: lock.state });
+}
+
+// Holds the lock `key` and sends the pid of a child that lives as long as the stdin it shares with us.
+if (args.mode === "lock-file-parent") {
+  const childProcess = await import("node:child_process");
+  const lock = new LockFile(args.path).tryLock(args.key);
+  const started = childProcess.spawn("cat", { stdio: ["inherit", "ignore", "ignore"] });
+  if (lock.state === "held") {
+    process.send(started.pid);
+  }
+}
+
+// Takes one lock over and over (none unless `locked`), its pid in dir/marks while it holds it: takes, holder, the
+// holder's turn, takes in which another wrote there too. A holder found there is one line of dir/takeovers.
+if (args.mode === "lock-file-hammer") {
+  const { openSync, readSync, writeSync } = await import("node:fs");
+  const locks = new LockFile(args.path);
+  const file = openSync(`${args.dir}/marks`, "r+");
+  const takeovers = openSync(`${args.dir}/takeovers`, "a");
+  const marks = new Float64Array(4);
+  const read = () => readSync(file, marks, 0, 32, 0);
+  const write = () => writeSync(file, marks, 0, 32, 0);
+  for (;;) {
+    const lock = args.locked ? await locks.lock("hammer") : undefined;
+    read();
+    if (marks[1] !== 0) {
+      writeSync(takeovers, `${marks[1]}\n`);
+    }
+    const turn = marks[0];
+    marks[1] = process.pid;
+    marks[2] = turn;
+    write();
+    if (Math.random() < 0.2) {
+      await new Promise((resolve) => setImmediate(resolve)); // killed or met here too
+    }
+    read();
+    if (marks[1] !== process.pid || marks[2] !== turn) {
+      marks[3]++;
+    }
+    marks[0]++;
+    marks[1] = 0;
+    write();
+    lock?.release();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
 }
 
 // Starts a watcher and reports ready, then lets the event loop decide: whether this process exits on its own is the

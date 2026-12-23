@@ -52,6 +52,7 @@ export {
   writeFileAtomic,
   writeFileAtomicIfChanged,
 } from "./io/files";
+export { FileValueCache } from "./io/FileValueCache";
 export {
   findProjectRoot,
   findProjectRootSync,
@@ -86,6 +87,7 @@ export type {
   DirStatsCounts,
   DirStatsOptions,
   DirStatsSizedOptions,
+  FileValueCacheOptions,
   FindNearestFileOptions,
   IXxHash128Functions,
   Lz4ReadAndCompressResult,
@@ -158,6 +160,14 @@ export type {
  */
 export const threadPoolTrim: () => void = binding.poolTrim;
 
+export type {
+  FileLock,
+  FileLockOptions,
+  FileLockState,
+  FileLockSyncOptions,
+  FileLockWaitOptions,
+} from "./lock/lock-file";
+export { LockFile } from "./lock/lock-file";
 export { clearLeases, withLease } from "./lease/lease";
 
 export { hashesToHexArray, hashToHex } from "./core/functions";
