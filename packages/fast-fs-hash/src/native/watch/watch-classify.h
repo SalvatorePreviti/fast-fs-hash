@@ -320,7 +320,7 @@ namespace fast_fs_hash {
 
   /** Whether the walks of `treeRoots` (sorted) reach `path`, as its events are judged: the rules leave it and each
    *  folder from its innermost root down in, and, links not followed, none is a link by `kindOf` (a walk lists names by
-   *  lstat). Asked for listed files only: nothing else the walks miss enters a backend's data. */
+   *  lstat). Asked for listed files and folders of moved rules: nothing else the walks miss enters a backend's data. */
   template <typename KindOf>
   inline bool watch_tree_reaches(
     const IgnoreSet & ign,

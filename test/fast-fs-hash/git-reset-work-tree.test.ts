@@ -642,6 +642,20 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     },
   );
 
+  it("answers null, nothing changed, for a commit whose tree a partial clone may fetch, and for that tree", () => {
+    const { root: from, outside, tree } = make(init, ALL, ALL);
+    git(from, "config", "uploadpack.allowFilter", "true");
+    const root = join(dirname(from), "partial");
+    git(from, "clone", "-q", "--no-checkout", "--filter=tree:0", `file://${from}`, root);
+    const partial = { root, outside, tree };
+    expectRefused(partial, git(from, "rev-parse", "HEAD").trim());
+    expectRefused(partial, tree);
+    const blob = runGit(root, ["hash-object", "-w", "--stdin"], { env, input: "here\n" }).toString().trim();
+    for (const id of ["HEAD", blob]) {
+      expect(() => open(root).resetWorkTreeSync(id), id).toThrow(TypeError);
+    }
+  });
+
   it("throws, nothing changed, where the tree's file is a commit", () => {
     const root = make(init, A, A).root;
     const commit = Buffer.from(git(root, "rev-parse", "HEAD").trim(), "hex");

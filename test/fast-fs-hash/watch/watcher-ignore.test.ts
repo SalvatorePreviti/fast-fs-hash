@@ -2002,6 +2002,34 @@ for (const backend of WATCH_BACKENDS) {
     );
 
     it.skipIf(WINDOWS)(
+      "reports a link not followed led elsewhere and nothing below it, a repository nested there asked about before",
+      async () => {
+        const dir = freshDir(); // in no repository
+        files(dir, { "up/.git/": "", "up/f": "1", "in/.git/": "", "in/src/nest/a.txt": "1" });
+        files(dir, { "in/gen/nest/.git/": "", "in/gen/nest/.gitignore": "*\n", "in/gen/nest/a.txt": "1" });
+        const link = join(dir, "up", "link");
+        symlinkSync(join(dir, "in", "gen"), link);
+        const batches = await startCollect(opts({ paths: join(dir, "up"), gitignore: true, followSymlinks: false }));
+        const ignored = () => watchers[0].isIgnored(join(link, "nest", "a.txt"), false);
+        const states = [ignored()];
+
+        rmSync(link);
+        symlinkSync(join(dir, "in", "src"), link);
+        await watchers[0].flush();
+        const led = relEvents(batches.splice(0), dir);
+        files(dir, { "in/src/nest/a.txt": "2, longer" });
+        await watchers[0].flush();
+        states.push(ignored());
+
+        expect({ states, led, written: relEvents(batches, dir) }).toEqual({
+          states: [true, false],
+          led: ["update up/link"],
+          written: [],
+        });
+      },
+    );
+
+    it.skipIf(WINDOWS)(
       "reads the .gitignore of a folder made in the place of a link while neither was watched",
       async () => {
         const dir = freshDir(); // in no repository
