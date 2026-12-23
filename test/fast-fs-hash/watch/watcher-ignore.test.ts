@@ -1944,6 +1944,12 @@ for (const backend of WATCH_BACKENDS) {
 
     it.skipIf(WINDOWS).each([
       { also: "no other root", others: [], read: [false, false, true] },
+      {
+        also: "no other root, but the link is led back",
+        others: [],
+        to: ["two", "in/one"],
+        read: [true, false, false],
+      },
       { also: "no other root, by setPaths()", others: [], set: true, read: [false, false, true] },
       { also: "another link into the first", others: ["links/kept"], read: [true, false, true] },
       { also: "a plain root in the first", others: ["in/one/lib"], read: [true, false, true] },
@@ -1955,7 +1961,7 @@ for (const backend of WATCH_BACKENDS) {
       { also: "a root above the first", others: ["in"], read: [true, false, true] },
     ])(
       "reads the config of a repository no more once the link into it leads elsewhere, but where a root needs it: $also",
-      async ({ others, set, read }) => {
+      async ({ others, set, to = ["two", "three"], read }) => {
         const dir = freshDir(); // in no repository
         const names = ["in/one", "two", "three"];
         files(dir, Object.fromEntries(names.map((name) => [`${name}/.git/config`, ""])));
@@ -1967,7 +1973,7 @@ for (const backend of WATCH_BACKENDS) {
           symlinkSync(join(dir, "in", "one", "pkg"), join(dir, "links", link));
         }
         await startCollect(opts({ paths: paths(), gitignore: true }));
-        for (const name of ["two", "three"]) {
+        for (const name of to) {
           if (set) {
             root = join(dir, "links", name);
           } else {
