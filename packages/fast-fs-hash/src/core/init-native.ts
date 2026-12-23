@@ -244,6 +244,8 @@ export type NativeGitDiffArgs = [
   context: number,
   /** Of gitDiffRecords alone. */
   moved: boolean,
+  /** Of gitDiff alone. */
+  binary: boolean,
 ];
 
 /** One gitShortId call's. */

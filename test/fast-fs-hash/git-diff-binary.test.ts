@@ -1,0 +1,390 @@
+/** diff()'s "patch" with `binary` beside git diff --binary: git's text around the data, which git apply takes back. */
+
+import { appendFileSync, chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { inflateSync } from "node:zlib";
+
+import type { GitDiffOptions } from "fast-fs-hash";
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { BOTH_FORMATS, diffArgs, GitCases, INDEX } from "./_git-cases";
+import type { Tree } from "./_git-trees";
+import { changed, link, program, submodule, treesIn } from "./_git-trees";
+
+const cases = new GitCases("git-diff-binary");
+
+afterAll(() => cases.clean());
+
+/** `size` bytes that do not deflate, the same for one `seed`. */
+function noise(size: number, seed = 1): Buffer {
+  const out = Buffer.alloc(size);
+  let state = seed * 2654435761;
+  for (let i = 0; i < size; ++i) {
+    state = (Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x9e3779b9) | 0;
+    out[i] = state >>> 24;
+  }
+  out[0] = 0; // binary to git, whatever the size
+  return out;
+}
+
+/** `text` with `put` in place of `count` bytes at `at`. */
+const spliced = (text: Buffer, at: number, count: number, put: Buffer | string): Buffer =>
+  Buffer.concat([text.subarray(0, at), Buffer.from(put), text.subarray(at + count)]);
+
+const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
+const HUNK = /^(literal|delta) (\d+)\n((?:[A-Za-z][^\n]+\n)*)\n/gm;
+
+/** The bytes of lines in git's base 85. */
+function decoded(lines: string): Buffer {
+  const bytes: number[] = [];
+  for (const line of lines.split("\n").slice(0, -1)) {
+    const code = line.charCodeAt(0);
+    const words = Buffer.alloc(((line.length - 1) / 5) * 4);
+    for (let i = 0; i < words.length / 4; ++i) {
+      let word = 0;
+      for (const digit of line.slice(1 + i * 5, 6 + i * 5)) {
+        word = word * 85 + DIGITS.indexOf(digit);
+      }
+      words.writeUInt32BE(word, i * 4);
+    }
+    bytes.push(...words.subarray(0, code <= 90 ? code - 64 : code - 70));
+  }
+  return Buffer.from(bytes);
+}
+
+/** Each hunk of a patch, `literal` or `delta`. */
+const kindsOf = (patch: string): string[] => [...patch.matchAll(HUNK)].map((hunk) => hunk[1]!);
+
+/** The patch with no data: what git and this library have alike. */
+const bare = (patch: string): string => patch.replace(HUNK, "<data>\n");
+
+/** Expects git's text but for the data, that each hunk inflates to the size it tells, and gives the patch. */
+async function patchOf(dir: string, options: GitDiffOptions = {}): Promise<string> {
+  const asked: GitDiffOptions = { ...options, format: "patch", binary: true };
+  const repository = cases.repository(dir);
+  const ours = await repository.diff(asked);
+  expect(ours).not.toBeNull();
+  expect(repository.diffSync(asked)).toEqual(ours);
+  const args = diffArgs(asked).flatMap((arg) => (arg === "--full-index" ? [arg, "--binary"] : arg));
+  const git = await cases.ask(dir, args);
+  expect(git).not.toBeNull();
+  const text = ours!.toString("latin1");
+  expect(bare(text)).toBe(bare(git!.toString("latin1")));
+  for (const [, , size, lines] of text.matchAll(HUNK)) {
+    expect(inflateSync(decoded(lines!))).toHaveLength(Number(size));
+  }
+  return text;
+}
+
+/** Expects that git apply makes `to` of `from` by the patch and `from` of `to` by its reverse, each in a repository
+ *  without the other's files: git takes a blob it has for the result, and never looks at the data then. */
+function expectApplied(format: readonly string[], patch: string, from: Tree, to: Tree): void {
+  for (const [old, now, args] of [
+    [from, to, []],
+    [to, from, ["-R"]],
+  ] as const) {
+    const dir = cases.init(...format);
+    const [tree] = treesIn(cases, dir, old);
+    cases.git(dir, "read-tree", tree!);
+    cases.gitIn(dir, Buffer.from(patch, "latin1"), "apply", "--cached", "--whitespace=nowarn", ...args, "-");
+    const applied = cases.git(dir, "write-tree", "--missing-ok");
+    const [expected] = treesIn(cases, cases.init(...format), now);
+    expect(applied.trim()).toBe(expected);
+  }
+}
+
+/** Expects the patch between two trees, and what git apply makes of it; gives it. */
+async function between(
+  format: readonly string[],
+  from: Tree,
+  to: Tree,
+  options: GitDiffOptions = {},
+  config: readonly (readonly [string, string])[] = [],
+): Promise<string> {
+  const dir = cases.init(...format);
+  for (const [key, value] of config) {
+    cases.git(dir, "config", key, value);
+  }
+  const [old, now] = treesIn(cases, dir, from, to);
+  const patch = await patchOf(dir, { ...options, from: old!, to: now! });
+  expectApplied(format, patch, from, to);
+  return patch;
+}
+
+const sectionOf = (patch: string, name: string): string =>
+  patch.split(/^(?=diff --git )/m).find((section) => section.startsWith(`diff --git a/${name} `))!;
+
+describe.each(BOTH_FORMATS)("a binary patch between two trees, in %s:", (_, format) => {
+  const commit = (digit: string): string => digit.repeat(format.includes("--object-format=sha256") ? 64 : 40);
+
+  it("files added, deleted, changed, emptied, of another mode and kind, beside texts", async () => {
+    const big = noise(3000);
+    const edited = spliced(big, 1500, 1, "xy");
+    const patch = await between(
+      format,
+      {
+        changed: big,
+        deleted: noise(100, 2),
+        emptied: big,
+        filled: "",
+        "link-to-binary": link("t"),
+        mode: big,
+        "mode-too": big,
+        s: submodule(commit("1")),
+        text: changed(20),
+        "text-to-binary": changed(20),
+        "to-link": big,
+        "to-submodule": big,
+      },
+      {
+        added: noise(100, 3),
+        changed: edited,
+        emptied: "",
+        filled: big,
+        "link-to-binary": big,
+        mode: program(big),
+        "mode-too": program(edited),
+        s: submodule(commit("2")),
+        text: changed(20, 9),
+        "text-to-binary": edited,
+        "to-link": link("t"),
+        "to-submodule": submodule(commit("1")),
+      },
+    );
+    expect(patch).not.toContain("Binary files");
+    expect(sectionOf(patch, "mode")).toBe("diff --git a/mode b/mode\nold mode 100644\nnew mode 100755\n");
+    expect(sectionOf(patch, "text")).toContain("\n@@ -7,7 +7,7 @@\n");
+    expect(sectionOf(patch, "emptied")).toContain("\nGIT binary patch\nliteral 0\n");
+    expect(kindsOf(sectionOf(patch, "changed"))).toEqual(["delta", "delta"]);
+    expect(kindsOf(sectionOf(patch, "added"))).toEqual(["literal", "literal"]);
+    expect(sectionOf(patch, "changed").length).toBeLessThan(400);
+  });
+
+  it("files renamed: as they are, edited, and of another mode", async () => {
+    const [a, b, c] = [noise(3000, 1), noise(3000, 2), noise(3000, 3)];
+    const patch = await between(
+      format,
+      { "as is": a, b, c },
+      { "z is": a, 'b "2': spliced(b, 100, 5, ""), c2: program(spliced(c, 0, 0, "\0")) },
+      { renames: true },
+    );
+    expect(patch.match(/^rename to /gm)).toHaveLength(3);
+    expect(kindsOf(patch)).toEqual(["delta", "delta", "delta", "delta"]);
+  });
+
+  it("every length of the last line", async () => {
+    const of = (seed: number) =>
+      Object.fromEntries(Array.from({ length: 120 }, (_, i) => ["f" + i, noise(i + 2, seed + i)]));
+    expect(kindsOf(await between(format, of(1), of(500)))).toHaveLength(240);
+  });
+});
+
+describe("the data of a binary patch", () => {
+  it("is a delta that gives every byte back, whatever moved", async () => {
+    const base = noise(200_000);
+    const rows: [name: string, old: Buffer, now: Buffer][] = [];
+    const put = (...row: (typeof rows)[number]) => rows.push(row);
+    put("swapped", base, Buffer.concat([base.subarray(100_000), base.subarray(0, 100_000)]));
+    put("doubled", base, Buffer.concat([base, base]));
+    put("start", base, spliced(base, 0, 1, "\0\0"));
+    put("end", base, spliced(base, base.length, 0, "end"));
+    put("cut", base, base.subarray(0, 0x10000));
+    put("cut-more", base, base.subarray(0, 0x10001));
+    put("runs", Buffer.alloc(100_000), Buffer.alloc(70_000));
+    put("runs-ended", Buffer.alloc(100_000), spliced(Buffer.alloc(100_000), 50_000, 1, "1"));
+    put("small", noise(15), noise(16));
+    put("one-block", noise(16), spliced(noise(16), 16, 0, "more"));
+    put("other", base, noise(200_000, 9));
+    let random = 7;
+    const below = (n: number) => (random = Math.imul(random, 48271) >>> 1) % n;
+    for (let i = 0; i < 150; ++i) {
+      const old = base.subarray(0, 1 + below(3000));
+      let now: Buffer = Buffer.from(old);
+      for (let edits = 1 + below(5); edits > 0; --edits) {
+        const at = below(now.length + 1);
+        const source = below(3000);
+        now = spliced(now, at, below(200), base.subarray(source, source + below(300)));
+      }
+      put("random" + i, old, Buffer.concat([Buffer.alloc(1), now]));
+    }
+    const side = (at: 1 | 2): Tree => Object.fromEntries(rows.map((row) => [row[0], row[at]]));
+    const patch = await between([], side(1), side(2));
+    for (const name of ["swapped", "doubled", "start", "end", "cut", "cut-more", "runs-ended"]) {
+      expect(kindsOf(sectionOf(patch, name))[0], name).toBe("delta");
+    }
+    expect(kindsOf(sectionOf(patch, "other"))).toEqual(["literal", "literal"]);
+  });
+
+  it("copies from past 16 MiB", async () => {
+    const far = noise(4000);
+    const from = Buffer.concat([Buffer.alloc((16 << 20) + 5), far]);
+    const patch = await between([], { f: from }, { f: Buffer.concat([far, Buffer.from("end")]) });
+    expect(kindsOf(patch)[0]).toBe("delta");
+    expect(patch.slice(0, patch.indexOf("literal")).length).toBeLessThan(600);
+  });
+});
+
+describe("what a binary patch takes for binary", () => {
+  const nul = Buffer.from("a\0\n");
+
+  /** A repository whose HEAD holds `files`, all on disk. */
+  function committed(files: Readonly<Record<string, string | Buffer>>): string {
+    const dir = cases.init();
+    for (const [name, data] of Object.entries(files)) {
+      writeFileSync(`${dir}/${name}`, data);
+    }
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "commit", "-q", "-m", "1");
+    return dir;
+  }
+
+  it("is told by the diff attribute, an empty file by none", async () => {
+    const attributes = "*.bin -diff\n*.txt diff\n*.x diff=x\n";
+    const dir = committed({
+      ".gitattributes": attributes,
+      "a.bin": "1\n",
+      "a.txt": nul,
+      "a.x": "1\n",
+      "deleted-empty.bin": "",
+      "emptied.bin": "1\n",
+    });
+    cases.git(dir, "config", "diff.x.binary", "true");
+    for (const [name, data] of [
+      ["a.bin", "2\n"],
+      ["a.txt", "b\0\n"],
+      ["a.x", "2\n"],
+      ["added-empty.bin", ""],
+      ["emptied.bin", ""],
+    ] as const) {
+      writeFileSync(`${dir}/${name}`, data);
+    }
+    rmSync(`${dir}/deleted-empty.bin`);
+    cases.git(dir, "add", "-A");
+    const patch = await patchOf(dir, { to: INDEX });
+    expect(kindsOf(sectionOf(patch, "a.bin"))).toHaveLength(2);
+    expect(kindsOf(sectionOf(patch, "a.x"))).toHaveLength(2);
+    expect(kindsOf(sectionOf(patch, "emptied.bin"))).toHaveLength(2);
+    expect(kindsOf(sectionOf(patch, "a.txt"))).toHaveLength(0);
+    expect(kindsOf(sectionOf(patch, "added-empty.bin"))).toHaveLength(0);
+    expect(kindsOf(sectionOf(patch, "deleted-empty.bin"))).toHaveLength(0);
+  });
+
+  it("is not the size: git reads a file past core.bigFileThreshold, to show a text's lines and a binary's data", async () => {
+    const big = noise(3000);
+    const patch = await between(
+      [],
+      { added: "", binary: big, mode: changed(200), text: changed(200), "to-text": big },
+      {
+        added: big,
+        binary: spliced(big, 5, 5, "new"),
+        mode: program(changed(200)),
+        text: changed(200, 100),
+        "to-text": changed(200),
+      },
+      {},
+      [["core.bigFileThreshold", "1000"]],
+    );
+    expect(kindsOf(sectionOf(patch, "binary"))).toEqual(["delta", "delta"]);
+    expect(sectionOf(patch, "text")).toContain("\n@@ -98,7 +98,7 @@\n");
+    expect(sectionOf(patch, "mode")).toMatch(/new mode 100755\n$/);
+  });
+
+  it.each(["-diff", "!diff"])(
+    "has an answer under a refused core.bigFileThreshold where git has one, of a file %s",
+    async (attribute) => {
+      const dir = committed({ ".gitattributes": "* " + attribute + "\n", a: nul, mode: nul });
+      writeFileSync(`${dir}/a`, "b\0\n");
+      const trees = [cases.git(dir, "rev-parse", "HEAD^{tree}")];
+      cases.git(dir, "add", "a");
+      trees.push(cases.git(dir, "write-tree"));
+      cases.git(dir, "update-index", "--chmod=+x", "mode");
+      trees.push(cases.git(dir, "write-tree"));
+      appendFileSync(`${dir}/.git/config`, "[core]\n\tbigFileThreshold = x\n");
+      const answers: boolean[] = [];
+      for (const sides of [{ from: trees[0]!, to: trees[1]! }, { from: trees[1]!, to: trees[2]! }, { to: INDEX }, {}]) {
+        const asked = { ...sides, format: "patch", binary: true } as const;
+        const args = diffArgs(asked).flatMap((arg) => (arg === "--full-index" ? [arg, "--binary"] : arg));
+        const git = await cases.ask(dir, args);
+        const ours = await cases.repository(dir).diff(asked);
+        expect(ours === null, JSON.stringify(sides)).toBe(git === null);
+        answers.push(ours !== null);
+      }
+      expect(answers[0]).toBe(true);
+    },
+  );
+
+  it("changes no other format, and nothing where no file is binary", async () => {
+    const dir = committed({ a: nul, t: "1\n" });
+    writeFileSync(`${dir}/a`, "b\0\n");
+    const repository = cases.repository(dir);
+    for (const format of ["raw", "numstat", "hunks"] as const) {
+      expect(await repository.diff({ format, binary: true })).toEqual(await repository.diff({ format }));
+    }
+    writeFileSync(`${dir}/a`, nul);
+    writeFileSync(`${dir}/t`, "2\n");
+    const options = { format: "patch" } as const;
+    expect(await repository.diff({ ...options, binary: true })).toEqual(await repository.diff(options));
+  });
+
+  it("no answer where the blob of a binary file is replaced", async () => {
+    const dir = committed({ a: nul });
+    const [old, other] = cases.blobs(dir, [nul, "b\0\n"]);
+    writeFileSync(`${dir}/a`, "c\0\n");
+    cases.git(dir, "add", "a");
+    cases.git(dir, "replace", old!, other!);
+    const options = { to: INDEX, format: "patch", binary: true } as const;
+    expect(await cases.repository(dir).diff(options)).toBeNull();
+  });
+
+  it("the work tree, as git stores it, the index, and what is not staged", async () => {
+    const big = noise(3000);
+    const dir = committed({
+      ".gitattributes": "*.crlf eol=crlf text -diff\n",
+      "a.crlf": "1\n2\n",
+      deleted: big,
+      edited: big,
+      mode: big,
+      moved: noise(3000, 2),
+      staged: big,
+    });
+    writeFileSync(`${dir}/staged`, spliced(big, 7, 1, "s"));
+    cases.git(dir, "add", "staged");
+    writeFileSync(`${dir}/a.crlf`, "1\r\n3\r\n");
+    rmSync(`${dir}/deleted`);
+    appendFileSync(`${dir}/edited`, "more");
+    if (process.platform !== "win32") {
+      chmodSync(`${dir}/mode`, 0o755);
+    }
+    appendFileSync(`${dir}/staged`, "unstaged");
+    renameSync(`${dir}/moved`, `${dir}/moved-2`);
+    appendFileSync(`${dir}/moved-2`, "more");
+    const work = await patchOf(dir);
+    const index = await patchOf(dir, { to: INDEX });
+    const unstaged = await patchOf(dir, { from: { index: true } });
+    expect(kindsOf(index)).toEqual(["delta", "delta"]);
+    expect(kindsOf(unstaged).length).toBeGreaterThan(kindsOf(index).length);
+    const renamed = cases.repository(dir).diffSync({ untracked: true, renames: true, format: "patch", binary: true });
+    expect(renamed!.toString("latin1")).toMatch(/rename to moved-2\nindex .*\nGIT binary patch\ndelta /);
+
+    // On another clone of HEAD's files, whose store holds none of the new ones
+    const head = {
+      ".gitattributes": "*.crlf eol=crlf text -diff\n",
+      "a.crlf": "1\n2\n",
+      deleted: big,
+      edited: big,
+      mode: big,
+      moved: noise(3000, 2),
+      staged: big,
+    };
+    const now: Tree = {
+      ".gitattributes": head[".gitattributes"],
+      "a.crlf": "1\n3\n",
+      edited: Buffer.concat([big, Buffer.from("more")]),
+      mode: process.platform === "win32" ? big : program(big),
+      staged: Buffer.concat([spliced(big, 7, 1, "s"), Buffer.from("unstaged")]),
+    };
+    expectApplied([], work, head, now);
+    expectApplied([], index, head, { ...head, staged: spliced(big, 7, 1, "s") });
+    const moved = Buffer.concat([noise(3000, 2), Buffer.from("more")]);
+    expectApplied([], renamed!.toString("latin1"), head, { ...now, "moved-2": moved });
+  });
+});
