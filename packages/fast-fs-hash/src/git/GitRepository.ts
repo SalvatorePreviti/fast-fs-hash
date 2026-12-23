@@ -1566,7 +1566,7 @@ export class GitRepository {
 
   /**
    * The refs of {@link refList} whose commit is in the history of `revision`, as `git for-each-ref --merged` lists
-   * them. `null` as {@link mergeBases}, and where a listed ref's commit is missing.
+   * them: a ref whose commit is missing is left out. `null` as {@link mergeBases}.
    * @throws TypeError when `revision` or `prefix` is no string.
    * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
