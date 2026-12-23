@@ -526,14 +526,9 @@ namespace fast_fs_hash {
       out.assign("diff --git ").append(old).append(" ").append(now).append("\n");
       if (from.mode == 0) {
         old = "/dev/null";
-      }
-      if (to.mode == 0) {
-        now = "/dev/null";
-      }
-      // git takes any label that starts so for no file's, that of a prefix starting with a slash too
-      if (old.starts_with('/')) {
         this->tellMode_("new file mode ", to.mode);
-      } else if (now.starts_with('/')) {
+      } else if (to.mode == 0) {
+        now = "/dev/null";
         this->tellMode_("deleted file mode ", from.mode);
       } else if (from.mode != to.mode) {
         this->tellMode_("old mode ", from.mode);

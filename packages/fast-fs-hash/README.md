@@ -1039,7 +1039,7 @@ git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-inde
   --no-ext-diff --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
 ```
 
-A binary file is one line, `Binary files a/<name> and b/<name> differ`. With `binary: true` the command has `--binary` and
+A binary file is one line, `Binary files <srcPrefix><name> and <dstPrefix><name> differ`. With `binary: true` the command has `--binary` and
 the file's data is there in its place, both sides', so that `git apply` gives back every byte, and `git apply -R` too:
 
 ```ts
@@ -1047,7 +1047,8 @@ const backup = await repository.diff({ format: "patch", binary: true });
 ```
 
 With `srcPrefix` and `dstPrefix` one patch holds the changes of several repositories, each with the paths it has in the
-outer one:
+outer one, which `git apply` takes there. It is made without `renames`, as git writes the two names of a rename with no
+prefix:
 
 ```ts
 const inside = await library.diff({ format: "patch", srcPrefix: "a/lib/", dstPrefix: "b/lib/" });

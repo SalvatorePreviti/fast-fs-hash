@@ -361,9 +361,9 @@ export interface GitDiffOptions {
    *  back; it is not byte for byte git's, see {@link GitRepository.diff}. Default `false`: one line tells it. */
   binary?: boolean | undefined;
   /** `--src-prefix`, for `"patch"` and the text of {@link GitRepository.diffRecords}: what stands before the old
-   *  side's name in the lines that name both sides, quoted with it. The config's prefixes (`diff.noprefix` and the
-   *  like) are not used, given or not. At one that starts with `/` git, and so this, tells each file as added (as
-   *  deleted, at such a `dstPrefix`). Default `"a/"`. */
+   *  side's name in the lines that name both sides, quoted with it. The two names of a rename stand without it, as
+   *  git's: a patch for the repository around this one is made without `renames`. The config's prefixes
+   *  (`diff.noprefix` and the like) are not used, given or not. Default `"a/"`. */
   srcPrefix?: string | undefined;
   /** `--dst-prefix`: the new side's, as `srcPrefix`. Default `"b/"`. */
   dstPrefix?: string | undefined;

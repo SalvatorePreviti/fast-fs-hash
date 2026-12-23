@@ -338,9 +338,7 @@ describe("a patch by the config and the attributes", () => {
       ["a b/", "b/"],
       ['a"/', "b\t/"],
       ["a/", "b\\\n\x7f\x01/"],
-      ["é/", "/"], // git then tells each file as deleted, or as added
-      ["/", "b/"],
-      ["/", "/"],
+      ["é/", "ü/"],
     ] as const) {
       const patch = await patchOf(dir, { ...options, renames: true, srcPrefix, dstPrefix });
       expect(patch).toMatch(/^rename from old name\nrename to "n\\"n"$/m);
@@ -350,6 +348,22 @@ describe("a patch by the config and the attributes", () => {
     expect(await label("a b/")).toEqual(["--- a b/f\t", "+++ b/f"]);
     expect(await label('"/')).toEqual(['--- "\\"/f"', "+++ b/f"]);
     expect(await label()).toEqual(["--- a/f", "+++ b/f"]);
+  });
+
+  it("applies in the repository around this one by its prefixes, but for a rename's names, which have none", async () => {
+    const old = { f: "1\n", gone: "1\n", "old name": late[0] };
+    const { dir, options } = staged(old, { f: "2\n", new: "1\n2\n", "new name": late[1] });
+    const outer = cases.kept(() => {
+      const top = cases.init();
+      cases.git(top, "read-tree", "--prefix=lib/", treesIn(cases, top, old)[0]!);
+      return top;
+    });
+    const applies = async (renames: boolean) => {
+      const patch = await patchOf(dir, { ...options, renames, srcPrefix: "a/lib/", dstPrefix: "b/lib/" });
+      return cases.askSync(outer, ["apply", "--check", "--cached", "-"], cases.env, patch).code;
+    };
+    expect(await applies(false), "with no renames").toBe(0);
+    expect(await applies(true), "with renames").not.toBe(0);
   });
 
   it.each([

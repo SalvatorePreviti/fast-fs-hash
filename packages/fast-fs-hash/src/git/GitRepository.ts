@@ -319,7 +319,8 @@ function numberOf<Key extends string>(
   return given;
 }
 
-/** `options.srcPrefix` or `options.dstPrefix`, `by` where it is left out: git's own ends at a NUL. */
+/** `options.srcPrefix` or `options.dstPrefix`, `by` where it is left out: git's own ends at a NUL, and
+ *  at a slash in front git tells each file as added or deleted. */
 function patchPrefix(
   method: DiffMethod,
   options: GitDiffOptions | undefined,
@@ -327,8 +328,8 @@ function patchPrefix(
   by: string,
 ) {
   const given: unknown = options?.[key] ?? by;
-  if (typeof given !== "string" || given.includes("\0")) {
-    throw new TypeError(`${method}: ${key} must be a string with no NUL`);
+  if (typeof given !== "string" || given.includes("\0") || given.startsWith("/")) {
+    throw new TypeError(`${method}: ${key} must be a string with no NUL and no slash in front`);
   }
   return given;
 }
@@ -1117,8 +1118,8 @@ export class GitRepository {
    *   --no-ext-diff --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
    * ```
    *
-   * Its names and lines are the bytes git has, UTF-8 or not. A binary file is one line, `Binary files a/<name> and
-   * b/<name> differ` (`/dev/null` for no file).
+   * Its names and lines are the bytes git has, UTF-8 or not. A binary file is one line, `Binary files
+   * <srcPrefix><name> and <dstPrefix><name> differ` (`/dev/null` for no file).
    *
    * With `binary` that command has `--binary`, and in place of the line stands the file's data, whole (`literal`) or as
    * a `delta` from the other side where that is smaller, the new side's first, then the old one's. It is a patch
@@ -1209,8 +1210,8 @@ export class GitRepository {
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` or `to` is no string,
    *  `{ index: true }` or null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no
-   *  number, `srcPrefix` or `dstPrefix` is no string or has a NUL, `untracked` is neither a boolean nor an array of
-   *  strings, `folders` or `pathspecs` is no such array, or both are given.
+   *  number, `srcPrefix` or `dstPrefix` is no string, has a NUL or starts with `/`, `untracked` is neither a boolean
+   *  nor an array of strings, `folders` or `pathspecs` is no such array, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1255,8 +1256,9 @@ export class GitRepository {
    * const parts = whole?.files.map((file) => whole.text?.subarray(file.textStart, file.textEnd));
    * ```
    * @throws TypeError when a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
-   *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `untracked` is neither
-   *  a boolean nor an array of strings, `folders` or `pathspecs` is no such array, or both are given.
+   *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `srcPrefix` or
+   *  `dstPrefix` is no string, has a NUL or starts with `/`, `untracked` is neither a boolean nor an array of strings,
+   *  `folders` or `pathspecs` is no such array, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
