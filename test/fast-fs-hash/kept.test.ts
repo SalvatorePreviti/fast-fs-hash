@@ -54,7 +54,10 @@ it("builds a fixture once for every run of one text of the test file, and again 
   const path = taken(new KeptFixtures(FILE, STORE));
   expect(readFileSync(path, "utf8")).toBe("one");
   expect(basename(dirname(path))).toMatch(/^[0-9a-f]+$/);
+  const set = join(STORE, String(path.slice(STORE.length + 1).split(/[\\/]/)[0]));
+  utimesSync(set, 1, 1);
   expect(taken(new KeptFixtures(`${FILE}?rows=1of8`, STORE))).toBe(path);
+  expect(lstatSync(set).mtimeMs).toBeGreaterThan(1000); // each use renews the time it is reaped by
   expect(builds).toBe(1);
 
   writeFileSync(FILE, "2");

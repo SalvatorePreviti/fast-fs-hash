@@ -21,6 +21,7 @@
 #include "file-hash-cache/file-cache-binding.h"
 #include "watch/watch-binding.h"
 #include "lease/lease-binding.h"
+#include "lock/file-lock-binding.h"
 #include "AddonData_impl.h"  // IWYU pragma: keep
 
 #include "fsh_build_id.h"  // IWYU pragma: keep (FSH_BUILD_ID, written by scripts/build-native.js)
@@ -111,7 +112,7 @@ namespace {
     // File comparison
     exports.Set("filesEqual", Napi::Function::New(env, fast_fs_hash::bindFilesEqual));
     exports.Set("writeFileAtomic", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomic));
-    exports.Set("writeFileAtomicIfChanged", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomicIfChanged));
+    exports.Set("writeFileAtomicSync", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomicSync));
 
     // Path normalization (relativize + sort + dedup over the encoded buffer)
     exports.Set("normalizeEncodePaths", Napi::Function::New(env, fast_fs_hash::bindNormalizeEncodePaths));
@@ -170,6 +171,17 @@ namespace {
     exports.Set("leaseRelease", Napi::Function::New(env, fast_fs_hash::bindLeaseRelease));
     exports.Set("leaseSize", Napi::Function::New(env, fast_fs_hash::bindLeaseSize));
     exports.Set("leaseClear", Napi::Function::New(env, fast_fs_hash::bindLeaseClear));
+
+    // Locks named by a key, in a kept lock file (one table for the process)
+    exports.Set("fileLockPath", Napi::Function::New(env, fast_fs_hash::bindFileLockPath));
+    exports.Set("fileLockTake", Napi::Function::New(env, fast_fs_hash::bindFileLockTake));
+    exports.Set("fileLockWaitId", Napi::Function::New(env, fast_fs_hash::bindFileLockWaitId));
+    exports.Set("fileLockWait", Napi::Function::New(env, fast_fs_hash::bindFileLockWait));
+    exports.Set("fileLockCancel", Napi::Function::New(env, fast_fs_hash::bindFileLockCancel));
+    exports.Set("fileLockBlock", Napi::Function::New(env, fast_fs_hash::bindFileLockBlock));
+    exports.Set("fileLockSlot", Napi::Function::New(env, fast_fs_hash::bindFileLockSlot));
+    exports.Set("fileLockHolder", Napi::Function::New(env, fast_fs_hash::bindFileLockHolder));
+    exports.Set("fileLockRelease", Napi::Function::New(env, fast_fs_hash::bindFileLockRelease));
 
     // Pool management
     exports.Set("poolTrim", Napi::Function::New(env, poolTrim));

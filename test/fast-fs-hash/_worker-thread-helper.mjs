@@ -29,8 +29,10 @@ if (!isMainThread && parentPort && workerData) {
     const repository = new GitRepository({ root: workerData.root, env: workerData.env });
     const [status] = await repository.status([path.join(workerData.root, "f.txt")]);
     const info = await repository.info();
+    // Each one that ends starts the next: calls are under way whenever the parent stops this thread
+    const again = () => void repository.untracked().then(again);
     for (let i = 0; i < workerData.calls; ++i) {
-      void repository.untracked();
+      again();
     }
     parentPort.postMessage([info, status]);
   } else if (workerData.mode === "git-objects") {
@@ -107,6 +109,20 @@ if (!isMainThread && parentPort && workerData) {
       repository.configSync();
     }
     parentPort.postMessage((await external()) - before);
+    setTimeout(() => {}, 2147483647);
+  } else if (workerData.mode === "lock-file") {
+    // Holds the lock `hold` and waits for `wait`, or blocks for `block`; until terminated.
+    const { LockFile } = await import("fast-fs-hash");
+    const { path: file, hold, wait, block, maxHeldMs } = workerData;
+    const locks = new LockFile(file);
+    if (block) {
+      locks.lockSync(block, { onWait: () => parentPort.postMessage("blocking") });
+    }
+    const lock = locks.tryLock(hold, { maxHeldMs });
+    if (wait) {
+      void locks.lock(wait);
+    }
+    parentPort.postMessage(lock.state);
     setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "lock-and-hang") {
     const cache = new FileHashCache({

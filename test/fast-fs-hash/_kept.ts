@@ -17,6 +17,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -286,13 +287,14 @@ export class KeptFixtures {
     const source = file.replace(/\?.*$/, "");
     const sources = new Set([...sourcesOf(source), ...sourcesOf(import.meta.filename)]);
     this.#own = tmpRoot(basename(source, ".test.ts"));
-    // None is read for a day, past which git writes to a linked work tree's folder again, and _reap-tmp.ts removes it
+    // None is read for a day, past which git writes to a linked work tree's folder again
     const halfDay = String(Math.floor(Date.now() / 43_200_000));
     this.#set = join(
       store,
       sha([halfDay, surroundings(), ...Array.from(sources, (path) => readFileSync(path))]),
     ).replaceAll("\\", "/");
     mkdirSync(this.#set, { recursive: true });
+    utimesSync(this.#set, new Date(), new Date()); // _reap-tmp.ts removes one unused for two hours
   }
 
   /** What `build` made for `name`, now or in an earlier run: it makes its files below {@link madeIn}, and gives plain

@@ -6,6 +6,7 @@
 #define _FAST_FS_HASH_ADDON_DATA_IMPL_H
 
 #include "core/AddonWorker.h"
+#include "lock/file-lock-core.h"
 #include "watch/Watcher.h"
 
 #include <vector>
@@ -103,6 +104,7 @@ namespace fast_fs_hash {
     // during drain and queue uv_async_send; drain_cb_ now bails on this flag.
     addonData->closing.store(true, std::memory_order_release);
 
+    FileLocks::dropEnv(addonData);
     addonData->active_cancels.fire_all();
     addonData->pool.shutdown();
 

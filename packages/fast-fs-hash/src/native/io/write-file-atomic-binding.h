@@ -1,62 +1,107 @@
+/** napi bindings: writeFileAtomic{,Sync}(path, data, mode, newMode, onlyIfChanged, flush, makeFolders). */
+
 #ifndef _FAST_FS_HASH_WRITE_FILE_ATOMIC_BINDING_H
 #define _FAST_FS_HASH_WRITE_FILE_ATOMIC_BINDING_H
 
-#include "core/napi-helpers.h"
+#include "core/napi-args.h"
 #include "io/WriteFileAtomicWorker.h"
 
 namespace fast_fs_hash {
 
-  /**
-   * Shared body of `writeFileAtomic` and `writeFileAtomicIfChanged`.
-   *
-   * `data` is a string (UTF-8), a Buffer or any typed array, or a bare ArrayBuffer. Copied here rather
-   * than borrowed: the write runs on a pool thread, by which time JS is free to have mutated or dropped
-   * the original.
-   */
-  static Napi::Value bindWriteFileAtomicImpl(const Napi::CallbackInfo & info, bool onlyIfChanged) {
-    const auto env = info.Env();
-    if (!fsh_require_string(env, info[0], "writeFileAtomic: path must be a string")) {
-      return {env, nullptr};
+  /** An optional mode into `mode`, left as it is when undefined. False with a TypeError pending. */
+  static bool write_atomic_mode_(Napi::Env env, const Napi::Value & value, const char * refusal, int & mode) {
+    if (value.IsUndefined()) {
+      return true;
     }
-    std::string data;
+    const double number = value.IsNumber() ? value.As<Napi::Number>().DoubleValue() : -1;
+    if (!(number >= 0 && number <= 07777) || number != static_cast<int>(number)) [[unlikely]] {
+      napi_throw_type_error(env, nullptr, refusal);
+      return false;
+    }
+    mode = static_cast<int>(number);
+    return true;
+  }
+
+  /** The arguments: `data` a string, its UTF-8 in `text`, or a view or an ArrayBuffer, its bytes borrowed. False with a
+   *  TypeError pending. */
+  static bool write_atomic_args_(
+    const Napi::CallbackInfo & info, FshAtomicWrite & write, std::string & text, const char *& data, size_t & len
+  ) {
+    const auto env = info.Env();
+    if (!fsh_require_string(env, info[0], "writeFileAtomic: path must be a string")) [[unlikely]] {
+      return false;
+    }
+    write.path = info[0].As<Napi::String>().Utf8Value();
+    if (write.path.find('\0') != std::string::npos) [[unlikely]] {
+      napi_throw_type_error(env, nullptr, "writeFileAtomic: path must not hold a NUL");
+      return false;
+    }
     if (info[1].IsString()) {
-      data = info[1].As<Napi::String>().Utf8Value();
+      text = info[1].As<Napi::String>().Utf8Value();
+      data = text.data();
+      len = text.size();
     } else if (info[1].IsTypedArray()) {
       const auto view = info[1].As<Napi::TypedArray>();
-      const auto * bytes = static_cast<const char *>(view.ArrayBuffer().Data()) + view.ByteOffset();
-      data.assign(bytes, view.ByteLength());
+      data = static_cast<const char *>(view.ArrayBuffer().Data()) + view.ByteOffset();
+      len = view.ByteLength();
     } else if (info[1].IsDataView()) {
       const auto view = info[1].As<Napi::DataView>();
-      data.assign(static_cast<const char *>(view.Data()), view.ByteLength());
+      data = static_cast<const char *>(view.Data());
+      len = view.ByteLength();
     } else if (info[1].IsArrayBuffer()) {
       auto buffer = info[1].As<Napi::ArrayBuffer>();
-      data.assign(static_cast<const char *>(buffer.Data()), buffer.ByteLength());
+      data = static_cast<const char *>(buffer.Data());
+      len = buffer.ByteLength();
     } else {
-      Napi::TypeError::New(env, "writeFileAtomic: data must be a string, a buffer or an ArrayBuffer")
-        .ThrowAsJavaScriptException();
-      return {env, nullptr};
+      napi_throw_type_error(env, nullptr, "writeFileAtomic: data must be a string, a buffer or an ArrayBuffer");
+      return false;
+    }
+    if (
+      !write_atomic_mode_(env, info[2], "writeFileAtomic: mode must be an integer from 0 to 0o7777", write.mode) ||
+      !write_atomic_mode_(env, info[3], "writeFileAtomic: newMode must be an integer from 0 to 0o7777", write.newMode)
+    ) [[unlikely]] {
+      return false;
+    }
+    write.onlyIfChanged = info[4].IsUndefined() || arg_true_(info[4]);
+    write.flush = info[5].IsUndefined() || arg_true_(info[5]);
+    write.folders = info[6].IsUndefined() || arg_true_(info[6]);
+    return !env.IsExceptionPending();
+  }
+
+  /** writeFileAtomicSync(path, data, mode, newMode, onlyIfChanged, flush, makeFolders) → boolean: whether it wrote */
+  static Napi::Value bindWriteFileAtomicSync(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    FshAtomicWrite write;
+    std::string text;
+    const char * data = nullptr;
+    size_t len = 0;
+    if (!write_atomic_args_(info, write, text, data, len)) [[unlikely]] {
+      return env.Undefined();
+    }
+    const int result = write.run(data, len);
+    if (result < 0) [[unlikely]] {
+      fsh_atomic_write_error(env, write, result).ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
+    return Napi::Boolean::New(env, result == 1);
+  }
+
+  /** writeFileAtomic(path, data, mode, newMode, onlyIfChanged, flush, makeFolders) → Promise of the same */
+  static Napi::Value bindWriteFileAtomic(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    FshAtomicWrite write;
+    std::string text;
+    const char * data = nullptr;
+    size_t len = 0;
+    if (!write_atomic_args_(info, write, text, data, len)) [[unlikely]] {
+      return env.Undefined();
+    }
+    if (len != 0 && data != text.data()) {
+      text.assign(data, len);
     }
     const auto deferred = Napi::Promise::Deferred::New(env);
-    auto * worker =
-      new WriteFileAtomicWorker(env, deferred, info[0].As<Napi::String>().Utf8Value(), std::move(data), onlyIfChanged);
-    worker->Queue();
+    (new WriteFileAtomicWorker(env, deferred, std::move(write), std::move(text)))->Queue();
     return deferred.Promise();
-  }
-
-  /** writeFileAtomic(path, data) → Promise&lt;FshWriteFileResult&gt; */
-  static Napi::Value bindWriteFileAtomic(const Napi::CallbackInfo & info) {
-    return bindWriteFileAtomicImpl(info, false);
-  }
-
-  /**
-   * writeFileAtomicIfChanged(path, data) → Promise&lt;FshWriteFileResult&gt;
-   *
-   * The same write, skipped when the file already holds exactly these bytes — so its mtime survives,
-   * which is what a watcher, a test runner and a reader's own reload gate all key on. The comparison
-   * runs on the pool thread, so an unchanged file costs one trip and no JS string.
-   */
-  static Napi::Value bindWriteFileAtomicIfChanged(const Napi::CallbackInfo & info) {
-    return bindWriteFileAtomicImpl(info, true);
   }
 
 }  // namespace fast_fs_hash

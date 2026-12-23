@@ -156,6 +156,40 @@ export interface GitTrackedOptions {
   unchecked?: boolean | undefined;
 }
 
+/** Options for {@link GitRepository.search}. */
+export interface GitSearchOptions {
+  /** `--cached`: what the index holds, in place of the work tree's files. Not beside `untracked`. Default `false`. */
+  index?: boolean | undefined;
+  /** `--untracked`: the untracked files too, as {@link GitRepository.untracked} lists them. The tracked ones are those
+   *  named without it, where git leaves out the ones an ignore rule matches. Default `false`. */
+  untracked?: boolean | undefined;
+  /** A commit, or an annotated tag of one (`"HEAD"`): its files, whatever the index and the disk have since, named
+   *  from the top without the `HEAD:` git puts before each, as every other name here is. Their `diff` attributes are
+   *  those of the `.gitattributes` on the disk, as git takes them. `null` where it names no commit (a tree's own id
+   *  too), and beside `index` or `untracked`, which git refuses. Default: none. */
+  revision?: string | undefined;
+  /** `-w`: only as whole words, with no ASCII letter, digit or `_` right before or after. Default `false`. */
+  words?: boolean | undefined;
+  /** `-i`: the case of ASCII letters does not count. Default `false`. */
+  ignoreCase?: boolean | undefined;
+  /** `--all-match`: only the files that hold each of the texts, on one line or on several; a text of several lines
+   *  is several texts. {@link GitRepository.searchLines} gives every line of theirs that holds one. Default
+   *  `false`. */
+  allTexts?: boolean | undefined;
+  /** `false` is `-I`: a file git takes for binary, by its `diff` attribute or a NUL near its start, is left out.
+   *  Default `true`. */
+  binary?: boolean | undefined;
+  /** As {@link GitTrackedOptions.folders}. */
+  folders?: readonly string[] | undefined;
+  /** As {@link GitTrackedOptions.pathspecs}. */
+  pathspecs?: readonly string[] | undefined;
+  /** Stops the search, between two files: the promise then rejects with its reason. */
+  signal?: AbortSignal | null | undefined;
+}
+
+/** Options for {@link GitRepository.searchLines}: a binary file is always left out. */
+export type GitSearchLinesOptions = Omit<GitSearchOptions, "binary">;
+
 /** Options for {@link GitRepository.untracked}. */
 export interface GitUntrackedOptions {
   /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
@@ -506,8 +540,13 @@ export interface GitLogOptions {
    *  parent, with `firstParent` too, by commits `before` and `since` leave. So a `since` later than the first commits
    *  after `not` leaves nothing, as in git. No answer without a commit in `not`. Default `false`. */
   ancestryPath?: boolean | undefined;
-  /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing.
-   *  Default all. */
+  /** After the commits given, those that bound them too, as `--boundary`: each parent of one given that is not given
+   *  itself, whichever option left it out, `limit` too. {@link GitRepository.log} puts a `-` before the id of each, as
+   *  `git rev-list` does; {@link GitLogRecord} says it. They are in git's order, but several with `firstParent` may
+   *  not be. Default `false`. */
+  boundary?: boolean | undefined;
+  /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing,
+   *  but with `boundary`, which reads the parents and so throws. Default all. */
   limit?: number | undefined;
   /** Only commits whose message holds this text, each letter as written. A line end parts texts of which one is enough,
    *  as for git. */
@@ -536,6 +575,8 @@ export interface GitLogFile {
 export interface GitLogRecord {
   /** Its whole id, 40 or 64 hex digits. */
   readonly id: string;
+  /** Whether it is one that `boundary` added. */
+  readonly boundary: boolean;
   /** What it changed; empty for a merge, but with `firstParent`, and for a commit of no change. */
   readonly files: readonly GitLogFile[];
 }

@@ -17,6 +17,7 @@ import type {
   NativeGitRepositoryEnv,
   NativeGitShortIdArgs,
   NativeGitRevisions,
+  NativeGitSearchArgs,
   NativeGitTrackedArgs,
   NativeGitTree,
   NativeGitUntrackedArgs,
@@ -51,6 +52,8 @@ import type {
   GitRepositoryOptions,
   GitShortIdOptions,
   GitStatusOptions,
+  GitSearchLinesOptions,
+  GitSearchOptions,
   GitTrackedOptions,
   GitTreeOptions,
   GitIgnoreSubmodules,
@@ -95,6 +98,8 @@ const {
   gitRefList,
   gitRefListSync,
   gitRefs,
+  gitRefsContaining,
+  gitRefsContainingSync,
   gitRefsSync,
   gitResolve,
   gitResolveSync,
@@ -102,6 +107,8 @@ const {
   gitShortIdSync,
   gitStatus,
   gitStatusSync,
+  gitSearch,
+  gitSearchSync,
   gitTracked,
   gitTrackedSync,
   gitTree,
@@ -332,6 +339,28 @@ function namesOf<Key extends "folders" | "pathspecs" | "untracked">(
 
 function namesRefusal(key: "folders" | "pathspecs" | "untracked"): TypeError {
   return new TypeError(`expected ${key} to be an array of ${key === "pathspecs" ? key : "names"}`);
+}
+
+/** The lines of a search's texts, each element read once; throws for none, or for one of another type. */
+function textsOf(value: string | readonly string[]): readonly string[] {
+  if (typeof value === "string") {
+    return value.split("\n");
+  }
+  const texts: string[] = [];
+  for (let i = 0; Array.isArray(value) && i < value.length; ++i) {
+    const text: unknown = value[i];
+    if (typeof text !== "string") {
+      throw new TypeError("search: a text must be a string");
+    }
+    // no spread: a text may have more lines than a call takes arguments
+    for (const line of text.split("\n")) {
+      texts.push(line);
+    }
+  }
+  if (texts.length === 0) {
+    throw new TypeError("search: expected a text, or an array of one or more");
+  }
+  return texts;
 }
 
 /** The two of a method that takes both. */
@@ -833,6 +862,60 @@ export class GitRepository {
   /** {@link untracked} on the JS thread. */
   public untrackedSync(options?: GitUntrackedOptions): Buffer | null {
     return gitUntrackedSync(this.#native, ...this.#untrackedArgs(options));
+  }
+
+  /**
+   * The files whose text holds one of `texts`, or with `allTexts` each of them, as `git grep -l -z -F` names them from
+   * the top: names in byte order, each ended by a NUL. A text is taken as it is, never as a pattern; one of several
+   * lines stands for each of its lines, and an empty one for every file but an empty one. The tracked files are
+   * searched as the work tree has them, but a submodule, a symlink, one deleted, one that cannot be read, and one
+   * marked skip-worktree; one marked assume-unchanged as the index has it. One behind a folder that is now a symlink,
+   * deleted for {@link status}, is searched by its path, but with `untracked`, as git does. A file whose stat is the
+   * index's, and which git does not convert, is searched in the index's blob where a pack has it, not opened.
+   *
+   * `null` where only git can tell: with `ignoreCase`, for a text that is not ASCII, whose case git folds by its
+   * locale (an ASCII one matches by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign for a `k` and `ſ`
+   * for an `s` too); where `submodule.recurse`, looked at only for a submodule asked for, has git search it; without
+   * `binary`, for a file whose `diff` attribute cannot be told; for `index` with `untracked`, which git refuses; with
+   * no work tree; where an object to read is missing in a partial clone, which may fetch it; and where {@link tracked},
+   * or with `untracked` {@link untracked}, has no answer. A pathspec by `attr:` has none here.
+   * @throws TypeError when `texts` is no string, nor an array of one or more; when both `folders` and `pathspecs` are
+   *   given. The reason of `signal`, once it aborts.
+   * @throws GitRepositoryDamagedError where the index, which it does not read for a `revision`, or the store of an
+   *   object it reads, is damaged (as {@link GitRepositoryDamagedError} lists): an object the index or the commit
+   *   names that is gone or no blob too, but for the empty blob, whose id gives its content. Without `binary`, a
+   *   binary file is judged by its start alone: damage past it is not told.
+   */
+  public async search(texts: string | readonly string[], options?: GitSearchOptions): Promise<Buffer | null> {
+    return this.#search(texts, options, false);
+  }
+
+  /** {@link search} on the JS thread, where no `signal` can stop it once begun. */
+  public searchSync(texts: string | readonly string[], options?: GitSearchOptions): Buffer | null {
+    return this.#searchSync(texts, options, false);
+  }
+
+  /**
+   * The lines that hold one of `texts`, byte for byte as `git grep -n -z -I -F --full-name` prints them: the file's
+   * name from the top, a NUL, the line's number from 1, a NUL, the line and a `\n`. A line is given once, whatever it
+   * holds, with the `\r` it ends in and any NUL in it; the last one of a file gets its `\n` where it has none. The
+   * files are those {@link search} names with `binary: false`, in its order, and so are `null` and what is thrown.
+   *
+   * @example
+   * ```ts
+   * const lines = await repository.searchLines("TODO", { words: true });
+   * for (const [, name, line, text] of lines?.toString().matchAll(/([^\0]*)\0(\d+)\0([^\n]*)\n/g) ?? []) {
+   *   console.log(`${name}:${line}: ${text}`);
+   * }
+   * ```
+   */
+  public async searchLines(texts: string | readonly string[], options?: GitSearchLinesOptions): Promise<Buffer | null> {
+    return this.#search(texts, options, true);
+  }
+
+  /** {@link searchLines} on the JS thread, where no `signal` can stop it once begun. */
+  public searchLinesSync(texts: string | readonly string[], options?: GitSearchLinesOptions): Buffer | null {
+    return this.#searchSync(texts, options, true);
   }
 
   /**
@@ -1440,6 +1523,89 @@ export class GitRepository {
     return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
   }
 
+  /**
+   * The refs of {@link refList} whose commit is that of `revision` or descends from it, as `git for-each-ref
+   * --contains` lists them: the other way round from {@link mergedInto}. A ref whose object is missing is left out, as
+   * git does. `null` as {@link mergeBases}. One walk answers for all the refs.
+   *
+   * @example
+   * ```ts
+   * // Whether a branch, remote branch or tag holds the commit
+   * const held = (await repository.refsContaining(id))?.some(({ name }) => /^refs\/(heads|remotes|tags)\//.test(name));
+   * ```
+   * @throws TypeError when `revision` or `prefix` is no string.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
+   */
+  public async refsContaining(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
+    const refs = await gitRefsContaining(this.#native, prefixOf(options), revision);
+    return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
+  }
+
+  /** {@link refsContaining} on the JS thread. */
+  public refsContainingSync(revision: string, options?: GitRefListOptions): GitRef[] | null {
+    const refs = gitRefsContainingSync(this.#native, prefixOf(options), revision);
+    return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
+  }
+
+  async #search(
+    texts: string | readonly string[],
+    options: GitSearchOptions | undefined,
+    lines: boolean,
+  ): Promise<Buffer | null> {
+    const signal = options?.signal;
+    if (!signal) {
+      return gitSearch(this.#native, ...this.#searchArgs(texts, options, lines));
+    }
+    const stop = new Uint8Array(1);
+    const args = this.#searchArgs(texts, options, lines, stop);
+    signal.throwIfAborted();
+    const onAbort = () => {
+      stop[0] = 1;
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const found = await gitSearch(this.#native, ...args);
+      signal.throwIfAborted();
+      return found;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  #searchSync(texts: string | readonly string[], options: GitSearchOptions | undefined, lines: boolean): Buffer | null {
+    const args = this.#searchArgs(texts, options, lines);
+    options?.signal?.throwIfAborted();
+    return gitSearchSync(this.#native, ...args);
+  }
+
+  #searchArgs(
+    texts: string | readonly string[],
+    options: GitSearchOptions | undefined,
+    lines: boolean,
+    stop?: Uint8Array,
+  ): NativeGitSearchArgs {
+    const [folders, pathspecs] = askedOf(options);
+    const revision: unknown = options?.revision;
+    if (revision !== undefined && typeof revision !== "string") {
+      throw new TypeError("search: expected revision to be a string");
+    }
+    return [
+      textsOf(texts),
+      options?.index ?? false,
+      options?.untracked ?? false,
+      options?.words ?? false,
+      options?.ignoreCase ?? false,
+      !lines && (options?.binary ?? true),
+      folders,
+      pathspecs,
+      stop,
+      lines,
+      options?.allTexts ?? false,
+      revision,
+    ];
+  }
+
   #trackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs {
     const [folders, pathspecs] = askedOf(options);
     const indexFile = options?.indexFile;
@@ -1582,6 +1748,7 @@ export class GitRepository {
       before === undefined ? undefined : Math.floor(before / 1000),
       since === undefined ? undefined : Math.floor(since / 1000),
       options?.ancestryPath ?? false,
+      options?.boundary ?? false,
       names,
     ];
   }

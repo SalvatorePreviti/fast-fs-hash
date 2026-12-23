@@ -34,6 +34,7 @@ a "watched-set" change signal, and stat-metadata change confirmation (size/mtime
 - Reading files fast
 - Filesystem helpers
   - [File Comparison](#file-comparison) — byte-exact `filesEqual`
+  - [Values Kept per File](#values-kept-per-file) — `get(path, compute)`, computed again only when the file changes
   - [Atomic File Writes](#atomic-file-writes) — temp + rename, and a write that skips an unchanged file
   - [Clone a Tree](#clone-a-tree) — a file or folder copied whole, copy-on-write where the disk can
   - [Find Project Root](#find-project-root) / [Find Nearest Project Files](#find-nearest-project-files)
@@ -41,6 +42,7 @@ a "watched-set" change signal, and stat-metadata change confirmation (size/mtime
   - [Count Files](#count-files) / [Directory Stats](#directory-stats)
   - [Prune Files](#prune-files) — retention policies for cache directories, including node's compile cache
   - [Global Leases](#global-leases) — run a chore at most once per interval, process-wide
+  - [File Locks](#file-locks) — one holder at a time across processes, for any number of keys in one file
 - Other
   - [LZ4 Block Compression](#lz4-block-compression)
   - [Utility Functions](#utility-functions) · [Environment Variables](#environment-variables)
@@ -64,7 +66,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Hash incrementally**                        | [`XxHash128Stream`](#streaming-class)                                                                                  |
 | **Digest → hex**                              | [`hashToHex`, `hashesToHexArray`, `digestFileToHex`, `digestFilesToHexArray`](#hex-string-convenience)                 |
 | **Compare two files**                         | [`filesEqual`](#file-comparison)                                                                                       |
-| **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicIfChanged`](#atomic-file-writes)                                                   |
+| **Write a file atomically**                   | [`writeFileAtomic`, `writeFileAtomicSync`](#atomic-file-writes)                                                        |
 | **Copy a folder whole**                       | [`cloneTree`](#clone-a-tree)                                                                                           |
 | **Locate a project root**                     | [`findProjectRoot`, `findNearestProjectFiles`](#find-project-root)                                                     |
 | **Find the nearest file walking up**          | [`findNearestFile`](#find-nearest-file)                                                                                |
@@ -72,8 +74,10 @@ Every export, grouped by the job it does. Each links to its section.
 | **Enforce cache retention**                   | [`pruneFiles`, `removeFiles`](#prune-files)                                                                            |
 | **Reclaim node's compile cache**              | [`pruneNodeCompileCache`](#prunenodecompilecache)                                                                      |
 | **Run a chore once per interval**             | [`tryLease`, `withLease`](#global-leases)                                                                              |
+| **Let one process at a time do it**           | [`LockFile`](#file-locks)                                                                                              |
 | **Compress a block**                          | [`lz4CompressBlock`, `lz4DecompressBlock`, `lz4ReadAndCompress`](#lz4-block-compression)                               |
 | **Normalize paths**                           | [`toRelativePath`, `normalizeFilePaths`, `findCommonRootPath`](#utility-functions)                                     |
+| **Keep a value while its file is unchanged**  | [`FileValueCache`](#values-kept-per-file)                                                                              |
 | **Release pool memory**                       | [`threadPoolTrim`](#utility-functions)                                                                                 |
 
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
@@ -654,45 +658,61 @@ await repository.status(["/repo/src/a.ts", "/repo/notes.txt"]); // ["modified", 
 const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: "5f1c…", target: "refs/heads/main" }
 ```
 
-| Method                     | As                                                   | Answer                                                  |
-| -------------------------- | ---------------------------------------------------- | ------------------------------------------------------- |
-| `info()`                   | `git rev-parse`                                      | where the repository is, `bare`, its `objectFormat`     |
-| `status(paths, options?)`  | `git diff`, `git ls-files --others`                  | [a state](#git-status-of-named-files) per path          |
-| `attribute(paths, name)`   | `git check-attr`                                     | `"set"`, `"unset"`, `"unspecified"` or a value, each    |
-| `blobIds(paths)`           | `git hash-object`                                    | the id of each file's blob, or `null`                   |
-| `isIgnored(paths)`         | `git check-ignore --no-index`                        | a boolean per path, by git's rules alone                |
-| `tracked(options?)`        | `git ls-files -z`                                    | a `Buffer` of [names](#git-tracked-and-untracked-files) |
-| `untracked(options?)`      | `git ls-files -z --others --exclude-standard`        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
-| `changes(options?)`        | `git status --porcelain -z --no-renames`             | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
-| `config({ local }?)`       | `git config --list`                                  | `[key, value]` pairs in git's order                     |
-| `refs(names)`              | `git rev-parse`                                      | `{ name, oid, target }` or `null` per name              |
-| `refList({ prefix }?)`     | `git for-each-ref`                                   | the refs at and below `prefix`                          |
-| `worktrees()`              | `git worktree list --porcelain`                      | the main work tree, then the linked ones                |
-| `diff(options?)`           | `git diff --raw --no-abbrev -z --no-renames <from>`  | a `Buffer` of [changes](#git-differences-of-a-tree)     |
-| `diffRecords(options?)`    | `git diff -p`                                        | [files and their hunks](#git-differences-as-records)    |
-| `shortId(rev, options?)`   | `git rev-parse --short`                              | the first digits of the id `rev` names                  |
-| `resolve(revisions)`       | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
-| `read(revisions)`          | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
-| `writeObjects(objects)`    | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
-| `writeIndex(from)`         | `git read-tree`, `git update-index --refresh`        | `true`: [the index is written](#git-index-written)      |
-| `tree(revision, options?)` | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
-| `tree(rev, { recursive })` | `git ls-tree --full-tree -r [-t] -z`                 | every file below; with `trees: true` (`-t`) folders too |
-| `mergeBases(left, right)`  | `git merge-base --all`                               | the ids of the best common ancestors                    |
-| `isAncestor(a, b)`         | `git merge-base --is-ancestor`                       | whether `b` descends from `a`, or is it                 |
-| `aheadBehind(left, right)` | `git rev-list --left-right --count <left>...<right>` | `{ ahead, behind }`                                     |
-| `log(options?)`            | `git log --format=%H`                                | the commits' ids                                        |
-| `log({ maxParents: 0 })`   | `git log --format=%H --max-parents=0`                | those of the commits with no parent; 1: `--no-merges`   |
-| `log({ before })`          | `git log --format=%H --before=<date>`                | those committed by then, in ms since 1970               |
-| `log({ since })`           | `git log --format=%H --since=<date>`                 | those from then on, past no older one                   |
-| `log({ ancestryPath })`    | `git log --format=%H --ancestry-path`                | of a range, those that descend from a commit of `not`   |
-| `logRecords(options?)`     | `git log --name-status`                              | `{ id, files }` per commit, the files it changed        |
-| `mergedInto(revision)`     | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
+| Method                         | As                                                   | Answer                                                  |
+| ------------------------------ | ---------------------------------------------------- | ------------------------------------------------------- |
+| `info()`                       | `git rev-parse`                                      | where the repository is, `bare`, its `objectFormat`     |
+| `status(paths, options?)`      | `git diff`, `git ls-files --others`                  | [a state](#git-status-of-named-files) per path          |
+| `attribute(paths, name)`       | `git check-attr`                                     | `"set"`, `"unset"`, `"unspecified"` or a value, each    |
+| `blobIds(paths)`               | `git hash-object`                                    | the id of each file's blob, or `null`                   |
+| `isIgnored(paths)`             | `git check-ignore --no-index`                        | a boolean per path, by git's rules alone                |
+| `tracked(options?)`            | `git ls-files -z`                                    | a `Buffer` of [names](#git-tracked-and-untracked-files) |
+| `untracked(options?)`          | `git ls-files -z --others --exclude-standard`        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
+| `search(texts, options?)`      | `git grep -l -z -F`                                  | a `Buffer` of [names](#git-tracked-and-untracked-files) |
+| `searchLines(texts, options?)` | `git grep -n -z -I -F`                               | a `Buffer` of [lines](#git-tracked-and-untracked-files) |
+| `changes(options?)`            | `git status --porcelain -z --no-renames`             | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
+| `config({ local }?)`           | `git config --list`                                  | `[key, value]` pairs in git's order                     |
+| `refs(names)`                  | `git rev-parse`                                      | `{ name, oid, target }` or `null` per name              |
+| `refList({ prefix }?)`         | `git for-each-ref`                                   | the refs at and below `prefix`                          |
+| `worktrees()`                  | `git worktree list --porcelain`                      | the main work tree, then the linked ones                |
+| `diff(options?)`               | `git diff --raw --no-abbrev -z --no-renames <from>`  | a `Buffer` of [changes](#git-differences-of-a-tree)     |
+| `diffRecords(options?)`        | `git diff -p`                                        | [files and their hunks](#git-differences-as-records)    |
+| `shortId(rev, options?)`       | `git rev-parse --short`                              | the first digits of the id `rev` names                  |
+| `resolve(revisions)`           | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
+| `read(revisions)`              | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
+| `writeObjects(objects)`        | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
+| `writeIndex(from)`             | `git read-tree`, `git update-index --refresh`        | `true`: [the index is written](#git-index-written)      |
+| `tree(revision, options?)`     | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
+| `tree(rev, { recursive })`     | `git ls-tree --full-tree -r [-t] -z`                 | every file below; with `trees: true` (`-t`) folders too |
+| `mergeBases(left, right)`      | `git merge-base --all`                               | the ids of the best common ancestors                    |
+| `isAncestor(a, b)`             | `git merge-base --is-ancestor`                       | whether `b` descends from `a`, or is it                 |
+| `aheadBehind(left, right)`     | `git rev-list --left-right --count <left>...<right>` | `{ ahead, behind }`                                     |
+| `log(options?)`                | `git log --format=%H`                                | the commits' ids                                        |
+| `log({ maxParents: 0 })`       | `git log --format=%H --max-parents=0`                | those of the commits with no parent; 1: `--no-merges`   |
+| `log({ before })`              | `git log --format=%H --before=<date>`                | those committed by then, in ms since 1970               |
+| `log({ since })`               | `git log --format=%H --since=<date>`                 | those from then on, past no older one                   |
+| `log({ ancestryPath })`        | `git log --format=%H --ancestry-path`                | of a range, those that descend from a commit of `not`   |
+| `log({ boundary })`            | `git rev-list --boundary`                            | then their parents left out, each id after a `-`        |
+| `logRecords(options?)`         | `git log --name-status`                              | `{ id, boundary, files }` per commit, what it changed   |
+| `mergedInto(revision)`         | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
+| `refsContaining(revision)`     | `git for-each-ref --contains`                        | the refs whose commit is it or descends from it         |
+
+`log({ message })` takes a text. For an expression, as `git log -E --grep`, test what `read()` gives, `m` making `^` and
+`$` those of a line as in git, and `i` being its `-i`:
+
+```ts
+const ids = (await repository.log({ not: "origin/main" })) ?? [];
+const commits = (await repository.read(ids)) ?? [];
+const fixes = ids.filter((_, i) => {
+  const text = commits[i]?.data.toString() ?? "";
+  return /^fix(\(.+\))?:/im.test(text.slice(text.indexOf("\n\n") + 2)); // past the headers
+});
+```
 
 Objects asked the same `root` with the same environment share one state in the process, in any thread, each with its
 own `revalidate` and `filters`. That state lives as long as any of them: a long-lived process answering short requests
 holds one object per repository, as one made for each request may read everything again. The first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
-`isIgnored()`, `status()` and `untracked()` read. The index is checked at each call and its parse kept while it is
+`isIgnored()`, `status()`, `untracked()` and, with `untracked`, `search()` and `searchLines()` read. The index is checked at each call and its parse kept while it is
 unchanged; the refs, the objects and the attributes files are read at each call. Any number of
 calls may run at once. `clear()` forgets what was read from the disk, for every object sharing its state, the `git` found on its `PATH` and its system files too; the environment a filter's program gets is each object's own, and only this one's is read again.
 
@@ -711,7 +731,7 @@ tree's index and the ignore rules of its folders below the top: every `GitReposi
 directory and top), from any folder in it or any environment, shares them. So does a `Watcher` with its `gitignore`
 rules, until its `close()`, but for those its `kqueue` backend reads from a folder it holds open, which are its own.
 After a `clear()`, the ignore rules another object still holds stay counted until it lets them go: at its next
-`isIgnored()`, `status()` or `untracked()` call, which reads them again, or its `dispose()`.
+`isIgnored()`, `status()`, `untracked()`, `search(text, { untracked: true })` or `searchLines(text, { untracked: true })` call, which reads them again, or its `dispose()`.
 
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; what an object
 sharing its state read before this one was made is checked once (but where git keeps its system config, asked of git
@@ -755,7 +775,7 @@ two cases, there is no answer where
   holds `root`, or the folder of the `.git` it found), `GIT_REF_STORAGE_FORMAT` names no format git knows,
   `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
-- for `status`, `blobIds`, `isIgnored`, `untracked`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
+- for `status`, `blobIds`, `isIgnored`, `untracked`, `search`, `searchLines`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
   in a bare repository: there is no work tree. A repository kept apart from its files (`core.worktree`,
   `GIT_WORK_TREE`) has one;
 - a config file the method reads cannot be read or parsed, or has an include only git can follow. `isIgnored`
@@ -770,7 +790,7 @@ two cases, there is no answer where
   V8's longest string on 32 bits;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them).
-  `isIgnored`, `tracked`, `untracked`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
+  `isIgnored`, `tracked`, `untracked`, `search`, `searchLines`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
   does not rest on that key, but where an object is replaced: on `push.default` it does not, on `core.ignoreCase` it
   may. `diff` rests on the same keys whatever it compares, and on none of `changes`' own, such as `diff.renames`.
 
@@ -903,6 +923,24 @@ const left = await repository.untracked({ ignored: true, directory: true });
 | `excludeStandard` | `true`     | `untracked`: `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out                                                                                                                                                                                                                                                                                                           |
 | `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                                                                                                                                                                                                                                                                                                     |
 | `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                                                                                                                                                                                                                                                                                                         |
+
+`search` names the files whose text holds one of some strings, or each of them on any of its lines (`allTexts`): whole words (`words`), in any ASCII case (`ignoreCase`),
+without the binary files (`binary: false`), in the index's content (`index`) or with the untracked files (`untracked`), or in a commit (`revision: "HEAD"`, its files named without git's `HEAD:`),
+stopped by a `signal`. A file whose stat is the index's is searched in the blob a pack has, not opened:
+
+```ts
+const users = await repository.search(["useCallback", "useMemo"], { words: true, binary: false, pathspecs: ["*.ts"] });
+```
+
+`searchLines` gives the lines that hold one, of the files that are not binary, as `git grep -n -z -I -F` prints them:
+the name, a NUL, the line's number, a NUL, the line and a `\n`. It takes the options of `search` but `binary`:
+
+```ts
+const lines = await repository.searchLines("TODO", { words: true, untracked: true });
+for (const [, name, line, text] of lines?.toString().matchAll(/([^\0]*)\0(\d+)\0([^\n]*)\n/g) ?? []) {
+  console.log(`${name}:${line}: ${text}`);
+}
+```
 
 #### Git changes in the work tree
 
@@ -1091,7 +1129,7 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 
 #### Git pathspecs
 
-`tracked()`, `untracked()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
+`tracked()`, `untracked()`, `search()`, `searchLines()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
 work tree: a file, a folder (all below it) or a pattern, with any magic, long or short. Folders no pathspec
 leads to are not read but, with `ignored`, as git does, `untracked()` reads an ignored folder whose name starts as a
 pathspec does before its first wildcard, or the other way round.
@@ -1118,7 +1156,7 @@ const sources = await repository.diff({
 `folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
 where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), for `attr:` of a built-in
 attribute (`builtin_`), where the system's attributes cannot be read, or in the git directory of a repository with a
-work tree, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
+work tree, for any `attr:` in `search()` and `searchLines()`, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
 untracked files, are also `null` by one with an empty part (`:(top)a//b`) where the folder before that part is there,
 as git fails there. `GIT_LITERAL_PATHSPECS`,
 `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.
@@ -1808,53 +1846,121 @@ if (await filesEqual("output.bin", "expected.bin")) {
 
 ---
 
-## Atomic File Writes
+## Values Kept per File
 
-Write a file so a concurrent reader sees either the old bytes or the new ones, never a partial
-write: the data goes to a temp file **beside** the target — a rename is only atomic within one
-filesystem — which is then renamed over it. Parent directories are created on the way, and any
-failure removes the temp file rather than leaving a partial one nothing will ever collect.
-
-Deliberately no `fsync`. This is for caches and generated artifacts, where a machine that dies
-mid-write rebuilds them, and the barrier costs more than the whole write.
-
-`writeFileAtomicIfChanged` compares first and leaves an identical file — and its **mtime** — alone.
-That is the whole point of it: a watcher, a test runner and a reader's own reload gate all key on
-mtime, so rewriting identical bytes is what makes everything rerun. The comparison runs on the pool
-thread, so an unchanged file costs one trip and the old bytes never become a JS string.
-
-On POSIX both keep the file's mode, and write through a symlink to a file (its target replaced, the
-link kept); a symlink to anything else, or to nothing, is replaced by the file.
-
-**Neither one rejects.** Both resolve to a number, and `< 0` is the only failure:
-
-| Constant               | Value | Meaning                                                       |
-| ---------------------- | ----- | ------------------------------------------------------------- |
-| `WRITE_FILE_FAILED`    | `-1`  | The bytes are **not** there. Nothing partial was left behind. |
-| `WRITE_FILE_UNCHANGED` | `0`   | The file already held exactly these bytes; mtime untouched.   |
-| `WRITE_FILE_WRITTEN`   | `1`   | Written.                                                      |
-| `WRITE_FILE_RACED`     | `2`   | Our write lost a race, and the file holds these exact bytes.  |
-
-`RACED` is a success on purpose. The usual caller is a content-addressed cache, where the filename
-derives from the contents — so a concurrent writer of _identical_ bytes is the expected collision,
-not a fault, and throwing would make the recoverable case look like a defect.
+`FileValueCache` keeps a value derived from a file (a parse, an id, a line map) and computes it again only when the
+file's size, mtime, ctime or inode changes. A kept value costs one `stat`, or none when
+the caller gives the `Stats` it has just asked for as a third argument. The values are held in memory, and between runs
+in a file when you name one.
 
 ```ts
-import { WRITE_FILE_FAILED, writeFileAtomicIfChanged } from "fast-fs-hash";
+import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 
-if ((await writeFileAtomicIfChanged(file, code)) === WRITE_FILE_FAILED) {
-  throw new Error(`could not write ${file}`);
-}
+import { FileValueCache } from "fast-fs-hash";
+
+const configs = new FileValueCache<Config>({ maxFiles: 1000 });
+
+const config = await configs.get("app.json", async (path) => JSON.parse(await readFile(path, "utf8")));
+const same = configs.getSync("app.json", (path) => JSON.parse(readFileSync(path, "utf8")));
 ```
 
-| Function                               | Description                                           |
-| -------------------------------------- | ----------------------------------------------------- |
-| `writeFileAtomic(path, data)`          | Temp file + rename → `Promise<WriteFileAtomicResult>` |
-| `writeFileAtomicIfChanged(path, data)` | Same write, skipped when the file already holds it    |
+- Use one cache per kind of value: a path has one value, whichever `compute` made it.
+- Calls of `get` made at once share one `compute`. One made after the file changed starts its own.
+- The `Stats` given must be from `stat`, not `lstat`, and just asked for: with ones older than a change, the call may
+  give the value from before it, and where a link was led elsewhere and back since, later calls that other file's.
+- A `compute` that throws or rejects keeps nothing. A value whose file changed while it was computed is not given again
+  (a link, or a folder above, led elsewhere and back meanwhile is not noticed).
+- A file changed within the last 50 ms (3 s on a volume with whole-second times), or whose time is ahead of the clock,
+  could change again and keep its stat: its value is returned, not kept.
+- For a missing file `compute` still runs, and may throw or return what stands for "none"; that is not kept.
+- `compute` must read the file itself, and must not wait for a `get` that waits for it (a cycle of imports).
+- `maxFiles` (default 10,000) bounds what is held; the file asked longest ago is dropped first.
 
-`data` may be a string (written as UTF-8), a `Buffer`, any typed array, a `DataView`, or an
-`ArrayBuffer`. It is copied before the write is queued, so the caller may reuse the buffer
-immediately.
+### Between runs
+
+```ts
+const imports = new FileValueCache<string[]>({
+  disk: { file: "node_modules/.cache/imports.json", version: "parser 3" },
+});
+
+const found = imports.getSync("/src/app.ts", (path) => importsOf(readFileSync(path, "utf8")));
+
+imports.saveSync();
+```
+
+- The constructor reads the file; only `saveSync` writes it, never the process's exit. It writes nothing when no value
+  was kept since.
+- Values saved under another `version` are dropped. Change it with whatever the values depend on beside their files.
+- Values are saved as JSON: they must be what JSON gives back unchanged. `undefined` is not saved.
+- A file that is missing, cut, not JSON, of another format or version, or with a malformed row is read as empty, never an
+  error. A letter altered inside a value is not noticed.
+- `saveSync` throws the system's error when it cannot write, and JSON's own for a value JSON refuses (a `BigInt`, a
+  cycle). The file then stays as it was, and the values stay held.
+- The file is replaced whole by a rename. When two processes save, the last one's values stay.
+- Its missing folders are made. `disk: { …, makeFolders: false }` makes `saveSync` throw `ENOENT` instead, for a folder
+  another process may have removed.
+- All the values held are saved, those not asked for in this run too, so values of deleted files stay until `maxFiles`
+  drops them. Give `maxFiles` twice the count of the files a run asks for: at just the count, one new file can make the
+  whole pass compute again.
+- The order the files were asked in is saved with a new value alone. After runs that kept nothing new, an older order
+  decides what `maxFiles` drops.
+- Files are kept by the path as given: use absolute paths when runs start in different folders.
+
+To know between runs whether a set of files changed, use [`FileHashCache`](#filehashcache--binary-cache-invalidation).
+
+---
+
+## Atomic File Writes
+
+Write a file whole or not at all: a process that stops, or a machine that loses power, in the middle leaves the old
+file or the new one, never an empty or a cut one, and no reader meets a partial file.
+
+```ts
+import { writeFileAtomic, writeFileAtomicSync } from "fast-fs-hash";
+
+await writeFileAtomic("dist/index.js", code);
+
+// as a process ends, readable by its user alone
+writeFileAtomicSync("settings.json", JSON.stringify(settings), { mode: 0o600 });
+```
+
+| Function                                    | Description                                               |
+| ------------------------------------------- | --------------------------------------------------------- |
+| `writeFileAtomic(path, data, options?)`     | On the thread pool → `Promise<boolean>`: whether it wrote |
+| `writeFileAtomicSync(path, data, options?)` | The same, blocking the JS thread → `boolean`              |
+
+| Option          | Default        | Description                                                                       |
+| --------------- | -------------- | --------------------------------------------------------------------------------- |
+| `onlyIfChanged` | `true`         | Write nothing when the file already holds these bytes; `false` always replaces it |
+| `mode`          | the file's own | Permissions, set exactly, on a file already there too. Ignored on Windows         |
+| `newMode`       | any new file's | Permissions of a new file alone, set exactly; unused where `mode` is given        |
+| `flush`         | `true`         | Order the bytes on the disk before the rename; `false` for a cache, see below     |
+| `makeFolders`   | `true`         | Make the missing parent folders; `false` throws `ENOENT` instead                  |
+
+A file that already holds the bytes keeps its **mtime**, which a watcher, a test runner and a reader's own reload key
+on; the call then costs one read and gives `false`. A `mode` that differs is still set. Pass `onlyIfChanged: false`
+where the new mtime is the point, as for a stamp.
+
+**A failure throws** the system's error, with its `code` (`"EACCES"`, `"ENOSPC"`, …), `errno`, `syscall` and `path`,
+and leaves no temp file.
+
+The bytes go to a temp file **beside** the target (missing parent folders are made, unless `makeFolders: false`), are
+put in order on the disk before the rename, and the temp is renamed over the target.
+
+- The rename itself is not waited for: right after a power cut the file may still be the old one, whole. Its bytes are,
+  on Linux, FreeBSD and Windows; macOS only puts them in order.
+- The order costs several times the write of a small file. With `flush: false` there is none, for a cache or what can be
+  made again: a process that stops still leaves the file whole, a power cut or a system crash may leave it empty or cut.
+- A file that already holds the bytes is not put in order: whoever wrote it did that, or did not.
+- A crash in the middle may leave the temp file, `<name>.<8 hex digits>.tmp` (a long name cut), which nothing removes.
+- A file's set-user-ID and set-group-ID bits are kept only while its owner and its group stay the same: the new file
+  belongs to who writes it.
+- On POSIX a link to a file is kept and its target replaced; a link to anything else, or to nothing, is replaced by the
+  file. On Windows every link is replaced.
+
+`data` may be a string (written as UTF-8), a `Buffer`, any typed array, a `DataView`, or an `ArrayBuffer`. It is
+copied before `writeFileAtomic` returns, so the caller may reuse the buffer immediately.
 
 ---
 
@@ -2703,6 +2809,88 @@ const [a, b] = await Promise.all([
   the entries closest to expiry if a sweep frees too little — no timers, nothing to clean up.
 - Work that outlives its own interval becomes claimable again, which is intended: a TTL is meant to
   be longer than the work it guards.
+
+---
+
+## File Locks
+
+One holder at a time, across processes and `worker_thread`s, for any number of keys. All the locks of a
+`LockFile` live in one file, made at the first lock and then kept: taking a lock makes, opens and writes no
+file. The system frees the locks of a process that ends, a killed one too.
+
+```ts
+import { LockFile } from "fast-fs-hash";
+
+const locks = new LockFile("/path/to/data/locks");
+
+const lock = await locks.lock("settings", { timeoutMs: 5_000 });
+try {
+  if (lock.state === "busy") {
+    throw new Error("another process is changing the settings");
+  }
+  // "held": change them. "unavailable": change them too, without a lock
+} finally {
+  lock.release();
+}
+```
+
+A lock never throws for what it meets, it says it in `lock.state`:
+
+| `state`         | Meaning                                                                                                            |
+| --------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `"held"`        | It is yours, until you release it or your thread or process ends.                                                  |
+| `"busy"`        | Another has it, or the wait timed out.                                                                             |
+| `"unavailable"` | No lock can be had: a missing folder, a file you may not write, a disk without locks. `lock.error` has the `code`. |
+| `"released"`    | It was held, and you released it.                                                                                  |
+| `"expired"`     | It was held, and freed at the end of its `maxHeldMs`.                                                              |
+
+| API                                   | Description                                                                                  |
+| ------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `new LockFile(path)`                  | Touches no file yet.                                                                         |
+| `locks.tryLock(key, options?)`        | One look, synchronous.                                                                       |
+| `await locks.lock(key, options?)`     | Waits its turn. No thread of the pool is kept, however many wait.                            |
+| `locks.lockSync(key, options?)`       | Waits, blocking this thread. `"busy"` at once for a lock this thread has itself.             |
+| `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` of one file never deadlock.        |
+| `await locks.run(key, options?, fn)`  | Calls `fn(lock)`, frees the lock however `fn` ends, and gives what `fn` gives.               |
+| `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block. |
+
+`run` calls `fn` **without** the lock too, when it is busy after `timeoutMs` or unavailable: look at
+`lock.state` there.
+
+```ts
+await locks.run("index", { timeoutMs: 1_000 }, async (lock) => {
+  if (lock.state === "busy") {
+    return; // another process is at it
+  }
+  await rebuildIndex();
+});
+```
+
+| Option      | Of                                   | Default | Description                                                                            |
+| ----------- | ------------------------------------ | ------- | -------------------------------------------------------------------------------------- |
+| `shared`    | all                                  | `false` | Held together with others that ask for it shared, and with none that does not.         |
+| `maxHeldMs` | all                                  | `-1`    | Frees the lock after this long, its state then `"expired"`. `-1`: no limit.            |
+| `timeoutMs` | `lock`, `lockSync`, `lockAll`, `run` | `-1`    | How long to wait: `-1` for ever, `0` not at all.                                       |
+| `onWait`    | `lock`, `lockSync`, `lockAll`, `run` |         | Called once before a wait, with the pid of the holder, or `null` when it is not known. |
+| `signal`    | `lock`, `lockAll`, `run`             |         | Ends the wait: the promise rejects with the signal's reason, and nothing is held.      |
+
+### File Locks notes
+
+- Callers share a lock when they give the same file and the same key. For a lock on a path, give its real path.
+- **Never delete, move or replace the lock file, nor its folder, while a lock in it is held**: who takes one after that
+  takes it in a new file. So keep it out of folders that are swept, and on a local disk.
+- A lock guards nothing by itself: a write needs none, and goes on working where none can be had.
+- **`maxHeldMs` is a timer of the holder's own thread**; no other process ever frees a lock. A thread that does not
+  return to its event loop keeps the lock past that time. A `state` read as `"held"` holds for the synchronous code
+  after it, but an asynchronous write under way when the time ends goes on without the lock.
+- A lock this thread already has is waited for as any other by `lock` and `lockAll`: do not nest them on one key.
+- A wait keeps the process alive; a held lock does not.
+- Callers of one process are served in the order they asked, but for `lockSync`, which goes ahead of its own thread's
+  waits. Between processes there is no order: `shared` holders that overlap in one can keep another's exclusive wait
+  waiting.
+- `lockAll` takes its keys in one order, the same for every caller. Two of them nested, on two lock files, can deadlock.
+- To wait until a lock is free without keeping it, take it `shared` and release it.
+- On Windows and FreeBSD every lock is `"unavailable"` for now, with the code `"ENOTSUP"`.
 
 ---
 

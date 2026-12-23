@@ -43,15 +43,8 @@ export {
   lz4ReadAndCompress,
   lz4DecompressAndWrite,
 } from "./lz4/lz4";
-export {
-  filesEqual,
-  WRITE_FILE_FAILED,
-  WRITE_FILE_UNCHANGED,
-  WRITE_FILE_WRITTEN,
-  WRITE_FILE_RACED,
-  writeFileAtomic,
-  writeFileAtomicIfChanged,
-} from "./io/files";
+export { filesEqual, writeFileAtomic, writeFileAtomicSync } from "./io/files";
+export { FileValueCache } from "./io/FileValueCache";
 export {
   findProjectRoot,
   findProjectRootSync,
@@ -86,6 +79,7 @@ export type {
   DirStatsCounts,
   DirStatsOptions,
   DirStatsSizedOptions,
+  FileValueCacheOptions,
   FindNearestFileOptions,
   IXxHash128Functions,
   Lz4ReadAndCompressResult,
@@ -96,7 +90,7 @@ export type {
   PruneFilesOptions,
   PruneResult,
   RemoveFilesOptions,
-  WriteFileAtomicResult,
+  WriteFileAtomicOptions,
 } from "./core/public-types";
 export type {
   GitAheadBehind,
@@ -126,6 +120,8 @@ export type {
   GitRepositoryOptions,
   GitShortIdOptions,
   GitStatusOptions,
+  GitSearchLinesOptions,
+  GitSearchOptions,
   GitTrackedOptions,
   GitTreeOptions,
   GitIgnoreSubmodules,
@@ -157,6 +153,14 @@ export type {
  */
 export const threadPoolTrim: () => void = binding.poolTrim;
 
+export type {
+  FileLock,
+  FileLockOptions,
+  FileLockState,
+  FileLockSyncOptions,
+  FileLockWaitOptions,
+} from "./lock/lock-file";
+export { LockFile } from "./lock/lock-file";
 export { clearLeases, withLease } from "./lease/lease";
 
 export { hashesToHexArray, hashToHex } from "./core/functions";

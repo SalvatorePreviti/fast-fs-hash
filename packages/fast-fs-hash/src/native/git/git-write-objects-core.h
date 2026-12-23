@@ -61,11 +61,7 @@ namespace fast_fs_hash {
 
   /** `answer` told that the system refused to `what` `path`; false, for the caller to return. */
   inline bool git_write_failed_(GitWriteAnswer & answer, std::string_view what, const std::string & path) {
-#ifdef _WIN32
-    const int error = uv_translate_sys_error(static_cast<int>(::GetLastError()));
-#else
-    const int error = uv_translate_sys_error(errno);
-#endif
+    const int error = fsh_last_system_error();
     answer.code = uv_err_name(error);
     answer.failure = answer.code + ": " + uv_strerror(error) + ", ";
     answer.failure.append(what).append(" '").append(path).append("'");

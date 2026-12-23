@@ -374,16 +374,17 @@ namespace fast_fs_hash {
     uint8_t tab = GIT_TAB_UNKNOWN;
   };
 
-  /** The driver of each name, of a regular file: no other kind has one. */
+  /** The driver of each name, of a regular file: no other kind has one. `settings`: the command's own, as each refuses
+   *  other keys; null: none can be told. */
   inline std::vector<GitDiffDriver> git_diff_drivers_(
     GitRepository & repository,
+    const std::shared_ptr<const GitSettings> & settings,
     GitRepositoryObjects & objects,
     const GitDiffOptions & options,
     const std::vector<std::string> & names
   ) {
     using Content = GitRenames::Content;
     std::vector<GitDiffDriver> out(names.size());
-    const std::shared_ptr<const GitSettings> settings = git_diff_settings_(repository, options.side, options.status);
     if (settings == nullptr) {
       return out;
     }
@@ -552,7 +553,9 @@ namespace fast_fs_hash {
       for (const GitDiffRecord & record : records) {
         names.emplace_back(this->changes_.nameOf(record));
       }
-      this->drivers_ = git_diff_drivers_(this->repository_, this->objects_, this->options_, names);
+      const std::shared_ptr<const GitSettings> settings =
+        git_diff_settings_(this->repository_, this->options_.side, this->options_.status);
+      this->drivers_ = git_diff_drivers_(this->repository_, settings, this->objects_, this->options_, names);
       for (const uint32_t i : written) {
         // git takes the algorithm of the old path's driver, then keeps it for every file counted after
         const uint32_t source = records[i].source;
@@ -1199,7 +1202,8 @@ namespace fast_fs_hash {
     const auto contents = [&](const std::vector<std::string> & names) {
       std::vector<GitRenames::Content> out;
       out.reserve(names.size());
-      for (const GitDiffDriver & driver : git_diff_drivers_(repository, objects, options, names)) {
+      const std::shared_ptr<const GitSettings> settings = git_diff_settings_(repository, options.side, options.status);
+      for (const GitDiffDriver & driver : git_diff_drivers_(repository, settings, objects, options, names)) {
         out.push_back(driver.binary);
       }
       return out;
@@ -1858,13 +1862,14 @@ namespace fast_fs_hash {
     GitDiffRecords * changes_ = nullptr;
   };
 
-  /** What each of `shown` changed, as git log --name-status tells it: of a first commit all it has, of a merge
-   *  nothing, or with `firstParent` what differs from its first parent. For each its id, the name-status fields of
-   *  its changes and an empty field, each ended by a NUL, into `out`; false where only git can tell. */
+  /** What each of `shown` changed, as git log --name-status tells it, into `out`: its id, after a `-` from `boundary`
+   *  on, the name-status fields of its changes and an empty field, each ended by a NUL. A merge has no changes, but
+   *  with `firstParent` those from its first parent. False where only git can tell. */
   inline bool git_log_names_(
     GitRepository & repository,
     GitCommitTable & commits,
     const std::vector<uint32_t> & shown,
+    size_t boundary,
     bool firstParent,
     GitDetect detect,
     std::string & out
@@ -1877,7 +1882,8 @@ namespace fast_fs_hash {
     }
     objects.shallow.clear();  // read once by `commits`, not again for each diff
     GitDiffAnswer answer;  // of them all: a diff's bytes follow those there
-    for (const uint32_t commit : shown) {
+    for (size_t i = 0; i < shown.size(); ++i) {
+      const uint32_t commit = shown[i];
       uint32_t parents = 0;
       uint32_t first = commit;
       options.from.clear();
@@ -1892,7 +1898,7 @@ namespace fast_fs_hash {
       options.fromNothing = parents == 0;
       options.to.clear();
       git_append_hex_(options.to, commits.id(commit), objects.oidSize);
-      answer.bytes.append(options.to) += '\0';
+      answer.bytes.append(i >= boundary ? "-" : "").append(options.to) += '\0';
       if ((parents < 2 || firstParent) && !GitTreeDiff(repository, objects, options).run(answer, nullptr, *config)) {
         commits.load(first);  // a parent the walk stopped before: told as damage where the walk would
         return false;

@@ -542,9 +542,66 @@ export interface IXxHash128Functions {
   ): Promise<TOut>;
 }
 
-/**
- * What {@link writeFileAtomic} did — see the `WRITE_FILE_*` constants. It never rejects: writing a
- * cache file is something the caller decides how to survive, and only one of these outcomes is a
- * failure. Negative is that one, so `result < 0` is the whole check.
- */
-export type WriteFileAtomicResult = -1 | 0 | 1 | 2;
+/** Options of {@link writeFileAtomic} and {@link writeFileAtomicSync}. */
+export interface WriteFileAtomicOptions {
+  /**
+   * The file's permissions, from `0` to `0o7777`, set exactly (the umask is not applied), on a file already there too.
+   * Default: the ones the file has, less its set-ID bits where its owner or group is not the writer's; for a new file,
+   * `newMode`. Ignored on Windows.
+   */
+  mode?: number | undefined;
+
+  /**
+   * The permissions of a new file alone, from `0` to `0o7777`, set exactly: a file already there keeps its own. Unused
+   * where `mode` is given. Default: those any new file gets (`0o666` less the umask). Ignored on Windows.
+   */
+  newMode?: number | undefined;
+
+  /**
+   * Write nothing when the file already holds exactly these bytes, so that it keeps its mtime. `false` replaces the
+   * file always, which gives it a new mtime. Default: `true`.
+   */
+  onlyIfChanged?: boolean | undefined;
+
+  /**
+   * Put the bytes in order on the disk before the rename. `false` is several times faster on a small file, and a power
+   * cut or a system crash may then leave it empty or cut, never a process that stops: for a cache. Default: `true`.
+   */
+  flush?: boolean | undefined;
+
+  /**
+   * Make the parent folders that are missing. `false` throws `ENOENT` instead, for a folder another process may have
+   * removed: it does not come back holding this file alone. Default: `true`.
+   */
+  makeFolders?: boolean | undefined;
+}
+
+/** Options of {@link FileValueCache}. */
+export interface FileValueCacheOptions {
+  /**
+   * Most files whose value is held; past it the one asked longest ago is dropped. Give more than one pass asks for:
+   * a pass over more files than this finds none of them kept the next time. With `disk`, give twice what one run asks
+   * for: at just the count, one new file can make the whole pass compute again. Default: 10,000.
+   */
+  readonly maxFiles?: number | undefined;
+
+  /**
+   * Where the values are kept between runs. The file is read once, by the constructor, and written by
+   * {@link FileValueCache.saveSync} alone. One that is missing, cut, not JSON, of another format or version, or with a
+   * malformed row is read as empty. A letter altered inside a value is not noticed.
+   * Default: they are held in memory alone.
+   */
+  readonly disk?:
+    | {
+        /** The file, this cache's alone. A relative path is resolved once, by the constructor. */
+        readonly file: string;
+        /**
+         * What the values depend on beside their files, such as a hash of the code that computes them: those saved
+         * under another version are dropped. They must be what JSON gives back unchanged; `undefined` is not saved.
+         */
+        readonly version: string;
+        /** As {@link WriteFileAtomicOptions.makeFolders}, when the file is saved. Default: `true`. */
+        readonly makeFolders?: boolean | undefined;
+      }
+    | undefined;
+}
