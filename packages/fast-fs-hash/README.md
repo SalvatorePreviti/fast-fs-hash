@@ -680,7 +680,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `shortIds(revs, options?)`     | `git rev-parse --short`, each                        | as `shortId`, or as `resolve`, each                     |
 | `resolve(revisions)`           | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
 | `read(revisions)`              | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
-| `writeObjects(objects)`        | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
+| `writeObjects(objects, opts?)` | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
 | `writeIndex(from)`             | `git read-tree`, `git update-index --refresh`        | `true`: [the index is written](#git-index-written)      |
 | `resetWorkTree(tree)`          | `git read-tree --reset -u`                           | `true`: [files reset](#git-work-tree-reset)             |
 | `tree(revision, options?)`     | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
@@ -1170,7 +1170,8 @@ const [tree] = repository.writeObjectsSync([{ type: "tree", data: entry }])!;
 - One or two new objects are a file each; three or more are one pack, two files, a new pack begun past 64 MiB.
 - A file that cannot be written throws an `Error` with the system's `code`; the call may be made again. Where the process
   is killed half way, git reads all it had.
-- For now it is for a repository you have just made, such as a test's fixture. In one people work in, many small packs may
+- For now it is for a repository you have just made, such as a test's fixture: say so with `{ fresh: true }`, which keeps
+  this quick form once the default is one for a repository in use. In one people work in, many small packs may
   pile up until git's upkeep joins them, `core.sharedRepository` is not followed, and a power cut may lose or damage what
   was written just before, as no write waits for the disk.
 
@@ -1211,6 +1212,7 @@ if (repository.resetWorkTreeSync(commit) === null) {
 - The index keeps its version; a split one is written as one file, which git splits again where it is told to.
 - Of a submodule, only its folder is made, and removed where empty: what it holds is never changed. A file or a link
   put in its place gives `null`.
+- A file marked skip-worktree that is the tree's by the index is left as it is, as by git: a change of it stays.
 - `null`, with nothing changed, for a file whose filter has a program and `filters` is not `true`, submodules under
   `submodule.recurse` or that become a file, as a folder holding one, a sparse checkout, a `post-index-change` hook,
   `core.ignoreStat`, a changed file marked assume-unchanged or skip-worktree that would be replaced or deleted,

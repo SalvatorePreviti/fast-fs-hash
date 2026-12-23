@@ -64,6 +64,7 @@ import type {
   GitUntrackedMode,
   GitUntrackedOptions,
   GitWorktree,
+  GitWriteObjectsOptions,
 } from "./git-types";
 
 const {
@@ -493,6 +494,8 @@ function diffFormat(options: GitDiffOptions | undefined): number {
   return format;
 }
 
+const REPOSITORY_OPTIONS: readonly string[] = ["root", "env", "revalidate", "filters", "onNull"];
+
 const NATIVE_WORK_TREE = 0;
 const NATIVE_INDEX = 1;
 const NATIVE_REVISION = 2;
@@ -629,9 +632,10 @@ export class GitRepository {
   #env: NativeGitRepositoryEnv;
   #native: NativeGitRepository;
 
-  /** @throws TypeError when a path is given in place of the options. */
+  /** @throws TypeError when a path is given in place of the options, or one with no `root` has an option there is not
+   *  (`path`), which would silently stand for the working directory. */
   public constructor(options?: GitRepositoryOptions) {
-    this.root = rootOf(options);
+    this.root = rootOf(options, REPOSITORY_OPTIONS);
     this.#variables = options?.env;
     this.#revalidate = options?.revalidate ?? true;
     this.#filters = options?.filters === true;
@@ -1423,15 +1427,16 @@ export class GitRepository {
    * or tag may name objects of the same call, in any order, or of none: whether they are there is not checked, only its
    * form is, and its bytes are stored as given.
    *
-   * For now it is for a repository the caller has just made, such as a test's fixture. In one people work in, each call
-   * of three new objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
+   * For now it is for a repository the caller has just made, such as a test's fixture: say so by `{ fresh: true }`,
+   * which keeps this form once the default is one for a repository in use. In one people work in, each call of three
+   * new objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
    * `core.sharedRepository` is not followed; and no write waits for the disk, so that a power cut may lose or damage
    * what was written just before. An object no ref leads to is deleted by git's upkeep after two weeks, as ever.
    *
    * Each file appears whole or not at all: where the process ends half way, git reads all it had, and passes over what
    * is left behind. `null` where git finds no repository or only git can read it: then nothing is written.
    * @throws TypeError, before anything is written, for an object `git hash-object` refuses (a tree out of order, a
-   *  commit without its author), one over 1 GiB, or data that is no `Uint8Array`.
+   *  commit without its author), one over 1 GiB, data that is no `Uint8Array`, or a `fresh` that is no boolean.
    * @throws Error with the system's `code` (`"ENOSPC"`, `"EACCES"`) where a file cannot be written: some of the
    *  objects may be there, and the call may be made again.
    *
@@ -1440,14 +1445,17 @@ export class GitRepository {
    * const [id] = (await repository.writeObjects([{ type: "blob", data: Buffer.from("hello\n") }])) ?? [];
    * ```
    */
-  public async writeObjects(objects: readonly GitNewObject[]): Promise<string[] | null> {
-    const args = this.#newObjectsArgs(objects);
+  public async writeObjects(
+    objects: readonly GitNewObject[],
+    options?: GitWriteObjectsOptions,
+  ): Promise<string[] | null> {
+    const args = this.#newObjectsArgs(objects, options);
     return writtenOf(this.#told("writeObjects", await gitWriteObjects(...args)), args[1].length);
   }
 
   /** {@link writeObjects} on the JS thread. */
-  public writeObjectsSync(objects: readonly GitNewObject[]): string[] | null {
-    const args = this.#newObjectsArgs(objects);
+  public writeObjectsSync(objects: readonly GitNewObject[], options?: GitWriteObjectsOptions): string[] | null {
+    const args = this.#newObjectsArgs(objects, options);
     return writtenOf(this.#told("writeObjects", gitWriteObjectsSync(...args)), args[1].length);
   }
 
@@ -1488,8 +1496,9 @@ export class GitRepository {
   /**
    * Brings the work tree and its index to `tree`, the id of a tree, or of a commit or a tag leading to one, as
    * `git read-tree --reset -u` does: **it overwrites and deletes files.** Every file the index lists becomes the
-   * tree's, whatever was done to it, or is deleted where the tree has none, with each folder that leaves empty. HEAD
-   * and the other refs stay: move them yourself.
+   * tree's, whatever was done to it, or is deleted where the tree has none, with each folder that leaves empty; but
+   * one marked skip-worktree that is the tree's by the index is left as it is: a change of it stays. HEAD and the
+   * other refs stay: move them yourself.
    *
    * A file the index does not list, ignored or not, is never changed or deleted, nor is anything outside the work tree
    * or in `.git` but the index: nothing is written through a link. Where such a file is in the way of one of the
@@ -1879,7 +1888,13 @@ export class GitRepository {
     return [revision, digitsOf(options)];
   }
 
-  #newObjectsArgs(objects: readonly GitNewObject[]): NativeGitWriteObjects {
+  #newObjectsArgs(
+    objects: readonly GitNewObject[],
+    options: GitWriteObjectsOptions | undefined,
+  ): NativeGitWriteObjects {
+    if (typeof (options?.fresh ?? false) !== "boolean") {
+      throw new TypeError("writeObjects: fresh must be a boolean");
+    }
     const types: number[] = [];
     const bodies: Uint8Array[] = [];
     for (const { type, data } of objects) {

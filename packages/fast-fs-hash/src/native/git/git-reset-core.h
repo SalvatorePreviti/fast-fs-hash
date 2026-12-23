@@ -445,10 +445,22 @@ namespace fast_fs_hash {
           module = module || was->mode == GIT_MODE_GITLINK;
         }
         Act act = Act::KEEP;
-        if (entry.mode == GIT_MODE_GITLINK) {
-          if (!this->takesModules_()) {
-            return false;
+        const bool link = entry.mode == GIT_MODE_GITLINK;
+        if (link && !this->takesModules_()) {
+          return false;
+        }
+        if (same && skipped) {  // git does not act on what is there
+          GitWorkStat & st = this->stats_[this->acts_.size()] = statOf_(fields);
+          if (
+            !link && judge.racy(fields) &&
+            judge.of(watch_child_path(this->settings_.spelled, entry.name), fields) != GIT_STATUS_CLEAN
+          ) {
+            st.size = 0;  // as git: it is to be read once the mark goes, though the new index is younger than the file
           }
+          this->acts_.push_back(act);
+          continue;
+        }
+        if (link) {
           bool behind = false;
           if (this->there_(way, entry.name, behind) == There::FOLDER) {
             act = Act::FOLDER;  // git leaves it, whatever it holds
@@ -461,11 +473,6 @@ namespace fast_fs_hash {
         }
         if (module) {
           return git_why_("submodule ", entry.name);  // git deletes all it holds
-        }
-        if (same && skipped) {  // git does not look at its file
-          this->stats_[this->acts_.size()] = statOf_(fields);
-          this->acts_.push_back(act);
-          continue;
         }
         if (same && !intended) {
           const uint8_t is = judge.of(watch_child_path(this->settings_.spelled, entry.name), fields);
