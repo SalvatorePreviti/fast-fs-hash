@@ -1124,6 +1124,45 @@ namespace fast_fs_hash {
       return true;
     }
 
+    /** read(), but a blob that lies whole there by startAt, kept as no base; `cut`: whether `out` is its start alone.
+     */
+    bool readOrStart(const GitPackSet & packs, const uint8_t * oid, size_t want, GitSizedObject & out, bool & cut) {
+      bool read = false;
+      packs.find(oid, [&](GitPack & pack, uint64_t offset) {
+        if (this->inflater_ != nullptr) {
+          const bool started = this->startAt(pack, offset, want, out);
+          cut = started && out.size > want + START_ROOM;
+          read = started || this->readAt(pack, offset, out, false, &out.start);
+        }
+        return true;
+      });
+      out.packed = read;
+      return read;
+    }
+
+    /** GitObjectStore::readStart of the object at `offset` of `pack`: a whole blob, never a delta. */
+    bool startAt(GitPack & pack, uint64_t offset, size_t want, GitObject & out) {
+      const std::string_view view = pack.data();
+      if (offset < 12 || offset >= view.size()) [[unlikely]] {
+        return false;
+      }
+      const uint8_t * at = reinterpret_cast<const uint8_t *>(view.data()) + offset;
+      const uint8_t * const end = reinterpret_cast<const uint8_t *>(view.data()) + view.size();
+      uint8_t type = 0;
+      uint64_t size = 0;
+      if (!packedHead(at, end, type, size) || type != GIT_OBJECT_BLOB) {
+        return false;
+      }
+      // Of what it inflates, all but a last block that did not fit is right
+      const auto room = static_cast<size_t>(std::min<uint64_t>(size, uint64_t{want} + START_ROOM));
+      const std::shared_ptr<uint8_t> bytes = git_new_bytes_(room);
+      if (!bytes || !this->inflate(at, end, bytes.get(), room, room < size)) [[unlikely]] {
+        return false;
+      }
+      out = GitObject{.bytes = bytes, .size = static_cast<size_t>(size), .type = GIT_OBJECT_BLOB, .packed = true};
+      return true;
+    }
+
     /** The type of the object at `offset` of `pack`, a delta's that of the whole object its chain ends at; 0 where a
      *  head of the chain does not read. */
     uint8_t typeAt(GitPack & pack, uint64_t offset) const {
@@ -1471,7 +1510,7 @@ namespace fast_fs_hash {
         this->listPacks_(false);
       }
       const auto starts = [&](GitPack & pack, uint64_t offset) {
-        return this->startAt_(pack, offset, want, out);
+        return this->reader_.startAt(pack, offset, want, out);
       };
       return this->packs_->find(real, starts) || this->startLoose_(real, want, out);
     }
@@ -1590,6 +1629,12 @@ namespace fast_fs_hash {
     /** The packs an object read() gives as packed came from, null until listed: where kept, what it was made into may
      * be kept with them (GitPackSet::kept()). */
     const std::shared_ptr<const GitPackSet> & packSet() const noexcept { return this->packs_; }
+
+    /** packSet(), listed where it was not. */
+    const std::shared_ptr<const GitPackSet> & listedPacks() {
+      this->needPacks_();
+      return this->packs_;
+    }
 
     /** Of packSet()'s packs. */
     const std::shared_ptr<GitPackBases> & bases() const noexcept { return this->reader_.bases(); }
@@ -2014,29 +2059,6 @@ namespace fast_fs_hash {
         return this->readFrom_(pack, offset, out, sizeOnly, start, unread);
       };
       return this->packs_->find(oid, reads);
-    }
-
-    /** readStart of the object at `offset` of `pack`: a whole blob, never a delta. */
-    bool startAt_(GitPack & pack, uint64_t offset, size_t want, GitObject & out) {
-      const std::string_view view = pack.data();
-      if (offset < 12 || offset >= view.size()) [[unlikely]] {
-        return false;
-      }
-      const uint8_t * at = reinterpret_cast<const uint8_t *>(view.data()) + offset;
-      const uint8_t * const end = reinterpret_cast<const uint8_t *>(view.data()) + view.size();
-      uint8_t type = 0;
-      uint64_t size = 0;
-      if (!GitObjectReader::packedHead(at, end, type, size) || type != GIT_OBJECT_BLOB) {
-        return false;
-      }
-      // Of what it inflates, all but a last block that did not fit is right
-      const auto room = static_cast<size_t>(std::min<uint64_t>(size, uint64_t{want} + START_ROOM));
-      const std::shared_ptr<uint8_t> bytes = git_new_bytes_(room);
-      if (!bytes || !this->reader_.inflate(at, end, bytes.get(), room, room < size)) [[unlikely]] {
-        return false;
-      }
-      out = GitObject{.bytes = bytes, .size = static_cast<size_t>(size), .type = GIT_OBJECT_BLOB, .packed = true};
-      return true;
     }
 
     /** readStart of a loose copy of `oid`. */

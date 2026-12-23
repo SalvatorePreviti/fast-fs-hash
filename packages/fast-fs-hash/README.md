@@ -667,6 +667,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `isIgnored(paths)`         | `git check-ignore --no-index`                        | a boolean per path, by git's rules alone                |
 | `tracked(options?)`        | `git ls-files -z`                                    | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `untracked(options?)`      | `git ls-files -z --others --exclude-standard`        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
+| `search(texts, options?)`  | `git grep -l -z -F`                                  | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `changes(options?)`        | `git status --porcelain -z --no-renames`             | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
 | `config({ local }?)`       | `git config --list`                                  | `[key, value]` pairs in git's order                     |
 | `refs(names)`              | `git rev-parse`                                      | `{ name, oid, target }` or `null` per name              |
@@ -710,7 +711,7 @@ Objects asked the same `root` with the same environment share one state in the p
 own `revalidate` and `filters`. That state lives as long as any of them: a long-lived process answering short requests
 holds one object per repository, as one made for each request may read everything again. The first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
-`isIgnored()`, `status()` and `untracked()` read. The index is checked at each call and its parse kept while it is
+`isIgnored()`, `status()`, `untracked()` and, with `untracked`, `search()` read. The index is checked at each call and its parse kept while it is
 unchanged; the refs, the objects and the attributes files are read at each call. Any number of
 calls may run at once. `clear()` forgets what was read from the disk, for every object sharing its state, the `git` found on its `PATH` and its system files too; the environment a filter's program gets is each object's own, and only this one's is read again.
 
@@ -729,7 +730,7 @@ tree's index and the ignore rules of its folders below the top: every `GitReposi
 directory and top), from any folder in it or any environment, shares them. So does a `Watcher` with its `gitignore`
 rules, until its `close()`, but for those its `kqueue` backend reads from a folder it holds open, which are its own.
 After a `clear()`, the ignore rules another object still holds stay counted until it lets them go: at its next
-`isIgnored()`, `status()` or `untracked()` call, which reads them again, or its `dispose()`.
+`isIgnored()`, `status()`, `untracked()` or `search(text, { untracked: true })` call, which reads them again, or its `dispose()`.
 
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; what an object
 sharing its state read before this one was made is checked once (but where git keeps its system config, asked of git
@@ -773,7 +774,7 @@ two cases, there is no answer where
   holds `root`, or the folder of the `.git` it found), `GIT_REF_STORAGE_FORMAT` names no format git knows,
   `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
-- for `status`, `blobIds`, `isIgnored`, `untracked`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
+- for `status`, `blobIds`, `isIgnored`, `untracked`, `search`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
   in a bare repository: there is no work tree. A repository kept apart from its files (`core.worktree`,
   `GIT_WORK_TREE`) has one;
 - a config file the method reads cannot be read or parsed, or has an include only git can follow. `isIgnored`
@@ -788,7 +789,7 @@ two cases, there is no answer where
   V8's longest string on 32 bits;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them).
-  `isIgnored`, `tracked`, `untracked`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
+  `isIgnored`, `tracked`, `untracked`, `search`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
   does not rest on that key, but where an object is replaced: on `push.default` it does not, on `core.ignoreCase` it
   may. `diff` rests on the same keys whatever it compares, and on none of `changes`' own, such as `diff.renames`.
 
@@ -921,6 +922,14 @@ const left = await repository.untracked({ ignored: true, directory: true });
 | `excludeStandard` | `true`     | `untracked`: `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out                                                                                                                                                                                                                                                                                                           |
 | `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                                                                                                                                                                                                                                                                                                     |
 | `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                                                                                                                                                                                                                                                                                                         |
+
+`search` names the files whose text holds one of some strings: whole words (`words`), in any ASCII case (`ignoreCase`),
+without the binary files (`binary: false`), in the index's content (`index`) or with the untracked files (`untracked`),
+stopped by a `signal`. A file whose stat is the index's is searched in the blob a pack has, not opened:
+
+```ts
+const users = await repository.search(["useCallback", "useMemo"], { words: true, binary: false, pathspecs: ["*.ts"] });
+```
 
 #### Git changes in the work tree
 
@@ -1109,7 +1118,7 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 
 #### Git pathspecs
 
-`tracked()`, `untracked()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
+`tracked()`, `untracked()`, `search()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
 work tree: a file, a folder (all below it) or a pattern, with any magic, long or short. Folders no pathspec
 leads to are not read but, with `ignored`, as git does, `untracked()` reads an ignored folder whose name starts as a
 pathspec does before its first wildcard, or the other way round.
@@ -1136,7 +1145,7 @@ const sources = await repository.diff({
 `folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
 where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), for `attr:` of a built-in
 attribute (`builtin_`), where the system's attributes cannot be read, or in the git directory of a repository with a
-work tree, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
+work tree, for any `attr:` in `search()`, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
 untracked files, are also `null` by one with an empty part (`:(top)a//b`) where the folder before that part is there,
 as git fails there. `GIT_LITERAL_PATHSPECS`,
 `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.

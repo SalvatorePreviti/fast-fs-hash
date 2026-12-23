@@ -120,6 +120,7 @@ export type {
   GitRepositoryOptions,
   GitShortIdOptions,
   GitStatusOptions,
+  GitSearchOptions,
   GitTrackedOptions,
   GitTreeOptions,
   GitIgnoreSubmodules,

@@ -374,16 +374,17 @@ namespace fast_fs_hash {
     uint8_t tab = GIT_TAB_UNKNOWN;
   };
 
-  /** The driver of each name, of a regular file: no other kind has one. */
+  /** The driver of each name, of a regular file: no other kind has one. `settings`: the command's own, as each refuses
+   *  other keys; null: none can be told. */
   inline std::vector<GitDiffDriver> git_diff_drivers_(
     GitRepository & repository,
+    const std::shared_ptr<const GitSettings> & settings,
     GitRepositoryObjects & objects,
     const GitDiffOptions & options,
     const std::vector<std::string> & names
   ) {
     using Content = GitRenames::Content;
     std::vector<GitDiffDriver> out(names.size());
-    const std::shared_ptr<const GitSettings> settings = git_diff_settings_(repository, options.side, options.status);
     if (settings == nullptr) {
       return out;
     }
@@ -552,7 +553,9 @@ namespace fast_fs_hash {
       for (const GitDiffRecord & record : records) {
         names.emplace_back(this->changes_.nameOf(record));
       }
-      this->drivers_ = git_diff_drivers_(this->repository_, this->objects_, this->options_, names);
+      const std::shared_ptr<const GitSettings> settings =
+        git_diff_settings_(this->repository_, this->options_.side, this->options_.status);
+      this->drivers_ = git_diff_drivers_(this->repository_, settings, this->objects_, this->options_, names);
       for (const uint32_t i : written) {
         // git takes the algorithm of the old path's driver, then keeps it for every file counted after
         const uint32_t source = records[i].source;
@@ -1199,7 +1202,8 @@ namespace fast_fs_hash {
     const auto contents = [&](const std::vector<std::string> & names) {
       std::vector<GitRenames::Content> out;
       out.reserve(names.size());
-      for (const GitDiffDriver & driver : git_diff_drivers_(repository, objects, options, names)) {
+      const std::shared_ptr<const GitSettings> settings = git_diff_settings_(repository, options.side, options.status);
+      for (const GitDiffDriver & driver : git_diff_drivers_(repository, settings, objects, options, names)) {
         out.push_back(driver.binary);
       }
       return out;
