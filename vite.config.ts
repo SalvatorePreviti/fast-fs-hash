@@ -4,6 +4,7 @@ import path from "node:path";
 import { configDefaults, defineConfig } from "vite-plus";
 
 import { shareRows } from "./test/_share-rows.js";
+import { chooseGit } from "./test/fast-fs-hash/_chosen-git";
 import { TMP_ROOTS } from "./test/fast-fs-hash/_tmp-root";
 import style from "./vite.style.js";
 
@@ -23,7 +24,9 @@ const fastFsHashAlias = {
 const FFH = "test/fast-fs-hash";
 
 // The suite reaches the native addon through the source alias above; the reaper removes the fixture roots of dead runs.
-const globalSetup = [path.resolve(root, "test/_ensure-native.js"), path.resolve(root, "test/_reap-tmp.ts")];
+const globalSetup = ["_ensure-native.js", "_reap-tmp.ts", "_say-git.ts"].map((name) =>
+  path.resolve(root, "test", name),
+);
 
 // Standalone npm projects that install the published package — never run here.
 const smokeTests = [`${FFH}/smoke-test/**`];
@@ -37,6 +40,9 @@ mkdirSync(TMP_ROOTS, { recursive: true });
 for (const name of process.platform === "win32" ? ["TEMP", "TMP"] : ["TMPDIR"]) {
   process.env[name] = TMP_ROOTS;
 }
+
+// Here too, before any fork: every test, bench and child process, and the library in them, finds git by PATH.
+chooseGit(process.env);
 
 export default defineConfig({
   ...style,
