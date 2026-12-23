@@ -71,6 +71,21 @@ namespace fast_fs_hash {
     return false;
   }
 
+  inline void git_append_be32_(std::string & out, uint32_t value) {
+    uint8_t bytes[4];
+    sha_store_be_(bytes, value);
+    out.append(reinterpret_cast<const char *>(bytes), sizeof(bytes));
+  }
+
+  /** Appends the checksum of `out` to it, as git ends its files. */
+  inline void git_append_sum_(std::string & out, size_t oidSize) {
+    uint8_t sum[GIT_OID_MAX];
+    Sha sha(oidSize == GIT_OID_MAX);
+    sha.update(out.data(), out.size());
+    sha.final(sum);
+    out.append(reinterpret_cast<const char *>(sum), oidSize);
+  }
+
   /** Whether `line` is `name <mail> seconds zone`, as git fsck wants a person. */
   inline bool git_person_ok_(std::string_view line) noexcept {
     const size_t open = line.find_first_of("<>");
@@ -415,21 +430,6 @@ namespace fast_fs_hash {
       return written;
     }
 
-    void append32_(std::string & out, uint32_t value) const {
-      uint8_t bytes[4];
-      sha_store_be_(bytes, value);
-      out.append(reinterpret_cast<const char *>(bytes), sizeof(bytes));
-    }
-
-    /** Appends the checksum of `out` to it. */
-    void sum_(std::string & out) const {
-      uint8_t sum[GIT_OID_MAX];
-      Sha sha(this->oidSize_ == GIT_OID_MAX);
-      sha.update(out.data(), out.size());
-      sha.final(sum);
-      out.append(reinterpret_cast<const char *>(sum), this->oidSize_);
-    }
-
     bool pack_(const std::vector<const GitNewObject *> & objects) {
       std::string pack;
       std::vector<Packed> packed;
@@ -461,7 +461,7 @@ namespace fast_fs_hash {
     /** Writes `pack` and its index, and empties both. */
     bool endPack_(std::string & pack, std::vector<Packed> & packed) {
       sha_store_be_(reinterpret_cast<uint8_t *>(pack.data()) + 8, static_cast<uint32_t>(packed.size()));
-      this->sum_(pack);
+      git_append_sum_(pack, this->oidSize_);
       const size_t size = this->oidSize_;
       std::ranges::sort(packed, [size](const Packed & a, const Packed & b) {
         return std::memcmp(a.oid, b.oid, size) < 0;
@@ -471,24 +471,24 @@ namespace fast_fs_hash {
         while (below < packed.size() && packed[below].oid[0] <= first) {
           ++below;
         }
-        this->append32_(index, static_cast<uint32_t>(below));
+        git_append_be32_(index, static_cast<uint32_t>(below));
       }
       for (const Packed & each : packed) {
         index.append(reinterpret_cast<const char *>(each.oid), size);
       }
       for (const Packed & each : packed) {
-        this->append32_(index, each.crc);
+        git_append_be32_(index, each.crc);
       }
       for (const Packed & each : packed) {
-        this->append32_(index, each.offset);
+        git_append_be32_(index, each.offset);
       }
       index.append(pack, pack.size() - size, size);
-      this->sum_(index);
+      git_append_sum_(index, this->oidSize_);
       // Not named by what it holds alone: a gc deletes a pack it listed by its name, also one put there anew since
       std::string name(index, index.size() - size, size);
       const uint64_t id = fsh_temp_id();
       name.append(reinterpret_cast<const char *>(&id), sizeof(id));
-      this->sum_(name);
+      git_append_sum_(name, this->oidSize_);
       const std::string in = this->folder_ + "/pack/";
       std::string stem = in + "pack-";
       git_append_hex_(stem, reinterpret_cast<const uint8_t *>(name.data()) + name.size() - size, size);

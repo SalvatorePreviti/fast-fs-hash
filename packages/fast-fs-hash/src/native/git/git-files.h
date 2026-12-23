@@ -959,6 +959,7 @@ namespace fast_fs_hash {
     uint32_t mtimeNsec = 0;
     uint32_t ctimeSec = 0;
     uint32_t ctimeNsec = 0;
+    uint32_t dev = 0;  // recorded, never compared
     uint32_t ino = 0;
     uint32_t uid = 0;
     uint32_t gid = 0;

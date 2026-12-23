@@ -384,6 +384,7 @@ namespace fast_fs_hash {
     st.mtimeNsec = static_cast<uint32_t>(mtime.tv_nsec);
     st.ctimeSec = static_cast<uint32_t>(ctime.tv_sec);
     st.ctimeNsec = static_cast<uint32_t>(ctime.tv_nsec);
+    st.dev = static_cast<uint32_t>(s.st_dev);
     st.ino = static_cast<uint32_t>(s.st_ino);
     st.uid = static_cast<uint32_t>(s.st_uid);
     st.gid = static_cast<uint32_t>(s.st_gid);

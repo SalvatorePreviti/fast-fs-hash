@@ -117,6 +117,7 @@ export type {
   GitLogRecord,
   GitLogRecordsOptions,
   GitMovedLines,
+  GitNewIndexEntry,
   GitNewObject,
   GitObject,
   GitRef,
