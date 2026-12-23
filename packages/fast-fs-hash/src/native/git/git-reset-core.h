@@ -355,7 +355,6 @@ namespace fast_fs_hash {
         return git_why_("index sparse");
       }
       GitIndexObjects & objects = this->objects_.emplace(this->opened_);
-      GitFilterPrograms programs(this->repository_, this->settings_, true);
       GitEntryJudge judge(
         this->repository_,
         this->settings_,
@@ -364,7 +363,7 @@ namespace fast_fs_hash {
         [&](const std::string & name, std::string & text) {
           return objects.copy(this->index_().copyOf(name), name, text);
         },
-        programs,
+        this->filters_,
         objects,
         GitEntryJudge::As::INDEX
       );
@@ -390,6 +389,9 @@ namespace fast_fs_hash {
       this->stats_.resize(this->entries_().size());
       this->acts_.reserve(this->entries_().size());
       const std::vector<GitIndexTable::Entry> & listed = this->index_().entries();
+      // Unchanged by all but the content a filter's program is to tell: written unless it does, which it is asked only
+      // once nothing is left to git, as no program starts for an answer of null
+      std::vector<std::pair<size_t, GitIndexEntry>> asked;
       auto was = listed.begin();
       std::string_view last;
       // git looks at the file of a marked entry it replaces or deletes, as the mark may hide a change, and stops at one
@@ -481,7 +483,9 @@ namespace fast_fs_hash {
             this->acts_.push_back(act);
             continue;
           }
-          if (
+          if (judge.deferred) {
+            asked.emplace_back(this->acts_.size(), fields);
+          } else if (
             is != GIT_STATUS_CLEAN && is != GIT_STATUS_MODIFIED && is != GIT_STATUS_RETYPED && is != GIT_STATUS_DELETED
           ) {
             // a filter's program alone may tell it: then that is why
@@ -494,7 +498,18 @@ namespace fast_fs_hash {
         }
         this->acts_.push_back(act);
       }
-      return passed({});
+      if (!passed({})) {
+        return false;
+      }
+      judge.asks = true;
+      for (const auto & [i, fields] : asked) {
+        const uint8_t is = judge.of(watch_child_path(this->settings_.spelled, this->entries_()[i].name), fields);
+        if (is == GIT_STATUS_CLEAN && !judge.touched) {
+          this->acts_[i] = Act::KEEP;
+          this->stats_[i] = statOf_(fields);
+        }
+      }
+      return true;
     }
 
     const GitIndexTable & index_() const noexcept { return this->opened_.index; }
@@ -838,7 +853,7 @@ namespace fast_fs_hash {
     std::vector<Gone> gone_;  // what to unlink
     std::optional<GitIndexObjects> objects_;  // conversions_ reads them
     std::optional<GitConversions> conversions_;  // of the tree wanted; converted_'s hold its strings
-    GitFilterPrograms filters_;  // those that make files, as in one run of git
+    GitFilterPrograms filters_;  // those that tell and make files, as in one run of git
     std::unordered_map<size_t, GitConversion> converted_;  // by entry, each git writes other bytes for than its blob's
   };
 

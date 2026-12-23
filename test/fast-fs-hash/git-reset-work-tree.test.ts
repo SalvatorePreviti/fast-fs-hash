@@ -17,9 +17,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
 
 import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { BOTH_FORMATS } from "./_git-cases";
 import { dataOf, imported } from "./_git-import";
@@ -671,8 +672,13 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       ["smudge, by the file's name", XN, { smudge: 'echo %f %%f >>"$LOG"; echo %f; cat', clean: "cat" }],
       [
         "smudge, after the line ends and the ids",
-        { ...XN, ".gitattributes": "[a-z]* filter=x ident text eol=crlf" },
+        { ...XN, a: "b $Id$\n", ".gitattributes": "[a-z]* filter=x ident text eol=crlf" },
         { smudge: "od -An -c" },
+      ],
+      [
+        "a filter that only cleans, for which git holds a file whole as it puts the ids in",
+        { ...X, a: "$$Id$ $Id:x y$\n", ".gitattributes": "* filter=x ident\n.gitattributes !filter !ident\n" },
+        { clean: "cat" },
       ],
       ["a smudge that fails", XN, { smudge: 'echo start >>"$LOG"; cat; exit 1' }],
       ["a smudge that is no program", XN, { smudge: "none-to-start" }],
@@ -708,6 +714,49 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       });
       expect(left[0]).toEqual(left[1]);
       expect(left[0]!.stale).toEqual([]);
+    });
+
+    it.each([
+      ["a clean", { clean: 'echo clean %f >>"$LOG"; cat', smudge: 'echo smudge %f >>"$LOG"; cat' }, "", "smudge n\n"],
+      [
+        "one process for that and for what is written",
+        { process: SAYING },
+        packets("git-filter-server\n", "version=2\n", null, "capability=clean\n", "capability=smudge\n", null) +
+          made("a\n") +
+          made("N") +
+          made("a\n"), // git asks of a racy file again as it writes the index
+        "command=smudge",
+      ],
+    ])("keeps a file whose filter alone tells it unchanged, as git, by %s", (_name, driver, says, writes) => {
+      const wanted = { ...X, n: "n\n", ".gitattributes": "* filter=x text eol=crlf\n.gitattributes !filter\n" };
+      const left = [true, false].map((ours) => {
+        const { root, tree, env: own, log } = filtered(X, wanted, driver, says);
+        utimesSync(join(root, "a"), 1e9, 1e9);
+        runGit(root, ["update-index", "--refresh"], { env: own });
+        utimesSync(indexOf(root), 1e9, 1e9); // as old as the file: its stat tells nothing
+        const before = lstatSync(join(root, "a")).ino;
+        if (ours) {
+          expect(new GitRepository({ root, env: own, filters: true }).resetWorkTreeSync(tree)).toBe(true);
+        } else {
+          runGit(root, [...RESET, tree], { env: own });
+        }
+        expect(log()).toContain(writes);
+        return { disk: onDisk(root), ...indexed(root), kept: lstatSync(join(root, "a")).ino === before };
+      });
+      expect(left[0]).toEqual(left[1]);
+      expect(left[0]).toMatchObject({ kept: true });
+    });
+
+    it("leaves no lock where its worker thread is ended while a program runs", async () => {
+      const { root, tree, env: own, log } = filtered(X, XN, { smudge: 'echo start >>"$LOG"; exec sleep 600' });
+      const workerData = { mode: "git-reset", root, env: own, tree };
+      const worker = new Worker(new URL("./_worker-thread-helper.mjs", import.meta.url), { workerData });
+      onTestFinished(() => void worker.terminate());
+      await expect.poll(log, { timeout: 20_000 }).toBe("start\n");
+      expect(existsSync(join(root, ".git", "index.lock"))).toBe(true);
+      await worker.terminate();
+      expect(existsSync(join(root, ".git", "index.lock"))).toBe(false);
+      expect(readFileSync(join(root, "a"), "utf8")).toBe("a\n");
     });
 
     it("throws where a required one fails, that file and those after it left as they were", async () => {

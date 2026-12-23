@@ -1513,23 +1513,27 @@ export class GitRepository {
    * tree's, the answer is `null`, though git would delete it; so it is of a file or a link put where the index lists a
    * submodule, in the way or not.
    *
-   * `null` is for git to do: nothing was changed. It is the answer for a file to write by a `filter` whose program
-   * {@link GitRepositoryOptions.filters} does not let start, `core.fileMode` or `core.symlinks` false,
+   * `null` is for git to do: nothing was changed. It is the answer for a file to write by a `filter` whose `smudge` or
+   * `process` {@link GitRepositoryOptions.filters} does not let start (or a `clean`, where that alone tells whether
+   * the file changed), or that is `required` and has neither, `core.fileMode` or `core.symlinks` false,
    * `core.ignoreStat`, `index.maxPathLen`, a sparse checkout, a hook `post-index-change`, a submodule, or a folder
    * holding one, that becomes a file, any under `submodule.recurse`, a changed file marked assume-unchanged or
    * skip-worktree that is to become another or to go (git refuses it), a replaced object, one gone that a partial
    * clone may fetch, a repository inside a folder to write in, and names git refuses or that may be one file on disk
-   * (on macOS any name that is not ASCII); where `root` is below the work tree's top, or not the top the config
-   * names; and on Windows.
+   * (on macOS any name that is not ASCII); where `root` is below the work tree's top, or not the top the config names;
+   * and on Windows.
    *
    * A file the tree does not have that the system will not delete stays, untracked, and the call goes on, as git's.
    *
    * It is for a repository the caller has just made, such as a test's fixture. No other program may change the work
-   * tree meanwhile, and no write waits for the disk.
+   * tree meanwhile, and no write waits for the disk. A process that ends meanwhile, by a signal or `process.exit()`,
+   * leaves `.git/index.lock`, as any writer killed: delete it. A worker thread that ends leaves none.
    * @throws TypeError, before anything is changed, where `tree` is no tree of the repository.
    * @throws Error with the `code` `"EEXIST"`, before anything is changed, where the index is locked, `"ENOENT"` where
    *  its folder is not there; with the system's where a file cannot be written half way: as with git, the files done so
    *  far stay so under the index of before, and git's own `read-tree --reset -u` finishes the work.
+   * @throws Error with the `code` `"EIO"`, half way too, where a filter that is `required` fails, or the `process` of
+   *  any breaks git's protocol: git fails there as well.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists), an object the tree names that is gone too: before anything is changed,
    *  but for a blob in a pack whose head alone reads, met half way.
