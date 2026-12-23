@@ -257,6 +257,22 @@ describe.each(BOTH_FORMATS)("GitRepository.diff, %s", (_name, init) => {
   });
 });
 
+it("gives the counts and the hunks of one question each as git does alone, a driver's algorithm on its own file", async () => {
+  const dir = cases.kept(() => {
+    const dir = cases.repo({
+      ".gitattributes": "z diff=alg\n",
+      a: "only\nx\nx\nx\n",
+      z: "only\nx\nx\nx\n",
+    });
+    cases.git(dir, "config", "diff.alg.algorithm", "patience");
+    cases.puts(dir, { a: "x\nx\nx\nonly\n", z: "x\nx\nx\nonly\n" });
+    return dir;
+  });
+  const [counts, hunks] = await cases.expectForms(dir, {}, [{ format: "numstat" }, { format: "hunks" }]);
+  expect(counts).toBe("1\t1\ta\0" + "3\t3\tz\0"); // patience keeps the one line of its own
+  expect(hunks).toBe("M\0a\0@@ -1 +0,0 @@\n@@ -4,0 +4 @@\nM\0z\0@@ -0,0 +1,3 @@\n@@ -2,3 +4,0 @@\n");
+});
+
 it.skipIf(process.platform === "win32")(
   "starts nothing in a submodule at another commit than the index's, which git diff does not look into",
   async () => {
