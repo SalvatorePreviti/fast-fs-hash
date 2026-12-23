@@ -40,9 +40,13 @@ optimization, kept in `thinlto/` in ccache's folder. That build's addon is the s
 ```bash
 npm test
 npm run test:watch
+FFH_GIT=/usr/bin/git npm run test:ffh -- git-status   # compares with that git, not with PATH's first
 
 npm run bench:ffh          # benchmarks: they take minutes, and write test/tmp/bench-fast-fs-hash.json, which the README generator reads back
 ```
+
+The `git-*` tests compare with git, whose answers change by release: a run's last line says with which. The rows tell only
+the newest release's behaviour for certain; the weekly workflow "Newest git" runs them with git's newest tag.
 
 The rows of a `git-*.test.ts` file run in up to eight processes at once, one a core, as they wait for git (in watch
 mode, in one). Each share is listed as `<file>?rows=<share>of<shares>`; to run one again, give that name in quotes. A row

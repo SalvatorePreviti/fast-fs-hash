@@ -2,9 +2,10 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, closeSync, constants, mkdirSync, openSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
+import { isProgram } from "./_chosen-git";
 import { GIT_TEMPLATE, tmpRoot } from "./_tmp-root";
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -32,17 +33,8 @@ export interface GitEnd {
 
 const LIMIT = 60_000;
 
-function isProgram(path: string): boolean {
-  try {
-    accessSync(path, constants.X_OK);
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
 /** The git on this process's PATH: on macOS a spawn by name costs a process per folder before git's. */
-const GIT =
+export const GIT =
   process.platform === "win32"
     ? "git"
     : (process.env["PATH"]
