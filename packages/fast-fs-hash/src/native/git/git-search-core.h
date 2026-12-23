@@ -156,6 +156,8 @@ namespace fast_fs_hash {
         }
       }
       std::ranges::sort(found);
+      const auto twice = std::ranges::unique(found);  // git add between the index's read and the untracked files' list
+      found.erase(twice.begin(), twice.end());
       for (const std::string_view name : found) {
         out.append(name).append(1, '\0');
       }
@@ -256,7 +258,7 @@ namespace fast_fs_hash {
         return false;  // git refuses the two together
       }
       const std::shared_ptr<const GitSettings> settings =
-        this->repository_.openTree(GitConfigFiles::ALL, GIT_DECIDES_CHANGES);
+        this->repository_.openTree(GitConfigFiles::ALL, GIT_DECIDES_FILES | GitDecides::LINES | GitDecides::STATS);
       if (
         settings == nullptr || !this->objects_.open(this->repository_, settings) ||
         !this->objects_.readIndex(this->repository_, std::string())  // no answer with no work tree
@@ -390,30 +392,44 @@ namespace fast_fs_hash {
     bool searchBlob_(Reader & reader, File & file, const GitWorkStat * st) {
       const uint8_t * const oid = file.entry->oid;
       GitSizedObject blob;
-      const bool start = !this->options_.binary && !file.text && this->packs_ != nullptr;
-      if (start && reader.objects.readStart(*this->packs_, oid, GitLineDiff::LOOKED_AT, blob)) {
-        const std::string_view looked = blob.text().substr(0, GitLineDiff::LOOKED_AT);
+      const bool start = !this->options_.binary && !file.text;
+      bool cut = false;
+      bool read = this->packs_ != nullptr &&
+        (start ? reader.objects.readOrStart(*this->packs_, oid, GitLineDiff::LOOKED_AT, blob, cut)
+               : reader.objects.read(*this->packs_, oid, blob));
+      if (cut) {
         if (st != nullptr && blob.size != st->size) {
           return false;
         }
-        if (GitLineDiff::isBinary(looked, {})) {
+        if (GitLineDiff::isBinary(blob.text().substr(0, GitLineDiff::LOOKED_AT), {})) {
           file.found = Found::BINARY;
           return true;
         }
-        if (blob.size > GitLineDiff::LOOKED_AT + GitObjectReader::START_ROOM) {
-          blob = GitSizedObject();  // not whole
-        }
+        blob = GitSizedObject();
+        read = reader.objects.read(*this->packs_, oid, blob);
       }
-      if (!blob.bytes && (this->packs_ == nullptr || !reader.objects.read(*this->packs_, oid, blob))) {
+      if (!read) {
         if (st != nullptr) {
           return false;  // the file costs no more to open than a loose object, nor waits for the store
         }
         const std::scoped_lock lock(this->storeLock_);  // a loose one, a large one, one replaced
-        if (!this->objects_.store->read(oid, blob)) {
+        GitObjectStore & store = *this->objects_.store;
+        if (!store.read(oid, blob)) {
+          if (git_is_empty_blob_(oid, store.oidSize()) && store.real(oid) == oid) {
+            return true;  // git holds it without a file
+          }
+          store.lost(oid, false);
           return false;
         }
       }
-      if (blob.type != GIT_OBJECT_BLOB || (st != nullptr && blob.size != st->size)) {
+      if (st != nullptr && blob.size != st->size) {
+        return false;
+      }
+      if (blob.type != GIT_OBJECT_BLOB) {
+        if (st == nullptr) {
+          const std::scoped_lock lock(this->storeLock_);
+          this->objects_.store->lost(oid, true);
+        }
         return false;
       }
       file.found = this->look_(blob.text(), true, true, file.text);

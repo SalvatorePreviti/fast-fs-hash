@@ -401,15 +401,20 @@ describe("GitRepository.search", () => {
   });
 
   it("throws where an object the index names is gone or no blob, but in a partial clone, which may fetch it", async () => {
-    const dir = cases.looseRepo({ f: "needle", gone: "needle too" });
+    const dir = cases.looseRepo({ empty: "", f: "needle", gone: "needle too" });
+    const lose = (id: string) => rmSync(`${dir}/.git/objects/${id.slice(0, 2)}/${id.slice(2)}`);
+    const empty = cases.git(dir, "rev-parse", ":empty");
+    lose(empty); // git holds it without a file
     const commit = cases.git(dir, "rev-parse", "HEAD");
     const object = cases.git(dir, "rev-parse", ":gone");
-    rmSync(`${dir}/.git/objects/${object.slice(0, 2)}/${object.slice(2)}`);
+    lose(object);
     using repository = cases.repository(dir);
     expect(namesIn(await repository.search("needle"))).toEqual(["f", "gone"]);
+    expect(await expectSearch(dir, "needle", { index: true, folders: ["empty", "f"] })).toEqual(["f"]);
     const lost = expect.objectContaining({ code: "EDAMAGED", object });
     await expect(repository.search("needle", { index: true })).rejects.toThrow(lost);
     expect(() => repository.searchSync("needle", { index: true })).toThrow(lost);
+    await expect(repository.search("needle", { index: true, binary: false })).rejects.toThrow(lost);
     cases.git(dir, "update-index", "--cacheinfo", `100644,${commit},gone`);
     await expect(repository.search("needle", { index: true })).rejects.toThrow(
       expect.objectContaining({ code: "EDAMAGED", object: commit }),
@@ -417,6 +422,9 @@ describe("GitRepository.search", () => {
     cases.git(dir, "update-index", "--cacheinfo", `100644,${object},gone`);
     cases.git(dir, "config", "remote.origin.promisor", "true");
     expect(await repository.search("needle", { index: true })).toBeNull();
+    cases.puts(dir, { [`.git/refs/replace/${empty}`]: `${object}\n` }); // by one that is gone
+    using replaced = cases.repository(dir);
+    expect(await replaced.search("needle", { index: true, folders: ["empty"] })).toBeNull();
   });
 
   it("refuses texts of a wrong type, or none", async () => {

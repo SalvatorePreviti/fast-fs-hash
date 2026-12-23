@@ -338,7 +338,7 @@ function namesRefusal(key: "folders" | "pathspecs" | "untracked"): TypeError {
   return new TypeError(`expected ${key} to be an array of ${key === "pathspecs" ? key : "names"}`);
 }
 
-/** The lines of a search's texts, each element read once and checked: none, or one of another type, finds nothing. */
+/** The lines of a search's texts, each element read once; throws for none, or for one of another type. */
 function textsOf(value: string | readonly string[]): readonly string[] {
   if (typeof value === "string") {
     return value.split("\n");
@@ -349,7 +349,10 @@ function textsOf(value: string | readonly string[]): readonly string[] {
     if (typeof text !== "string") {
       throw new TypeError("search: a text must be a string");
     }
-    texts.push(...text.split("\n"));
+    // no spread: a text may have more lines than a call takes arguments
+    for (const line of text.split("\n")) {
+      texts.push(line);
+    }
   }
   if (texts.length === 0) {
     throw new TypeError("search: expected a text, or an array of one or more");
@@ -862,18 +865,21 @@ export class GitRepository {
    * The files whose text holds one of `texts`, as `git grep -l -z -F` names them from the top: names in byte order,
    * each ended by a NUL. A text is taken as it is, never as a pattern; one of several lines stands for each of its
    * lines, and an empty one for every file but an empty one. The tracked files are searched as the work tree has them,
-   * but a submodule, a symlink, one deleted, one that cannot be read, and one marked skip-worktree; one marked
+   * but a submodule, a symlink, one deleted, one that cannot be read, one behind a folder that is now a symlink
+   * (deleted for {@link status}, where git grep follows the link), and one marked skip-worktree; one marked
    * assume-unchanged as the index has it. A file whose stat is the index's, and which git does not convert, is searched
    * in the index's blob where a pack has it, not opened.
    *
    * `null` where only git can tell: with `ignoreCase`, for a text that is not ASCII, whose case git folds by its
-   * locale (an ASCII one matches by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign for a `k` too);
-   * where `submodule.recurse` has git search a submodule asked for; without `binary`, for a file whose `diff`
-   * attribute cannot be told; for `index` with `untracked`, which git refuses; with no work tree;
-   * where an object to read is missing; and where {@link tracked}, or with `untracked` {@link untracked}, has no
-   * answer. A pathspec by `attr:` has none here.
+   * locale (an ASCII one matches by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign for a `k` and `ſ`
+   * for an `s` too); where `submodule.recurse`, looked at only for a submodule asked for, has git search it; without
+   * `binary`, for a file whose `diff` attribute cannot be told; for `index` with `untracked`, which git refuses; with
+   * no work tree; where an object to read is missing in a partial clone, which may fetch it; and where {@link tracked},
+   * or with `untracked` {@link untracked}, has no answer. A pathspec by `attr:` has none here.
    * @throws TypeError when `texts` is no string, nor an array of one or more; when both `folders` and `pathspecs` are
    *   given. The reason of `signal`, once it aborts.
+   * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
+   *   {@link GitRepositoryDamagedError} lists): an object the index names that is gone or no blob too.
    */
   public async search(texts: string | readonly string[], options?: GitSearchOptions): Promise<Buffer | null> {
     const signal = options?.signal;

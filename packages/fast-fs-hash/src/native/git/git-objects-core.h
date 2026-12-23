@@ -1124,14 +1124,23 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** GitObjectStore::readStart of the first copy of `oid` in `packs`. */
-    bool readStart(const GitPackSet & packs, const uint8_t * oid, size_t want, GitObject & out) {
-      return this->inflater_ != nullptr && packs.find(oid, [&](GitPack & pack, uint64_t offset) {
-        return this->startAt(pack, offset, want, out);
+    /** read(), but a blob that lies whole there by startAt, kept as no base; `cut`: whether `out` is its start alone.
+     */
+    bool readOrStart(const GitPackSet & packs, const uint8_t * oid, size_t want, GitSizedObject & out, bool & cut) {
+      bool read = false;
+      packs.find(oid, [&](GitPack & pack, uint64_t offset) {
+        if (this->inflater_ != nullptr) {
+          const bool started = this->startAt(pack, offset, want, out);
+          cut = started && out.size > want + START_ROOM;
+          read = started || this->readAt(pack, offset, out, false, &out.start);
+        }
+        return true;
       });
+      out.packed = read;
+      return read;
     }
 
-    /** readStart of the object at `offset` of `pack`: a whole blob, never a delta. */
+    /** GitObjectStore::readStart of the object at `offset` of `pack`: a whole blob, never a delta. */
     bool startAt(GitPack & pack, uint64_t offset, size_t want, GitObject & out) {
       const std::string_view view = pack.data();
       if (offset < 12 || offset >= view.size()) [[unlikely]] {
