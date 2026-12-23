@@ -256,7 +256,10 @@ namespace fast_fs_hash {
 
     /** Whether it is one file of version 2, with no extension but those git makes anew and the untracked cache: nothing
      *  is lost to one that writes its entries and git_append_untracked_ of untracked(). */
-    bool plain() const noexcept { return this->plain_; }
+    bool plain() const noexcept { return this->beyond_.empty(); }
+
+    /** What keeps it from being plain(), the first: "version 4", "split", "sparse" or "extension XYZW". */
+    const std::string & beyond() const noexcept { return this->beyond_; }
 
     /** The untracked cache (gitformat-index(5)) of a file not split; empty: none. */
     std::string_view untracked() const noexcept { return this->untracked_; }
@@ -442,7 +445,9 @@ namespace fast_fs_hash {
       const uint8_t * const end = at + map.size() - this->oidSize_;
       const uint32_t version = git_load32_(at + 4);
       const uint32_t count = git_load32_(at + 8);
-      this->plain_ = this->plain_ && version == 2;
+      if (version != 2 && this->plain()) {
+        this->beyond_ = "version " + std::to_string(version);
+      }
       at += 12;
       const size_t fixed = 40 + this->oidSize_ + 2;  // stat data, the object id, the flags
       if (version < 2 || version > 4) {
@@ -525,8 +530,11 @@ namespace fast_fs_hash {
         if (size > static_cast<size_t>(end - at)) [[unlikely]] {
           return false;
         }
-        this->plain_ = this->plain_ &&
-          (id == "TREE" || id == "REUC" || id == "EOIE" || id == "IEOT" || id == "FSMN" || id == "UNTR");
+        if (
+          id != "TREE" && id != "REUC" && id != "EOIE" && id != "IEOT" && id != "FSMN" && id != "UNTR" && this->plain()
+        ) {
+          this->beyond_ = id == "link" ? "split" : id == "sdir" ? "sparse" : "extension " + std::string(id);
+        }
         if (id == "link" && link != nullptr) {
           GitIndexReader reader(at, size);
           uint64_t left = size;
@@ -572,7 +580,7 @@ namespace fast_fs_hash {
     template <bool Whole, typename Keep>
     void copy_(const GitIndexTable & kept, const Keep & keep) {
       this->sparse_ = kept.sparse_;
-      this->plain_ = kept.plain_;
+      this->beyond_ = kept.beyond_;
       this->untracked_ = kept.untracked_;
       this->held_ = kept.held_;
       this->keptBytes_ = kept.blockBytes_;
@@ -765,7 +773,7 @@ namespace fast_fs_hash {
     std::shared_ptr<const GitIndexFile> file_;
     GitIndexBytes sharedMap_;
     bool sparse_ = false;
-    bool plain_ = true;
+    std::string beyond_;
     std::string_view untracked_;  // in file_'s bytes
     bool refused_ = false;  // of a version or an extension git must know: not damage
     size_t held_ = 0;

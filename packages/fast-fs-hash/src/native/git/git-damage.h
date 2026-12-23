@@ -1,7 +1,6 @@
 /**
- * git-damage.h — a call's report from any of its threads: of a damaged repository, where a reader that meets bytes git
- * wrote otherwise records where, and the call fails with GitRepositoryDamagedError in place of its answer, asking to
- * repair the repository with git; and of a filter's program it met with no environment given, so it is asked again.
+ * git-damage.h — a call's report from any of its threads: a damaged repository, which fails the call, a filter's
+ * program met with no environment given, for which it is asked again, and why it has no answer (onNull).
  */
 
 #ifndef _FAST_FS_HASH_GIT_DAMAGE_H
@@ -32,6 +31,21 @@ namespace fast_fs_hash {
   /** The first damage a call met: the file, and in it the object (hex) that does not read, empty for the whole file. */
   class GitDamage : NonCopyable {
    public:
+    const bool tells;  // whether why() is asked for
+
+    explicit GitDamage(bool tells) noexcept : tells(tells) {}
+
+    /** For any thread of the call: why it has no answer; the first stands. */
+    void explain(std::string_view what, std::string_view name) {
+      const std::scoped_lock lock(this->mutex_);
+      if (this->why_.empty()) {
+        this->why_.append(what).append(name);
+      }
+    }
+
+    /** What explain() was told first, once the call ended; empty: nothing. */
+    const std::string & why() const noexcept { return this->why_; }
+
     /** For any thread of the call. */
     void add(std::string_view path, std::string object) {
       const std::scoped_lock lock(this->mutex_);
@@ -80,6 +94,7 @@ namespace fast_fs_hash {
     std::atomic<bool> lacked_{false};
     std::string path_;
     std::string object_;
+    std::string why_;
     std::vector<std::shared_ptr<const GitSpelling>> spellings_;  // of the stores it read
   };
 
@@ -108,6 +123,15 @@ namespace fast_fs_hash {
     if (git_damage_ != nullptr) {
       git_damage_->lack();
     }
+  }
+
+  /** Records why the call has no answer, `what` then `name`: only where nothing after it can still give one. False, for
+   *  the caller to return. */
+  inline bool git_why_(std::string_view what, std::string_view name = {}) {
+    if (git_damage_ != nullptr && git_damage_->tells) [[unlikely]] {
+      git_damage_->explain(what, name);
+    }
+    return false;
   }
 
   /** Records that `path` does not read as git wrote it, or, with `oid`, that object in it: the call fails. */
