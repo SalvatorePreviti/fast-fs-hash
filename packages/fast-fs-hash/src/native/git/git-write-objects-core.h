@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -177,8 +178,9 @@ namespace fast_fs_hash {
        (cut.size() == 8 && !hashed.empty() && hashed.starts_with(before)));
   }
 
-  /** What git hash-object refuses in the name of a tree's entry, `link`: a symlink's; null: nothing. */
-  inline const char * git_name_fault_(std::string_view name, bool link) {
+  /** What git hash-object refuses in the name of a tree's entry, `link`: a symlink's; `inIndex`: what git refuses in an
+   *  index, of the links .gitmodules alone. Null: nothing. */
+  inline const char * git_name_fault_(std::string_view name, bool link, bool inIndex = false) {
     if (name == "." || name == "..") {
       return "an entry named '.' or '..'";
     }
@@ -206,7 +208,7 @@ namespace fast_fs_hash {
       {.name = ".mailmap", .start = "mailma", .hashed = "maba30"},
     };
     const bool read =
-      link && std::ranges::any_of(READS, [name](const Read & each) {
+      link && std::ranges::any_of(std::span(READS).first(inIndex ? 1 : std::size(READS)), [name](const Read & each) {
         const std::string_view last =
           &each == READS ? name.substr(name.rfind('\\') + 1) : name;  // of .gitmodules alone
         return git_hfs_opens_(name, each.name) || git_ntfs_opens_(last, each.name, each.start, '4', each.hashed);

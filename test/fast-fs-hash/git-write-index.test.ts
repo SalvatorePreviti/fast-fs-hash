@@ -207,6 +207,21 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
     expect(saidOfGits(tree)).toEqual(ours);
   });
 
+  it.skipIf(isWindows)("takes the links git's index takes, one a file on disk where core.symlinks is false", () => {
+    const links = [".gitignore", "in/.gitattributes", ".mailmap", "link"].map((path) => put(path, "a.txt", LINK));
+    repository.writeIndexSync(links);
+    const tree = commit("links");
+    const ours = said();
+    expect(ours.files + ours.head).toBe("");
+    expect(saidOfGits(tree)).toEqual(ours);
+    runGit(root, ["config", "core.symlinks", "false"]);
+    rmSync(join(root, "link"));
+    writeFileSync(join(root, "link"), "a.txt");
+    rmSync(index);
+    repository.writeIndexSync(tree);
+    expect(git("diff-files", "--name-only")).toBe("");
+  });
+
   it("refuses what git does, nothing written", async () => {
     const id = blob("a\n");
     const file = (path: string, more: Partial<GitNewIndexEntry> = {}) => ({ path, mode: FILE, id, ...more });
@@ -228,12 +243,15 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
       ["a mode", [file("a", { mode: 0o100664 })]],
       ["a mode", [file("a", { mode: 0o40000 })]],
       ["a mode", [file("a", { mode: Number.NaN })]],
+      ["a mode", [file("a", { mode: 2 ** 33 + FILE })]],
+      ["the null id", [file("a", { mode: MODULE, id: "0".repeat(id.length) })]],
       ["an id", [file("a", { id: id.slice(1) })]],
       ["an id", [file("a", { id: "" })]],
       ["whose blob is not in", [file("a", { id: commitId })]],
       ["whose blob is not in", [file("a", { id: tree! })]],
       ["without a NUL", [file("a\0b")]],
       ["without a NUL", [file("a", { id: `${id}\0` })]],
+      ["without a tab", [file("a", { id: `${id}\tb/c` })]],
     ];
     const names = readdirSync(join(root, ".git"));
     for (const [why, from] of bad) {

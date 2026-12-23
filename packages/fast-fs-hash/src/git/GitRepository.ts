@@ -1541,10 +1541,13 @@ export class GitRepository {
     }
     let listed = "";
     for (const { path, mode, id } of from) {
-      if (typeof path !== "string" || typeof id !== "string" || path.includes("\0") || id.includes("\0")) {
-        throw new TypeError("writeIndex: path and id of an entry must be strings without a NUL");
+      if (typeof path !== "string" || typeof id !== "string" || path.includes("\0") || /[\0\t]/.test(id)) {
+        throw new TypeError("writeIndex: path and id of an entry must be strings without a NUL, the id without a tab");
       }
-      listed += `${Number(mode).toString(8)} ${id}\t${path}\0`;
+      if (mode !== 0o100644 && mode !== 0o100755 && mode !== 0o120000 && mode !== 0o160000) {
+        throw new TypeError(`writeIndex: a mode that is none of 100644, 100755, 120000 and 160000: '${path}'`);
+      }
+      listed += `${(mode as number).toString(8)} ${id}\t${path}\0`;
     }
     return [this.#native, null, listed];
   }

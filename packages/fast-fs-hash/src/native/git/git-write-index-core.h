@@ -101,7 +101,7 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Takes `listed`: for each entry its mode, a space, its id, a tab, its name and a NUL. */
+    /** Takes `listed`: for each entry its mode, one an index has, a space, its id, a tab, its name and a NUL. */
     bool takeListed(std::string_view listed) {
       while (!listed.empty()) {
         const std::string_view line = listed.substr(0, listed.find('\0'));
@@ -117,12 +117,6 @@ namespace fast_fs_hash {
         if (!this->opened_.id(id, entry.oid.data())) {
           return this->refuse_("an id that is not a whole one of the repository's format", entry.name);
         }
-        if (
-          entry.mode != GIT_MODE_FILE && entry.mode != 0100755 && entry.mode != GIT_MODE_LINK &&
-          entry.mode != GIT_MODE_GITLINK
-        ) {
-          return this->refuse_("a mode that is none of 100644, 100755, 120000 and 160000", entry.name);
-        }
       }
       return true;
     }
@@ -134,8 +128,8 @@ namespace fast_fs_hash {
         return false;
       }
       // The index's time, by which git tells a file it must read again from one it can trust by its stat: not after a
-      // file was read here, nor after one another write may still leave as it is (fsh_racy)
-      uint64_t time = fsh_clock_ns();
+      // file was read here nor may be written with its time kept (fsh_racy); a tick back, as a kernel's clock may lag
+      uint64_t time = fsh_clock_ns() - FSH_RACY_FINE_NS;
       const std::string bytes = this->bytes_(time);
       const std::string lock = path + ".lock";
       FfshFile file = FfshFile::create_new(lock.c_str());
@@ -203,8 +197,8 @@ namespace fast_fs_hash {
           slash = name.find('/', from);
           const std::string_view part = name.substr(from, slash - from);
           const bool leaf = slash == std::string_view::npos;
-          const char * const fault =
-            part.empty() ? "a path with an empty part" : git_name_fault_(part, leaf && entry.mode == GIT_MODE_LINK);
+          const char * const fault = part.empty() ? "a path with an empty part"
+                                                  : git_name_fault_(part, leaf && entry.mode == GIT_MODE_LINK, true);
           if (fault != nullptr) {
             return this->refuse_(fault, entry.name);
           }
@@ -216,6 +210,11 @@ namespace fast_fs_hash {
           if (!leaf && this->at_(name.substr(0, slash)) != nullptr) {
             return this->refuse_("a file where another entry has a folder", std::string(name.substr(0, slash)));
           }
+        }
+        if (std::ranges::all_of(entry.oid, [](uint8_t byte) {
+              return byte == 0;
+            })) {
+          return this->refuse_("an entry of the null id", entry.name);  // git writes no index that holds one
         }
         GitObject object;
         if (
