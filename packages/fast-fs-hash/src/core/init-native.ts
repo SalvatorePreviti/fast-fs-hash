@@ -277,7 +277,12 @@ export interface NativeGitInfo {
 export type NativeGitHistoryArgs = [repository: NativeGitRepository];
 
 type NativeGitHistoryPair = [...NativeGitHistoryArgs, left: string, right: string];
-export type NativeGitMergeTree = [...NativeGitHistoryPair, base: string | undefined, favorTheirs: boolean];
+export type NativeGitMergeTree = [
+  ...NativeGitHistoryPair,
+  base: string | undefined,
+  favorTheirs: boolean,
+  write: boolean,
+];
 export type NativeGitRevisions = [...NativeGitHistoryArgs, revisions: readonly string[]];
 /** `types`: git's numbers of them, 1 a commit, 2 a tree, 3 a blob, 4 a tag; `bodies`: a body for each. */
 export type NativeGitWriteObjects = [...NativeGitHistoryArgs, types: number[], bodies: Uint8Array[], fresh: boolean];

@@ -1144,7 +1144,8 @@ const merged = await repository.mergeTree("main", "feature");
 - A text in conflict is in the tree with git's markers, labelled with the names you gave. `favor: "theirs"`
   (`-X theirs`) takes the lines of `theirs` there; a file deleted on one side and changed on the other stays a conflict.
 - Nothing is written: **the id may name no object of the repository**. It tells whether the merge gives a tree you know,
-  such as the target's own.
+  such as the target's own. To read the tree or commit it, ask with `write: true`: the objects the merge makes are
+  written as `writeObjects()` writes by default, texts with markers too, and none where the answer is `null`.
 - `null` is for git to do: several merge bases or none, a rename the answer hangs on, a file added in a folder the other
   side deleted, a symlink, submodule or binary file changed on both sides, a file against a folder, a `merge` driver,
   `merge.default`, `merge.renormalize`, conflicts under another `merge.conflictStyle`, and trees of old git with modes
