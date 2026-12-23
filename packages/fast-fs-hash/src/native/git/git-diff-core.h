@@ -102,6 +102,7 @@ namespace fast_fs_hash {
     uint8_t format = GIT_DIFF_RAW;
     uint32_t context = 0;  // a patch's lines around a change
     bool binary = false;  // a patch has the data of a binary file
+    GitPatchPrefixes prefixes;  // a patch's
     bool moved = false;  // of the records' formats: which lines were moved too
     std::string filter;  // the statuses listed, empty for all; a '*': everything where one is among them, else nothing
     GitDetect detect = GitDetect::NONE;
@@ -1002,6 +1003,7 @@ namespace fast_fs_hash {
         return this->printers_[thread].print(
           a,
           b,
+          this->options_.prefixes,
           record.score * 100 / GIT_SCORE_MAX,
           !binary         ? GitPatchAs::LINES
             : this->data_ ? GitPatchAs::DATA
