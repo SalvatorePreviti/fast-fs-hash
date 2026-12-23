@@ -498,11 +498,16 @@ namespace fast_fs_hash {
       programs = std::make_shared<GitProgramEnv>();
     }
 #endif
+    std::string root = git_text_(info[0]);
+    GitEnv variables = git_env_from_js(info[1].As<Napi::Object>());
+#ifndef _WIN32
+    if (variables.path && git_path_relative_(*variables.path)) {
+      variables.pathFrom = root;
+    }
+#endif
     return git_handle_of_(
       env,
-      std::make_shared<GitRepository>(
-        git_text_(info[0]), git_env_from_js(info[1].As<Napi::Object>()), arg_true_(info[2]), std::move(programs)
-      )
+      std::make_shared<GitRepository>(std::move(root), std::move(variables), arg_true_(info[2]), std::move(programs))
     );
   }
 

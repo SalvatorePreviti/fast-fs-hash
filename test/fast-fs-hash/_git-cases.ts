@@ -117,12 +117,12 @@ function trackedChanges(entries: readonly string[]): string[] {
 
 const zeroEnded = (names: readonly string[]): string => names.map((name) => `${name}\0`).join("");
 
-/** A path git lists nowhere: "absent" where nothing is there (it or a folder on its way missing, or a file on its way),
- *  else "unknown". A folder's `/` or `/.` at its end is cut, as GitRepository takes it. */
+/** A path git lists nowhere: "absent" where nothing is there (it or a folder on its way missing, or a file on its way)
+ *  or a folder with nothing in it that git lists, else "unknown". A folder's
+ *  `/` or `/.` at its end is cut, as GitRepository takes it. */
 export function onDisk(path: string): GitFileStatus {
   try {
-    lstatSync(path.replace(/(\/\.?)+$/, ""));
-    return "unknown";
+    return lstatSync(path.replace(/(\/\.?)+$/, "")).isDirectory() ? "absent" : "unknown";
   } catch (error) {
     const code = error instanceof Error && "code" in error ? error.code : undefined;
     return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unknown";
@@ -509,7 +509,16 @@ export class GitCases {
       if (unknown.has(name)) {
         return out.has(name) ? "ignored" : "untracked";
       }
-      return folders.has(name) ? "tracked" : onDisk(`${dir}/${name}`);
+      const folder = name.replace(/(?:^|\/)\.?$/, "");
+      if (folders.has(folder)) {
+        return "tracked";
+      }
+      // A folder is as the files below it are; a repository's is listed itself, its `/` at the end
+      const below = Array.from(unknown).filter((each) => folder === "" || each.startsWith(`${folder}/`));
+      if (below.length > 0) {
+        return below.every((each) => out.has(each)) ? "ignored" : "untracked";
+      }
+      return onDisk(`${dir}/${name}`);
     });
   }
 
@@ -1033,8 +1042,8 @@ export class GitCases {
   }
 }
 
-/** The state of `path` by the entries git lists for it and their changes: its own, "tracked" for a folder's, or
- *  {@link onDisk}'s where none. */
+/** The state of `path` by the entries git lists for it and their changes: its own, "tracked" for a folder's, that of
+ *  the files in a folder with none, or {@link onDisk}'s. */
 function stateOf(path: string, entries: readonly string[], changes: readonly string[]): GitFileStatus {
   const lastOf = (name: string) =>
     name
@@ -1049,6 +1058,9 @@ function stateOf(path: string, entries: readonly string[], changes: readonly str
   const change = changes.find((line) => isOwn(line.slice(3)));
   if (change !== undefined) {
     return CHANGE_STATES[change.slice(0, 2)]!;
+  }
+  if (entries.length === 0 && changes.length > 0 && lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) {
+    return changes.every((line) => line.startsWith("!!")) ? "ignored" : "untracked";
   }
   return entries.length > 0 ? "clean" : onDisk(path);
 }

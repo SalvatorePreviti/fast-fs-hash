@@ -1017,9 +1017,9 @@ export class GitRepository {
    * - includes go deeper than git follows them, as those of a file that includes itself;
    * - a file holds a NUL, where git ends a value;
    * - the `git` on `PATH` does not tell where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`
-   *   unset: it is a script that does more than `exec` another, or a relative or an empty folder comes before it, and
-   *   never on Windows. With no `git` there the file is `/etc/gitconfig`; with no `PATH`, git is looked for where
-   *   `exec` looks;
+   *   unset: it is a script that does more than `exec` another, and never on Windows. A relative or an empty folder of
+   *   `PATH` is looked in from `root`, as for a git started there. With no `git` there the file is `/etc/gitconfig`;
+   *   with no `PATH`, git is looked for where `exec` looks;
    * - `GIT_CONFIG` names `-`, git's input;
    * - the repository has a version or an extension git does not take: git passes over it, and lists the other files'
    *   entries. With `local`, where git fails, its own are listed;
