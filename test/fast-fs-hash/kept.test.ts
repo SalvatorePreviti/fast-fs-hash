@@ -23,6 +23,7 @@ import { pathToFileURL } from "node:url";
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, expect, it, vi } from "vite-plus/test";
 
+import dropGitEnv from "../_drop-git-env";
 import { asksAlone, KeptFixtures, madeIn, refuseInBuild, rowsOf, surroundings } from "./_kept";
 import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
@@ -162,15 +163,16 @@ it("builds anew a fixture with a file more, where the time of its folder tells n
       });
     const path = take();
     const { atime, mtime } = lstatSync(path);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); // the volume's clock may step by 10 ms
     writeFileSync(join(path, "more"), "");
     if (isTimeKept) {
       utimesSync(path, atime, mtime);
     }
     return take() === path;
   };
-  expect(isTaken("fresh", "folder", 0, true)).toBe(false); // made at the time it was listed
+  expect(isTaken("fresh", "folder", -10_000, true)).toBe(false); // changed no earlier than it was listed
   expect(isTaken("objects", "objects", 10_000, false)).toBe(false); // whose time alone is no change
-  expect(isTaken("old", "folder", 10_000, true)).toBe(true); // the control: nothing but a listing would tell
+  expect(isTaken("old", "folder", 10_000, true)).toBe(false); // whose time was put back
 });
 
 it("builds the next state on a copy of the one before, which a file in it that names its folder names too", () => {
@@ -496,8 +498,17 @@ it("builds a fixture anew after half a day where git dates a linked work tree in
 });
 
 it("knows a fixture by no GIT_ variable of the terminal the tests are started from", () => {
-  const variables: [string, string][] = JSON.parse(surroundings()).at(-1);
-  expect(variables.map(([name]) => name)).toEqual(["GIT_CONFIG_GLOBAL"]);
+  const variables = (): [string, string][] => JSON.parse(surroundings()).at(-1);
+  const own = process.env.GIT_CONFIG_GLOBAL;
+  expect(variables()).toEqual([["GIT_CONFIG_GLOBAL", expect.any(String)]]);
+  try {
+    process.env.GIT_EDITOR = "of the terminal";
+    dropGitEnv();
+    expect(variables()).toEqual([]);
+  } finally {
+    delete process.env.GIT_EDITOR;
+    process.env.GIT_CONFIG_GLOBAL = own;
+  }
 });
 
 it("shares a fixture among checkouts: none is known by the path of one, and one that names it is refused", () => {

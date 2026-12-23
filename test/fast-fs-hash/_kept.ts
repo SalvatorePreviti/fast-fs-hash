@@ -32,8 +32,8 @@ import type { GitEnd } from "./_run-git";
 import { gitProgram } from "./_run-git";
 import { KEPT, TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
-/** `time`: a folder's, null for what is none. */
-type Entry = readonly [name: string, state: string, time: number | null];
+/** `time` and `changed`: a folder's, null for what is none. No call puts `changed` back. */
+type Entry = readonly [name: string, state: string, time: number | null, changed: number | null];
 
 /** What was below `root` at the time `at`. */
 interface Listed {
@@ -68,11 +68,12 @@ function entryOf(root: string, name: string): Entry {
     if (!(e instanceof Error && "code" in e && (e.code === "EACCES" || name.includes(String.fromCharCode(0xfffd))))) {
       throw e;
     }
-    return [name, "in a folder that tells its names alone", null];
+    return [name, "in a folder that tells its names alone", null, null];
   }
   const isFolder = stat.isDirectory();
   const time = DATED.test(name) ? "" : stat.mtimeMs;
-  return [name, `${stat.mode} ${isFolder ? "" : stat.size} ${time}`, isFolder ? stat.mtimeMs : null];
+  const state = `${stat.mode} ${isFolder ? "" : stat.size} ${time}`;
+  return isFolder ? [name, state, stat.mtimeMs, stat.ctimeMs] : [name, state, null, null];
 }
 
 /** The names in the folder `path`, none of one a fixture closed. */
@@ -107,7 +108,7 @@ const namesOfCopy = (copy: string): string[] =>
 function listedCopy(copy: string): Listed {
   const [root, at] = [dirname(copy), Date.now()];
   const entries = namesOfCopy(copy).flatMap((name) =>
-    listed(join(root, name)).entries.map(([of, is, time]): Entry => [join(name, of), is, time]),
+    listed(join(root, name)).entries.map(([of, ...rest]): Entry => [join(name, of), ...rest]),
   );
   return { root, at, entries };
 }
@@ -119,7 +120,7 @@ const TICK = 50;
  *  look at an entry, only where its time does not tell that it holds the same names. */
 function changeOf({ root, at, entries }: Listed): string | null {
   const names = new Set(entries.map(([name]) => name));
-  for (const [name, was, time] of entries) {
+  for (const [name, was, time, changed] of entries) {
     const path = join(root, name);
     let now: Entry;
     try {
@@ -130,7 +131,7 @@ function changeOf({ root, at, entries }: Listed): string | null {
     if (now[1] !== was) {
       return `${path}: ${was} -> ${now[1]}`;
     }
-    if (time !== null && (now[2] !== time || time > at - TICK)) {
+    if (time !== null && (now[2] !== time || now[3] !== changed || time > at - TICK)) {
       const added = namesIn(path).find((child) => !names.has(join(name, child)));
       if (added !== undefined) {
         return `${join(path, added)}: new`;

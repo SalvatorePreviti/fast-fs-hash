@@ -954,12 +954,16 @@ describe.skipIf(isWindows)("cloneTree while the source or the target changes", (
       const before = read(join(dir, "outside"));
       const to = join(dir, "to");
       let last = "";
-      // a removal may end before this thread meets it: a round more
+      // the copy or its removal may end before this thread meets it: a round more
       for (let round = 0; round < 20 && last === ""; ++round) {
         const copying = failure(from, to, { copyOnWrite: false });
-        half(dir, ".");
-        mkdirSync(to);
-        const copy = join(dir, beside(dir)[0]);
+        half(dir, ".", to);
+        if (mkdirSync(to, { recursive: true }) === undefined) {
+          await Promise.allSettled([copying]); // made before this thread went on
+          rmSync(to, { recursive: true });
+          continue;
+        }
+        const copy = join(dir, beside(dir).find((name) => name.startsWith(".fsh-")) ?? "removed");
         try {
           // whole, then fewer: the removal goes folder by folder as they are listed, and meets the last ones last
           let names = listed(copy);

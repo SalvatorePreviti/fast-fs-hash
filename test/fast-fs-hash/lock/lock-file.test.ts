@@ -722,10 +722,12 @@ describe.skipIf(NONE)("LockFile", () => {
       const bench = hammer("unlocked", false);
       bench.start();
       bench.start();
-      while (bench.marks().torn === 0) {
+      let torn = 0; // read once: with no lock the other may write its older 0 over it
+      while (torn === 0) {
         await nap(1);
+        torn = bench.marks().torn;
       }
-      expect(bench.marks().torn).toBeGreaterThan(0);
+      expect(torn).toBeGreaterThan(0);
     });
   });
 });
