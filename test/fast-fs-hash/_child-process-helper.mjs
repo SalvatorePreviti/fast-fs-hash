@@ -1,6 +1,6 @@
 /** Child processes of the tests, each a `mode` described at its code. Plain .mjs, which fork() loads as it is. */
 
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, openSync, readFileSync, utimesSync } from "node:fs";
 
 import { cloneTree, digestFile, FileHashCache, GitRepository, LockFile, threadPoolTrim, watch } from "fast-fs-hash";
 
@@ -13,6 +13,19 @@ if (process.channel) {
   process.on("disconnect", () => process.exit(1));
   if (!process.connected) {
     process.exit(1); // closed while this module loaded
+  }
+}
+
+/** Every descriptor the process may still hold, opened, but for `left`; past the limit an open fails (EMFILE). */
+function takeDescriptors(left = 0) {
+  const fds = [];
+  try {
+    for (;;) {
+      fds.push(openSync("/dev/null", "r"));
+    }
+  } catch {
+    fds.splice(0, left).forEach((fd) => closeSync(fd));
+    return { count: fds.length, release: () => fds.forEach((fd) => closeSync(fd)) };
   }
 }
 
@@ -208,12 +221,12 @@ if (args.mode === "git-calls") {
 // Prints as JSON what repositories on args.dir tell with no descriptor left, then with them back: four that keep what
 // they read, asked before for all, for the place alone or for nothing; then ones that check, HEAD moved since.
 if (args.mode === "no-descriptor") {
-  const { closeSync, openSync, utimesSync } = await import("node:fs");
   const names = (list) => list?.toString().split("\0").slice(0, -1) ?? null;
   const asks = [
     (repository) => repository.isIgnoredSync([`${args.dir}/a/b/f`])[0],
     (repository) => repository.isIgnoredSync([`${args.dir}/a/`])[0],
     (repository) => repository.isIgnoredSync([`${args.dir}/plain/f`])[0],
+    (repository) => repository.isIgnoredSync([`${args.dir}/linked/f`])[0],
     (repository) => repository.configSync()?.find(([key]) => key === "core.bare")?.[1] ?? null,
     (repository) => repository.configSync({ local: true })?.find(([key]) => key === "core.bare")?.[1] ?? null,
     (repository) => repository.infoSync()?.top ?? null,
@@ -249,40 +262,36 @@ if (args.mode === "no-descriptor") {
   repositories[1].infoSync();
   repositories[2].infoSync();
   utimesSync(`${args.dir}/.git/HEAD`, 1e9, 1e9);
-  const fds = [];
-  try {
-    for (;;) {
-      fds.push(openSync("/dev/null", "r"));
-    }
-  } catch {
-    // EMFILE: every descriptor taken
-  }
+  const taken = takeDescriptors();
   const none = answers();
-  fds.forEach((fd) => closeSync(fd));
+  taken.release();
   console.log(JSON.stringify([none, answers()]));
+}
+
+// The value of args.key in the config of args.dir with args.left descriptors left, once they are back, and as another
+// repository tells it, each `revalidate: false`; prints them as JSON.
+if (args.mode === "few-descriptors") {
+  const asking = () => new GitRepository({ root: args.dir, revalidate: false });
+  const value = (repository) => repository.configSync()?.find(([key]) => key === args.key)?.[1] ?? null;
+  const repository = asking();
+  const taken = takeDescriptors(args.left);
+  const few = [value(repository), repository.configSync() === null];
+  taken.release();
+  console.log(JSON.stringify([...few, value(repository), value(asking())]));
 }
 
 // A watcher past its OS limit: files written at once, another after a flush(); prints what each brought, as JSON (its
 // free descriptors with `countFds`); with `small`, a second watcher on it too.
 if (args.mode === "watch-limit") {
-  const { closeSync, openSync, renameSync, writeFileSync, writeSync } = await import("node:fs");
+  const { renameSync, writeFileSync, writeSync } = await import("node:fs");
   const { join, relative } = await import("node:path");
   const freeFds = () => {
     if (!args.countFds) {
       return -1; // opening every descriptor the process may hold takes seconds at a high limit
     }
-    const fds = [];
-    try {
-      for (;;) {
-        fds.push(openSync("/dev/null", "r"));
-      }
-    } catch {
-      // EMFILE: every descriptor taken
-    }
-    for (const fd of fds) {
-      closeSync(fd);
-    }
-    return fds.length;
+    const taken = takeDescriptors();
+    taken.release();
+    return taken.count;
   };
   const before = freeFds();
   const codes = [];

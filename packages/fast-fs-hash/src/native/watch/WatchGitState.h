@@ -50,6 +50,7 @@ namespace fast_fs_hash {
     /** refresh() for HEAD and the ref it names alone. */
     uint8_t refreshHead() {
       uint8_t moved = 0;
+      const uint64_t broken = git_broken_reads_;
       const GitFileStamp headStamp = git_stamp_(this->gitDir + "/HEAD", false);
       const bool headRead = !this->headStamp.holds(headStamp);
       if (headRead) {
@@ -110,6 +111,9 @@ namespace fast_fs_hash {
           this->oid = std::move(oid);
           moved |= GIT_MOVED_HEAD;
         }
+      }
+      if (broken != git_broken_reads_) [[unlikely]] {
+        this->headStamp = GitFileStamp();  // read again at the next call
       }
       return moved;
     }

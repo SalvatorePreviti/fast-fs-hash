@@ -232,6 +232,8 @@ describe("GitRepository.isIgnored", () => {
       const files = { ".gitattributes": "* mark\n", "a/.gitignore": "f\n", changed: "1\n", same: "needle\n" };
       const dir = cases.repo(files);
       cases.puts(dir, { "a/f": "", "a/b/f": "", "plain/f": "", top: "", changed: "22\n" });
+      mkdirSync(`${dir}/linked`);
+      symlinkSync("../a/.gitignore", `${dir}/linked/.gitignore`); // which git reads no rules from
       const id = cases.git(dir, "rev-parse", "HEAD:same").toString().trim();
       const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
       const args = [process.execPath, helper, JSON.stringify({ mode: "no-descriptor", dir })];
@@ -246,6 +248,7 @@ describe("GitRepository.isIgnored", () => {
         true,
         false,
         false,
+        false,
         "false",
         "false",
         dir,
@@ -253,8 +256,8 @@ describe("GitRepository.isIgnored", () => {
         "set",
         id,
         tracked,
-        ["plain/f", "top"],
-        [" M changed", "?? plain/", "?? top"],
+        ["linked/.gitignore", "plain/f", "top"],
+        [" M changed", "?? linked/", "?? plain/", "?? top"],
         ["same"],
         "refs/heads/main",
         ["refs/heads/main"],
@@ -267,7 +270,7 @@ describe("GitRepository.isIgnored", () => {
       const [none, after] = JSON.parse(r.stdout) as [unknown[][], unknown[][]];
       expect(after).toEqual(Array.from({ length: 7 }, () => right));
       expect(none.map((answers) => answers.map((answer, i) => answer ?? right[i]))).toEqual(after);
-      expect(none[0]![2]).toBe(false); // of a folder with no rules of its own, asked by one that knew the rest
+      expect([none[0]![2], none[0]![3]]).toEqual([false, false]); // no rules of their own, by one that knew the rest
       expect(none.map(([ignored]) => ignored)).toEqual(Array.from({ length: 7 }, () => null));
     },
   );

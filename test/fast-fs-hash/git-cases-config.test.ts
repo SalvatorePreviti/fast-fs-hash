@@ -1,5 +1,7 @@
+import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -10,10 +12,12 @@ import {
 } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import type { GitConfigEntry, GitRepository } from "fast-fs-hash";
+import { type GitConfigEntry, GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
+import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
 import { become } from "./_become";
 import { GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
@@ -763,6 +767,46 @@ describe("GitRepository.config", () => {
       cases.git(dir, "symbolic-ref", "HEAD", "refs/remotes/main");
     });
     expect(await hits(remote)).toEqual([]);
+  });
+
+  describe.runIf(gitIs(45) && !isWindows)("of an onbranch: that hangs on reftables", () => {
+    /** Its tables, newest last: many refs in the first, so that git merges none of the second into it. */
+    const tablesOf = (dir: string) => readFileSync(`${dir}/.git/reftable/tables.list`, "utf8").trimEnd().split("\n");
+    const onTables = () => {
+      const dir = cases.init("--ref-format=reftable");
+      cases.commit(dir);
+      const id = cases.git(dir, "rev-parse", "HEAD").toString().trim();
+      const many = Array.from({ length: 500 }, (_, i) => `create refs/heads/b${i} ${id}\n`).join("");
+      cases.gitIn(dir, many, "update-ref", "--stdin");
+      cases.git(dir, "branch", "last");
+      cases.puts(dir, { ".git/in": "[hit]\nby = main\n" });
+      cases.git(dir, "config", "includeIf.onbranch:main.path", "in");
+      return dir;
+    };
+
+    it("keeps no answer of a table that did not open for want of a descriptor", () => {
+      const dir = cases.kept(onTables);
+      expect(tablesOf(dir).length).toBeGreaterThan(1); // each held open: the one descriptor left opens the first alone
+      const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
+      const asked = JSON.stringify({ mode: "few-descriptors", dir, key: "hit.by", left: 1 });
+      const args = ["-c", 'ulimit -n 64 && exec "$0" "$1" "$2"', process.execPath, helper, asked];
+      const r = spawnSync("sh", args, { encoding: "utf8", env: cases.env, timeout: 20_000 });
+      expect(JSON.parse(r.stdout)).toEqual([null, true, "main", "main"]);
+    });
+
+    it("reads a table denied once", () => {
+      const dir = cases.copied(cases.kept(onTables));
+      const table = `${dir}/.git/reftable/${tablesOf(dir)[0]!}`;
+      chmodSync(table, 0);
+      const repository = new GitRepository({ root: dir, env: cases.env, revalidate: false });
+      const reads = () => {
+        const before = binding.gitReadsForTests();
+        expect(repository.configSync()).toBeNull();
+        return binding.gitReadsForTests() - before;
+      };
+      expect([reads() > 0, reads(), reads()]).toEqual([true, 0, 0]);
+      chmodSync(table, 0o644);
+    });
   });
 
   it.runIf(gitIs(45))("follows the symbolic refs HEAD leads to in a reftable to the branch at their end", async () => {

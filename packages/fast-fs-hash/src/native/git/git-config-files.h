@@ -144,7 +144,6 @@ namespace fast_fs_hash {
     std::vector<std::string> attributes;
     bool unknown = false;  // GitSystemDirs::unknown
     bool attributesUnknown = false;  // git reads one this cannot find
-    bool broke = false;  // GitSystemDirs::broke
 
     bool operator==(const GitSystemFiles & other) const = default;
   };
@@ -157,7 +156,6 @@ namespace fast_fs_hash {
     std::string share;
     std::string prefix;  // where that one is installed, what `%(prefix)` stands for
     bool unknown = false;  // its system files may lie elsewhere: it is a script, or another git may run in its place
-    bool broke = false;  // unknown as git's program failed to be read for a reason of the moment (git_broke_)
   };
 
 #ifndef _WIN32
@@ -216,11 +214,11 @@ namespace fast_fs_hash {
 
 #ifndef _WIN32
   /** What the program `file` runs in its place, where it is a shell script of nothing but `exec PROGRAM "$@"`; empty:
-   *  it is no script; none: only a run tells, or, `broke` set, a read that failed for the moment. */
-  inline std::optional<std::string> git_script_runs_(const std::string & file, bool & broke) {
+   *  it is no script; none: only a run tells. */
+  inline std::optional<std::string> git_script_runs_(const std::string & file) {
     const int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);  // a FIFO never blocks
     if (fd < 0) {
-      broke = git_broke_(errno);
+      git_note_broken_(errno);
       return std::nullopt;
     }
     char text[1024];
@@ -228,7 +226,7 @@ namespace fast_fs_hash {
     ssize_t size = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? ::read(fd, text, 2) : -1;
     const bool script = size == 2 && text[0] == '#' && text[1] == '!';
     size = script ? ::read(fd, text, sizeof(text)) : size;
-    broke = size < 0 && git_broke_(errno);
+    git_note_broken_(size < 0 ? errno : 0);
     ::close(fd);
     if (!script || size < 0 || static_cast<size_t>(size) == sizeof(text)) {
       return script || size != 2 ? std::nullopt : std::optional(std::string());
@@ -285,7 +283,7 @@ namespace fast_fs_hash {
     dirs.unknown = true;
     for (int scripts = 0; dirs.unknown && scripts <= SCRIPTS_MAX; ++scripts) {
       prefix = git_real_file_(found);
-      std::optional<std::string> runs = git_script_runs_(prefix, dirs.broke);
+      std::optional<std::string> runs = git_script_runs_(prefix);
       if (!runs) {
         break;
       }
@@ -352,7 +350,6 @@ namespace fast_fs_hash {
     GitSystemFiles files;
     const GitSystemDirs dirs =
       env.noSystem && env.attrNoSystem.value_or(true) ? GitSystemDirs() : git_system_dirs_(env.path, env.developerDir);
-    files.broke = dirs.broke;
     if (!env.noSystem) {
       files.unknown = dirs.unknown;
       if (!dirs.share.empty()) {
@@ -980,6 +977,7 @@ namespace fast_fs_hash {
    *  no further than HEAD, the one file it reads. Where the format is not told, HEAD's file tells reftables and the ids
    *  are taken for SHA-1's: the one that then reads otherwise asks again (GitRepositoryState::read_). */
   inline std::string git_head_branch_(GitReads & reads, const GitConfigScope & scope) {
+    const uint64_t broken = git_broken_reads_;
     const bool known = scope.start != nullptr && scope.start->refs;
     GitConfigStart::Refs refs =
       known ? scope.start->refs() : GitConfigStart::Refs{{scope.gitDir, scope.commonDir, scope.commonDir}};
@@ -1003,13 +1001,11 @@ namespace fast_fs_hash {
       std::string list;
       reads.read(folder + "/tables.list", list);
       GitRefStack stack;
-      if (told && !(stack.open(folder, refs.sha256 ? 32 : 20) && stack.read(name, value))) {
-        told = false;
-        reads.setBroke();  // a table that did not open, maybe for the moment: the stack does not say
-      }
+      told = told && stack.open(folder, refs.sha256 ? 32 : 20) && stack.read(name, value);
       return value;
     };
     const GitResolvedRef ref = told ? git_follow_ref_(read("HEAD"), read) : GitResolvedRef();
+    told = told && broken == git_broken_reads_;
     if (!told) {
       scope.refuseUnread(!refs.shared.empty());  // git goes on past tables it cannot read, not past a folder
     }

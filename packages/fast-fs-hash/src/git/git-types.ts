@@ -25,8 +25,8 @@ export interface GitRepositoryOptions {
    *  {@link GitRepository.status} with `ignored` and {@link GitRepository.untracked} need them, the ignore files of
    *  each folder on the way to a path, of the path itself asked as a folder (`x/`), and what that folder is, which grow
    *  with the folders asked about, to a bound when `true`. Read at each call in both cases: the index, the refs, the
-   *  objects, the attributes files and any other path asked about. A read that failed for the moment, as with no file
-   *  descriptor left, is never kept: the next call asks again. */
+   *  objects, the attributes files and any other path asked about. On POSIX a read that failed for the moment, as with
+   *  no file descriptor left, is never kept: the next call asks again. */
   revalidate?: boolean | undefined;
   /** Whether a file under a `filter` attribute may be told by the program git's config names for it,
    *  `filter.<name>.clean` or `filter.<name>.process`, started as git starts it (gitattributes(5)): as the user, in

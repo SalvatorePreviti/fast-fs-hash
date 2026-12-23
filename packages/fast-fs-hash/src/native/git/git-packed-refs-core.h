@@ -79,6 +79,7 @@ namespace fast_fs_hash {
       gone = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;  // mingw_open's ENOENT
 #else
       gone = !opened && errno == ENOENT;
+      git_note_broken_(opened ? 0 : errno);
 #endif
       this->file_ = std::move(opened);
       this->size_ = this->held_ = 0;
@@ -130,10 +131,12 @@ namespace fast_fs_hash {
       if (want > this->bytes_.len) {
         this->bytes_ = OwnedBuf<char>::alloc(want);
         if (!this->bytes_) [[unlikely]] {
+          git_note_broken_(ENOMEM);
           return nullptr;
         }
       }
       if (this->file_.pread_at_most(this->bytes_.ptr, want, offset) != static_cast<int64_t>(want)) [[unlikely]] {
+        git_note_broken_(errno);
         return nullptr;
       }
       this->held_ = want;

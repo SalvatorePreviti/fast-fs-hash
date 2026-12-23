@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -27,7 +28,6 @@
 #ifdef _WIN32
 #  include <windows.h>
 #else
-#  include <cerrno>
 #  include <climits>
 #  include <fcntl.h>
 #  include <sys/param.h>
@@ -287,16 +287,22 @@ namespace fast_fs_hash {
     DENIED,
     FOLDER,  // a folder the open reached, a link followed unless `noFollow`
     OTHER,  // a device, with `noFollow` a symlink, or a failure
-    BROKE,  // a failure of the moment (git_broke_), which tells nothing of the file; on Windows it is OTHER
     LARGE,  // past GIT_LIMIT_READ: left unread
   };
 
+  /** How many reads of git's files failed on this thread for a reason of the moment, not of the file: what was read
+   *  while it moved is the call's alone, and never kept. */
+  inline thread_local uint64_t git_broken_reads_ = 0;
+
+  /** Counts a read that failed with `error`, errno's, in git_broken_reads_ where it is the moment's; on Windows none is
+   *  told apart. */
+  inline void git_note_broken_([[maybe_unused]] int error) noexcept {
 #ifndef _WIN32
-  /** Whether `error`, errno's, is the moment's, not the file's: what it failed is asked again, never kept. */
-  inline bool git_broke_(int error) noexcept {
-    return error == EMFILE || error == ENFILE || error == ENOMEM || error == EINTR || error == EIO;
-  }
+    if (error == EMFILE || error == ENFILE || error == ENOMEM || error == EINTR || error == EIO) [[unlikely]] {
+      ++git_broken_reads_;
+    }
 #endif
+  }
 
   /** The most read of one line of packed-refs or a reflog, files of any size read in pieces. Git holds a line as long
    * as memory does, but writes none near it: a ref's name is a path's length, a reflog's message a command's argument.
@@ -371,17 +377,16 @@ namespace fast_fs_hash {
     );  // a FIFO never blocks
     struct stat st;
     if (fd < 0) {
-      const int error = errno;
-      // With no descriptor left an open fails before it looks for the name: the stat tells one not there
-      const bool found = error != ENOENT && error != ENOTDIR &&
-        ::fstatat(at, path.c_str(), &st, noFollow ? AT_SYMLINK_NOFOLLOW : 0) == 0;
+      git_note_broken_(errno);
+      const GitFileRead failed = errno == ENOENT || errno == ENOTDIR ? GitFileRead::ABSENT
+        : errno == EACCES                                            ? GitFileRead::DENIED
+                                                                     : GitFileRead::OTHER;
       if (stamp != nullptr) {  // there but unreadable
+        const bool found =
+          failed != GitFileRead::ABSENT && ::fstatat(at, path.c_str(), &st, noFollow ? AT_SYMLINK_NOFOLLOW : 0) == 0;
         *stamp = found ? git_stamp_of_(st) : GitFileStamp();
       }
-      return !found && (errno == ENOENT || errno == ENOTDIR) ? GitFileRead::ABSENT
-        : error == EACCES                                    ? GitFileRead::DENIED
-        : git_broke_(error)                                  ? GitFileRead::BROKE
-                                                             : GitFileRead::OTHER;
+      return failed;
     }
     const bool fstated = ::fstat(fd, &st) == 0;
     const GitFileStamp fileStamp = fstated ? git_stamp_of_(st) : GitFileStamp();
@@ -396,20 +401,21 @@ namespace fast_fs_hash {
       ::close(fd);
       return GitFileRead::LARGE;
     }
-    GitFileRead read = fileStamp.present ? GitFileRead::READ : GitFileRead::OTHER;
+    bool ok = fileStamp.present;
     char buf[4096];
-    for (ssize_t got; read == GitFileRead::READ && (got = ::read(fd, buf, sizeof(buf))) != 0;) {
+    for (ssize_t got; ok && (got = ::read(fd, buf, sizeof(buf))) != 0;) {
       if (got > 0) {
         out.append(buf, static_cast<size_t>(got));
         if (out.size() == fileStamp.size) {
           break;
         }
       } else if (errno != EINTR) {
-        read = git_broke_(errno) ? GitFileRead::BROKE : GitFileRead::OTHER;
+        git_note_broken_(errno);
+        ok = false;
       }
     }
     ::close(fd);
-    return read;
+    return ok ? GitFileRead::READ : GitFileRead::OTHER;
 #endif
   }
 
@@ -650,9 +656,6 @@ namespace fast_fs_hash {
   }
 #endif
 
-  /** Whether a read came to a device, a link not followed or a failure, of the moment or not. */
-  inline bool git_unread_(GitFileRead got) noexcept { return got == GitFileRead::OTHER || got == GitFileRead::BROKE; }
-
   /** Whether a read that came to `got` says nothing of what git would meet: no descriptor was left, the disk failed. On
    *  Windows it may be a file denied, which git fails on. */
   inline bool git_read_broke_(GitFileRead got) {
@@ -660,7 +663,7 @@ namespace fast_fs_hash {
     (void)got;
     return false;
 #else
-    return git_unread_(got);
+    return got == GitFileRead::OTHER;
 #endif
   }
 
@@ -668,7 +671,7 @@ namespace fast_fs_hash {
 
   /** Whether a read of `path` that came to `got` met the null device, which git reads as an empty file. */
   inline bool git_null_device_(GitFileRead got, const std::string & path) {
-    return git_unread_(got) && git_realpath_(path) == "/dev/null";
+    return got == GitFileRead::OTHER && git_realpath_(path) == "/dev/null";
   }
 
   /** `path`'s realpath, or empty when it does not resolve. */
@@ -1088,7 +1091,6 @@ namespace fast_fs_hash {
     GitFileRead tryRead(const std::string & path, std::string & out, bool noFollow, GitFileStamp * stamp = nullptr) {
       GitFileStamp & asked = this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp;
       const GitFileRead got = git_read_(path, out, noFollow, &asked);
-      this->broke_ = this->broke_ || got == GitFileRead::BROKE;
       if (stamp != nullptr) {
         *stamp = asked;
       }
@@ -1100,12 +1102,6 @@ namespace fast_fs_hash {
 
     /** As for a file read() found too large: one past a limit of git's own, on which it fails. */
     void setLarge() noexcept { this->large_ = true; }
-
-    /** Whether a question failed for a reason of the moment: what rests on these is the call's alone, never kept. */
-    bool broke() const noexcept { return this->broke_; }
-
-    /** As for a question that failed so, asked elsewhere. */
-    void setBroke() noexcept { this->broke_ = true; }
 
     /** The stamp of the regular file `path`, as read() takes it, without reading it: for one read in pieces. */
     GitFileStamp file(const std::string & path, bool noFollow) {
@@ -1171,7 +1167,6 @@ namespace fast_fs_hash {
       this->asked_.insert(this->asked_.end(), other.asked_.begin(), other.asked_.end());
       this->begun_ = std::min(this->begun_, other.begun_);
       this->large_ = this->large_ || other.large_;
-      this->broke_ = this->broke_ || other.broke_;
     }
 
     /** Whether every question has the same answer now. Never after a file as young as its read, which a write may
@@ -1250,13 +1245,9 @@ namespace fast_fs_hash {
 
     const Asked & answer_(Question question, const std::string & path) {
       Asked & asked = this->ask_(question, path);
-#ifndef _WIN32
       errno = 0;
-#endif
       answerNow_(question, path, asked.stamp, asked.text);
-#ifndef _WIN32
-      this->broke_ = this->broke_ || git_broke_(errno);
-#endif
+      git_note_broken_(errno);
       return asked;
     }
 
@@ -1305,7 +1296,6 @@ namespace fast_fs_hash {
     uint64_t begun_ = fsh_clock_ns();
 #endif
     bool large_ = false;
-    bool broke_ = false;
   };
 
   /** The most of a HEAD git reads to tell whether it is one (setup.c validate_headref). */
@@ -1315,7 +1305,9 @@ namespace fast_fs_hash {
    *  file git judges by its start alone, too large to read whole. */
   inline int64_t git_read_start_(const std::string & path, char * out, size_t size) {
     FfshFile file = FfshFile::open_regular(path.c_str());
-    return file ? file.pread_at_most(out, size, 0) : -1;
+    const int64_t got = file ? file.pread_at_most(out, size, 0) : -1;
+    git_note_broken_(got < 0 ? errno : 0);
+    return got;
   }
 
   /** Whether git takes a HEAD that starts with `start` for one: "ref:", spaces, then "refs/", or an object id. */
@@ -1344,12 +1336,9 @@ namespace fast_fs_hash {
     if (got == GitFileRead::LARGE) [[unlikely]] {
       char start[GIT_HEAD_TOLD];
       const int64_t read = git_read_start_(head, start, sizeof(start));
-      if (read < 0) [[unlikely]] {
-        reads.setBroke();  // it opened a moment ago
-      }
       return read > 0 && git_is_head_start_({start, static_cast<size_t>(read)});
     }
-    return NO_FOLLOW && git_unread_(got) && reads.link(head).starts_with("refs/");
+    return NO_FOLLOW && got == GitFileRead::OTHER && reads.link(head).starts_with("refs/");
   }
 
   /** Whether git can search the folders `objects` and `refs`, without which it takes nothing for a repository. */
