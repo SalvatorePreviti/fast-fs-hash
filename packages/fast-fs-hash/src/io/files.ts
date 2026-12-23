@@ -22,10 +22,11 @@ export const filesEqual: (pathA: string, pathB: string) => Promise<boolean> = bi
  * file already holds these bytes, so it keeps its mtime (see `onlyIfChanged`).
  *
  * The bytes go to a temp file beside the target, are put in order on the disk before the rename, and the temp is
- * renamed over the target. That is an order, not a wait: right after a power cut the file may still be the old one.
- * It costs several times the write of a small file: `flush: false` leaves it out, for what can be made again.
+ * renamed over the target. The rename is not waited for: right after a power cut the file may still be the old one.
+ * The order costs several times the write of a small file: `flush: false` leaves it out, for what can be made again. A
+ * file that already holds the bytes is not put in order.
  * Missing parent folders are created. A failure removes the temp file; a crash may leave one,
- * `<name>.<8 hex digits>.tmp`, which nothing removes.
+ * `<name>.<8 hex digits>.tmp` (a long name cut), which nothing removes.
  *
  * A link to a file is kept and its target replaced; a link to anything else, or to nothing, is replaced by the file. On
  * Windows every link is replaced.

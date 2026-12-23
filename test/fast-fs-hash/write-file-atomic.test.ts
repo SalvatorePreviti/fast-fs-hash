@@ -4,6 +4,7 @@
  */
 import {
   chmodSync,
+  chownSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -17,7 +18,7 @@ import {
 import path from "node:path";
 
 import type { WriteFileAtomicOptions } from "fast-fs-hash";
-import { writeFileAtomic, writeFileAtomicSync } from "fast-fs-hash";
+import { digestFile, writeFileAtomic, writeFileAtomicSync } from "fast-fs-hash";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vite-plus/test";
 
 import { tmpRoot } from "./_tmp-root";
@@ -69,12 +70,32 @@ describe.each(twins)("%s", (name, write) => {
     expect([wrote, statSync(file).mtimeMs > 1_000_000]).toEqual([true, true]);
   });
 
-  posixTest("keeps the mode the file had, as an executable script stays executable", async () => {
+  posixTest.each([0o755, 0o4755, 0o2755])("keeps the mode the file had: %o", async (mode) => {
     const file = path.join(dir, "script.sh");
     writeFileSync(file, "echo 1\n");
-    chmodSync(file, 0o755);
+    chownSync(file, -1, process.getgid!()); // its folder's group is another on macOS, which takes no set-group-ID then
+    chownSync(dir, -1, process.getgid!());
+    chmodSync(file, mode);
     await write(file, "echo 2\n");
-    expect([readFileSync(file, "utf8"), modeOf(file)]).toEqual(["echo 2\n", 0o755]);
+    expect([readFileSync(file, "utf8"), modeOf(file)]).toEqual(["echo 2\n", mode]);
+  });
+
+  posixTest("a set-ID bit of the file's owner or group does not pass to another one", async () => {
+    const file = path.join(dir, "script.sh");
+    const root = process.getuid!() === 0;
+    const group = root ? 1 : process.getgroups!().find((id) => id !== process.getgid!())!;
+    chownSync(dir, -1, process.getgid!());
+    writeFileSync(file, "echo 1\n");
+    chownSync(file, root ? 1 : -1, group);
+    chmodSync(file, 0o6750);
+    await write(file, "echo 2\n");
+    expect(modeOf(file)).toBe(root ? 0o750 : 0o4750);
+  });
+
+  test("flush: false writes, replaces and leaves no temp file as well", async () => {
+    const file = path.join(dir, "cache.txt");
+    const wrote = [await write(file, "first", { flush: false }), await write(file, "2nd", { flush: false })];
+    expect([wrote, readFileSync(file, "utf8"), readdirSync(dir)]).toEqual([[true, true], "2nd", ["cache.txt"]]);
   });
 
   posixTest("a mode asked for is set exactly on a new file, on a changed one and on one of equal bytes", async () => {
@@ -138,10 +159,12 @@ describe.each(twins)("%s", (name, write) => {
     expect(readdirSync(path.join(dir, "folder"))).toEqual([]);
   });
 
-  test("writes a file whose name is near the 255-byte limit, in folders not there yet", async () => {
-    const file = path.join(dir, "a/b", "n".repeat(240));
-    await write(file, "long");
-    expect(readFileSync(file, "utf8")).toBe("long");
+  test("writes a file whose name is of 255 bytes, in folders not there yet", async () => {
+    for (const name of ["n".repeat(255), `n${"é".repeat(127)}`]) {
+      const file = path.join(dir, "a/b", name);
+      await write(file, "long");
+      expect(readFileSync(file, "utf8")).toBe("long");
+    }
   });
 
   test("takes every kind of bytes, a view its own part alone, and nothing at all", async () => {
@@ -197,6 +220,22 @@ describe("writeFileAtomic", () => {
     await Promise.all(values.map((v) => writeFileAtomic(file, v)));
     expect(values).toContain(readFileSync(file, "utf8"));
     expect(readdirSync(dir)).toEqual(["file.txt"]);
+  });
+
+  test("a write that waits for the disk holds up no other call", async () => {
+    const small = path.join(ROOT, "small.txt");
+    writeFileSync(small, "a");
+    let overtook = false;
+    for (let round = 0; round < 10 && !overtook; ++round) {
+      let settled = 0;
+      const writes = Array.from({ length: 4 }, (_, i) =>
+        writeFileAtomic(path.join(ROOT, `many-${i}`), `${round}`).then(() => ++settled),
+      );
+      await digestFile(small);
+      overtook = settled < 3; // one after the other, all four end first
+      await Promise.all(writes);
+    }
+    expect(overtook).toBe(true);
   });
 
   test("writes the bytes its buffer held at the call", async () => {

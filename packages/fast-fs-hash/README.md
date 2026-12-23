@@ -1880,10 +1880,14 @@ and leaves no temp file.
 The bytes go to a temp file **beside** the target (missing parent folders are created), are put in order on the disk
 before the rename, and the temp is renamed over the target.
 
-- That is an order, not a wait for the disk: right after a power cut the file may still be the old one, whole.
+- The rename itself is not waited for: right after a power cut the file may still be the old one, whole. Its bytes are,
+  on Linux, FreeBSD and Windows; macOS only puts them in order.
 - The order costs several times the write of a small file. With `flush: false` there is none, for a cache or what can be
   made again: a process that stops still leaves the file whole, a power cut or a system crash may leave it empty or cut.
-- A crash in the middle may leave the temp file, `<name>.<8 hex digits>.tmp`, which nothing removes.
+- A file that already holds the bytes is not put in order: whoever wrote it did that, or did not.
+- A crash in the middle may leave the temp file, `<name>.<8 hex digits>.tmp` (a long name cut), which nothing removes.
+- A file's set-user-ID and set-group-ID bits are kept only while its owner and its group stay the same: the new file
+  belongs to who writes it.
 - On POSIX a link to a file is kept and its target replaced; a link to anything else, or to nothing, is replaced by the
   file. On Windows every link is replaced.
 

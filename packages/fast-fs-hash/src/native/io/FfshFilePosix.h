@@ -63,9 +63,9 @@ namespace fast_fs_hash {
 
     /** The most one positional read asks of the kernel, to bound its commitment. */
     static constexpr size_t PREAD_CHUNK = size_t{512} << 10;
-    /** The most one read asks: macOS read(2) fails past INT_MAX. Far above PREAD_CHUNK, so a whole file read at once
-     *  still takes one call per GiB. */
-    static constexpr size_t READ_CHUNK = size_t{1} << 30;
+    /** The most one read or write asks: macOS fails both past INT_MAX. Far above PREAD_CHUNK, so a whole file read at
+     * once still takes one call per GiB. */
+    static constexpr size_t IO_CHUNK = size_t{1} << 30;
 
    private:
     /** True once open_locked() acquired an flock(LOCK_EX) on `fd`. On macOS this
@@ -342,12 +342,12 @@ namespace fast_fs_hash {
     }
 
     /**
-     * Read up to len bytes into buf, at most READ_CHUNK at once (macOS read(2) fails past INT_MAX). Returns bytes read
+     * Read up to len bytes into buf, at most IO_CHUNK at once (macOS read(2) fails past INT_MAX). Returns bytes read
      * (> 0), 0 on EOF, or -1 on error. Retries automatically on EINTR.
      */
     FSH_FORCE_INLINE int64_t read(void * buf, size_t len) noexcept {
       for (;;) {
-        const ssize_t n = ::read(this->fd, buf, len < READ_CHUNK ? len : READ_CHUNK);
+        const ssize_t n = ::read(this->fd, buf, len < IO_CHUNK ? len : IO_CHUNK);
         if (n >= 0) [[likely]] {
           return static_cast<int64_t>(n);
         }
@@ -417,7 +417,7 @@ namespace fast_fs_hash {
     bool write_all(const uint8_t * data, size_t len) noexcept {
       size_t total = 0;
       while (total < len) {
-        const ssize_t n = ::write(this->fd, data + total, len - total);
+        const ssize_t n = ::write(this->fd, data + total, len - total < IO_CHUNK ? len - total : IO_CHUNK);
         if (n > 0) [[likely]] {
           total += static_cast<size_t>(n);
           continue;
@@ -437,6 +437,18 @@ namespace fast_fs_hash {
      *  Caller must pass a local/scratch copy. Retries on EINTR.
      *  `iovcnt` must be > 0 and within IOV_MAX. */
     bool write_all_vec(FfshIoVec * iov, int iovcnt) noexcept {
+      size_t total = 0;
+      for (int i = 0; i < iovcnt; ++i) {
+        total += iov[i].iov_len;
+      }
+      if (total > IO_CHUNK) [[unlikely]] {
+        for (int i = 0; i < iovcnt; ++i) {
+          if (!this->write_all(static_cast<const uint8_t *>(iov[i].iov_base), iov[i].iov_len)) [[unlikely]] {
+            return false;
+          }
+        }
+        return true;
+      }
       while (iovcnt > 0) {
         const ssize_t n = ::writev(this->fd, iov, iovcnt);
         if (n > 0) [[likely]] {
