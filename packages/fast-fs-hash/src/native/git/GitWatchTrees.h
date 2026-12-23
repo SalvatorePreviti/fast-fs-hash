@@ -49,9 +49,21 @@ namespace fast_fs_hash {
     });
   }
 
-  /** The work tree git started in each root finds (GitDiscoveryBound, then git_takes_found_top_ with that root): its
-   *  top, "" for none. Held per current root (hold) until moved() finds it otherwise and forget() drops it, or a
-   *  `.git` at or above it comes or goes (dropBelow); its owner's lock guards it. */
+  /** Whether a link between `top` and `root`, a folder below it, leads out of `top`: git, which goes by the real path,
+   *  does not find it from there. */
+  inline bool git_leads_out_(const std::string & root, const std::string & top) {
+    for (size_t end = root.size(); end > top.size(); end = watch_parent_folder_len({root.data(), end})) {
+      if (git_is_link_(root.substr(0, end))) [[unlikely]] {
+        const std::string real = git_real_folder_(root);
+        return !real.empty() && !watch_root_covers(GitWorkTree::realOf(top), real);
+      }
+    }
+    return false;
+  }
+
+  /** The work tree git started in each root finds above it (git_takes_found_top_, git_leads_out_): its top, "" for
+   *  none. Held per current root (hold) until moved() finds it otherwise and forget() drops it, or a `.git` at or
+   *  above it comes or goes (dropBelow); its owner's lock guards it. */
   class GitRootTrees {
    public:
     explicit GitRootTrees(GitEnv env = GitEnv()) : env_(std::move(env)) {}
@@ -109,7 +121,7 @@ namespace fast_fs_hash {
       Held moved;
       Walked walked;
       for (const auto & answer : held) {
-        if (this->find_(answer.first, walked) != answer.second) [[unlikely]] {
+        if (this->find_(answer.first, walked, &answer.second) != answer.second) [[unlikely]] {
           moved.push_back(answer);
         }
       }
@@ -138,7 +150,8 @@ namespace fast_fs_hash {
      *  reaching one folder share the bound above it. */
     using Walked = std::unordered_map<std::string, std::string>;
 
-    std::string find_(const std::string & root, Walked & walked) const {
+    /** `held`: the answer before (null: none), whose way to the root its owner checks (checkRuleFiles). */
+    std::string find_(const std::string & root, Walked & walked, const std::string * held = nullptr) const {
       if (!this->env_.acrossFilesystem) {
         return {};  // git fails looking for a repository
       }
@@ -162,7 +175,8 @@ namespace fast_fs_hash {
       for (std::string & folder : chain) {
         walked.emplace(std::move(folder), found);
       }
-      return !found.empty() && git_takes_found_top_(this->env_, found, root) ? found : std::string();
+      const bool leadsOut = !found.empty() && (held == nullptr || *held != found) && git_leads_out_(root, found);
+      return !found.empty() && !leadsOut && git_takes_found_top_(this->env_, found, root) ? found : std::string();
     }
 
     GitEnv env_;
@@ -408,7 +422,8 @@ namespace fast_fs_hash {
     bool checkRuleFiles(const std::vector<std::string> & treeRoots, std::vector<std::string> & governed) {
       enum class Kind : uint8_t { GIT, FILES, CONFIG, EXCLUDES, REAL };
       struct Check {
-        std::string path;  // Kind::EXCLUDES: the file; Kind::REAL: the top's real path
+        std::string path;  // Kind::EXCLUDES: the file; Kind::REAL: `root`'s real path, no link below the top
+        std::string root;  // Kind::REAL: a root below the top, whose real path tells the top's too; else the top
         std::string folder;  // Kind::GIT: the folder holding `.git`; Kind::FILES: itself; Kind::CONFIG, REAL: the top
         GitFileStamp was;  // Kind::GIT: present when a top; Kind::EXCLUDES: as read
         std::shared_ptr<const GitFolderFiles> files;  // Kind::FILES: as kept
@@ -466,7 +481,16 @@ namespace fast_fs_hash {
           if (state.top == nullptr) {
             continue;
           }
-          checks.push_back(Check{.path = state.top->work->top(), .folder = path, .kind = Kind::REAL});
+          const size_t before = checks.size();
+          for (const auto & [root, top] : held) {
+            if (top == path && root != path) {
+              std::string real = state.top->work->top() + root.substr(path.size());
+              checks.push_back(Check{.path = std::move(real), .root = root, .folder = path, .kind = Kind::REAL});
+            }
+          }
+          if (checks.size() == before) {
+            checks.push_back(Check{.path = state.top->work->top(), .root = path, .folder = path, .kind = Kind::REAL});
+          }
           checks.push_back(
             Check{.folder = path, .place = state.top->place, .record = state.top->record, .kind = Kind::CONFIG}
           );
@@ -496,7 +520,7 @@ namespace fast_fs_hash {
           ++it;
         }
       }
-      const GitRootTrees::Held moved = this->rootTops_.moved(held);
+      GitRootTrees::Held moved = this->rootTops_.moved(held);
       std::vector<const Check *> changed;
       for (const Check & check : checks) {
         bool same = true;
@@ -507,7 +531,13 @@ namespace fast_fs_hash {
         } else if (check.kind == Kind::EXCLUDES) {
           same = check.was.holds(git_stamp_(check.path, false));
         } else if (check.kind == Kind::REAL) {
-          same = GitWorkTree::realOf(check.folder) == check.path;
+          same = GitWorkTree::realOf(check.root) == check.path;
+          if (!same && check.root != check.folder) [[unlikely]] {
+            if (git_leads_out_(check.root, check.folder)) {
+              moved.emplace_back(check.root, check.folder);
+            }
+            same = check.path == GitWorkTree::realOf(check.folder) + check.root.substr(check.folder.size());
+          }
         } else {
           // A file that did not open, for want of descriptors perhaps, is asked for again until it does
           same = !check.record->entries.unread && check.place->same() && check.record->reads.sameFiles();

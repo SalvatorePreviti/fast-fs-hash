@@ -160,7 +160,8 @@ export interface WatchOptions {
   /**
    * Read git's ignore files, as git does, inside a git work tree (a folder holding `.git`, a folder or a worktree's
    * file): each folder's `.gitignore` relative to its folder, deeper ones first, those of a root's parent folders up
-   * to the work tree's top included, then `.git/info/exclude`, then `core.excludesFile` (default
+   * to the work tree's top included (none where a link on the way
+   * leads the root out of that work tree), then `.git/info/exclude`, then `core.excludesFile` (default
    * `$XDG_CONFIG_HOME/git/ignore` or `~/.config/git/ignore`); a nested repository reads its own; a `.gitignore` that
    * is not a regular file is not read. Under `core.ignoreCase` that tree's git files and `ignoreRules` match ignoring
    * case. Git's config, found by {@link WatchOptions.env} as the watcher is made: the system config of the `git` on
