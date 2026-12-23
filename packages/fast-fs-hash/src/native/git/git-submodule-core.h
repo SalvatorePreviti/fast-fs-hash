@@ -60,23 +60,6 @@ namespace fast_fs_hash {
     return settings != nullptr && settings->opens() && git_head_(*settings, repository.revalidate, head);
   }
 
-  /** What git passes over of a submodule's changes (--ignore-submodules), each value also what those before it do. */
-  enum class GitSubmoduleIgnore : uint8_t {
-    NONE,
-    UNTRACKED,  // files untracked in it
-    DIRTY,  // all but another commit checked out
-    ALL,
-  };
-
-  /** The value as git's config spells it; none where git takes it for no such value. */
-  inline std::optional<GitSubmoduleIgnore> git_submodule_ignore_(std::string_view value) {
-    return value == "none"   ? std::optional(GitSubmoduleIgnore::NONE)
-      : value == "untracked" ? std::optional(GitSubmoduleIgnore::UNTRACKED)
-      : value == "dirty"     ? std::optional(GitSubmoduleIgnore::DIRTY)
-      : value == "all"       ? std::optional(GitSubmoduleIgnore::ALL)
-                             : std::nullopt;
-  }
-
   /** What .gitmodules says of the submodules, as git status takes it (submodule-config.c parse_config). */
   class GitModules {
    public:
