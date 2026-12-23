@@ -1,5 +1,6 @@
 /** `FileValueCache`: a value computed from a file once, and again when the file may have changed. */
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -360,6 +361,19 @@ describe("FileValueCache kept on disk", () => {
     cache.saveSync();
     expect(computed(disk, [file])).toEqual([]);
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "says why the file cannot be written in a folder that takes none",
+    () => {
+      const disk = place();
+      later();
+      const cache = open(disk);
+      cache.getSync(fileOf("one"), reader());
+      chmodSync(path.dirname(disk), 0o555);
+      onTestFinished(() => chmodSync(path.dirname(disk), 0o755));
+      expect(() => cache.saveSync()).toThrow(expect.objectContaining({ code: "EACCES" }));
+    },
+  );
 
   it("writes only when a value was kept since the file was read or saved", () => {
     const file = fileOf("one");

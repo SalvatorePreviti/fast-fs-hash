@@ -75,8 +75,7 @@ function sameStamp(a: FileStamp | null, b: FileStamp | null): boolean {
 /** Writes `file` whole or not at all, its folders made. Not ordered on the disk: a cut file is read as empty. */
 function writeWhole(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true });
-  const id = Math.floor(Math.random() * 2 ** 32);
-  const temp = `${file}.${id.toString(16).padStart(8, "0")}.tmp`;
+  const temp = `${file}.${Math.random().toString(16).slice(2, 10)}.tmp`;
   try {
     writeFileSync(temp, text, { flag: "wx" });
     renameSync(temp, file);
