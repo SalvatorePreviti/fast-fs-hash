@@ -310,6 +310,31 @@ namespace fast_fs_hash {
       return this->inGraph(commit) ? this->graph_->time(commit) : this->nodes_[commit - this->graph_->count()].time;
     }
 
+    /** The id of the tree of `commit`, loaded, into `oid`: read again from its object only where neither the graph nor
+     *  a record kept with the packs tells it. False, the call failed as damaged, where that no longer reads. */
+    bool tree(uint32_t commit, uint8_t * oid) {
+      if (this->inGraph(commit)) {
+        std::memcpy(oid, this->graph_->tree(commit), this->oidSize_);
+        return true;
+      }
+      const uint8_t * const id = this->id(commit);
+      const GitKeptParses::Table * const table = this->records_();
+      const std::string_view record = table == nullptr ? std::string_view() : table->find(id);
+      if (!record.empty()) {
+        return RecordSource(record, this->oidSize_).tree(oid);
+      }
+      const bool read = this->objects_.read(id, this->object_);
+      if (!read || this->object_.type != GIT_OBJECT_COMMIT) [[unlikely]] {
+        this->objects_.lost(id, read);
+        return false;
+      }
+      if (!TextSource(this->object_.text(), this->oidSize_).tree(oid)) [[unlikely]] {
+        this->objects_.unparsed(id);
+        return false;
+      }
+      return true;
+    }
+
     /** Calls `each` with every parent's number, in order; false when the graph is damaged. */
     template <typename Each>
     bool eachParent(uint32_t commit, const Each & each) const {

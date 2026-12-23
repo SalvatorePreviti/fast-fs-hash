@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -226,62 +227,6 @@ namespace fast_fs_hash {
     return told;
   }
 
-  /** (…, from[], not[], firstParent, limit, message, maxParents, before, since (seconds), the last five or undefined,
-   *  ancestryPath, boundary, names): an id a line, a boundary commit's after a `-`; with names 1, or 2 for renames
-   *  too, git_log_names_' bytes. */
-  static GitHistoryQuery git_log_call_(const Napi::CallbackInfo & info) {
-    const Napi::Value limit = info[GIT_HISTORY_ASKED + 3];
-    const Napi::Value message = info[GIT_HISTORY_ASKED + 4];
-    const Napi::Value maxParents = info[GIT_HISTORY_ASKED + 5];
-    const Napi::Value before = info[GIT_HISTORY_ASKED + 6];
-    const Napi::Value since = info[GIT_HISTORY_ASKED + 7];
-    return [from = git_texts_(info[GIT_HISTORY_ASKED]),
-            without = git_texts_(info[GIT_HISTORY_ASKED + 1]),
-            firstParent = arg_true_(info[GIT_HISTORY_ASKED + 2]),
-            limit = limit.IsNumber() ? limit.As<Napi::Number>().Uint32Value() : UINT32_MAX,
-            maxParents = maxParents.IsNumber() ? maxParents.As<Napi::Number>().Uint32Value() : UINT32_MAX,
-            before = before.IsNumber() ? arg_max_(before) : UINT64_MAX,
-            since = arg_max_(since),
-            ancestryPath = arg_true_(info[GIT_HISTORY_ASKED + 8]),
-            boundary = arg_true_(info[GIT_HISTORY_ASKED + 9]),
-            names = git_number_(info[GIT_HISTORY_ASKED + 10]),
-            searched = message.IsString(),
-            message = git_text_(message)](const GitHistoryRepository & git, std::string & out) {
-      std::optional<std::string> encoding;
-      std::string text = message;
-      if ((searched && !git.logEncoding(encoding, text)) || (names != 0 && git.whole() == nullptr)) {
-        return false;
-      }
-      GitMessageFilter filter(text, std::move(encoding));
-      GitLogOptions options{
-        .firstParent = firstParent,
-        .limit = limit,
-        .maxParents = maxParents,
-        .before = before,
-        .since = since,
-        .message = searched ? &filter : nullptr,
-      };
-      std::vector<uint32_t> commits;
-      if (
-        !git.commitsOf(from, options.from, GitRevisions::For::FROM) ||
-        !git.commitsOf(without, options.without, GitRevisions::For::NOT) ||
-        !(ancestryPath ? git_log_ancestry_ : git_log_)(git.commits(), options, commits)
-      ) {
-        return false;
-      }
-      const size_t inside = commits.size();
-      if (boundary && !git_log_boundary_(git.commits(), commits)) {
-        return false;
-      }
-      if (names != 0) {
-        const GitDetect detect = names == 2 ? GitDetect::RENAMES : GitDetect::NONE;
-        return git_log_names_(git.repository(), git.commits(), commits, inside, firstParent, detect, out);
-      }
-      git_append_commits_(git, commits, out, inside);
-      return true;
-    };
-  }
-
   /** (…, prefix, revision): gitRefList's lines of the refs whose commit `Ask` picks by the revision's. */
   template <auto Ask>
   static GitHistoryQuery git_refs_by_call_(const Napi::CallbackInfo & info) {
@@ -358,6 +303,150 @@ namespace fast_fs_hash {
     GitHistoryQuery query;
     std::string bytes;
     bool told = false;
+  };
+
+  /** Fields of a log's commits beside their ids, each a bit of what JS asks. */
+  static constexpr uint32_t GIT_LOG_PARENTS = 1;
+  static constexpr uint32_t GIT_LOG_TREE = 2;
+  static constexpr uint32_t GIT_LOG_TIME = 4;
+
+  /** The fields asked of a log's commits, one commit after the other. */
+  struct GitLogColumns {
+    std::vector<double> numbers;  // how many parents it has, then the seconds git orders it by
+    std::string ids;  // its own, its tree's, each parent's: a line each
+  };
+
+  /** Puts `fields` of each of `commits` into `out`; false where one cannot be read. */
+  static bool git_log_columns_(
+    const GitHistoryRepository & git, const std::vector<uint32_t> & commits, uint32_t fields, GitLogColumns & out
+  ) {
+    GitCommitTable & table = git.commits();
+    const size_t oidSize = git.objects().oidSize();
+    const auto put = [&](const uint8_t * oid) {
+      git_append_hex_(out.ids, oid, oidSize);
+      out.ids += '\n';
+    };
+    for (const uint32_t commit : commits) {
+      put(table.id(commit));
+      if ((fields & GIT_LOG_TREE) != 0) {
+        uint8_t tree[GIT_OID_MAX];
+        if (!table.tree(commit, tree)) [[unlikely]] {
+          return false;
+        }
+        put(tree);
+      }
+      if ((fields & GIT_LOG_PARENTS) != 0) {
+        uint32_t parents = 0;
+        if (!table.eachParent(commit, [&](uint32_t parent) {
+              ++parents;
+              put(table.id(parent));
+            })) [[unlikely]] {
+          return false;
+        }
+        out.numbers.push_back(parents);
+      }
+      if ((fields & GIT_LOG_TIME) != 0) {
+        out.numbers.push_back(static_cast<double>(table.time(commit)));
+      }
+    }
+    return true;
+  }
+
+  /** NativeGitLog's arguments → Buffer | null: with no field an id a line, a boundary commit's after a `-`, or with
+   *  names git_log_names_' bytes; with fields NativeGitLogColumns | null. */
+  struct GitLogCall : GitCall {
+    explicit GitLogCall(const Napi::CallbackInfo & info) :
+      from(git_texts_(info[GIT_HISTORY_ASKED])),
+      without(git_texts_(info[GIT_HISTORY_ASKED + 1])),
+      searched(info[GIT_HISTORY_ASKED + 4].IsString()),
+      message(git_text_(info[GIT_HISTORY_ASKED + 4])),
+      ancestryPath(arg_true_(info[GIT_HISTORY_ASKED + 8])),
+      boundary(arg_true_(info[GIT_HISTORY_ASKED + 9])),
+      names(git_number_(info[GIT_HISTORY_ASKED + 10])),
+      fields(git_number_(info[GIT_HISTORY_ASKED + 11])) {
+      const Napi::Value limit = info[GIT_HISTORY_ASKED + 3];
+      const Napi::Value maxParents = info[GIT_HISTORY_ASKED + 5];
+      const Napi::Value before = info[GIT_HISTORY_ASKED + 6];
+      this->options.firstParent = arg_true_(info[GIT_HISTORY_ASKED + 2]);
+      this->options.limit = limit.IsNumber() ? limit.As<Napi::Number>().Uint32Value() : UINT32_MAX;
+      this->options.maxParents = maxParents.IsNumber() ? maxParents.As<Napi::Number>().Uint32Value() : UINT32_MAX;
+      this->options.before = before.IsNumber() ? arg_max_(before) : UINT64_MAX;
+      this->options.since = arg_max_(info[GIT_HISTORY_ASKED + 7]);
+    }
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      GitHistoryRepository git;
+      this->told = git.open(repository, GIT_LOG) && this->ask_(git);
+    }
+
+    Napi::Value result(Napi::Env env) {
+      if (!this->told) {
+        return env.Null();
+      }
+      if (this->fields == 0) {
+        return git_bytes_to_js_(env, this->bytes);
+      }
+      const std::vector<double> & told = this->columns.numbers;
+      auto numbers = Napi::Float64Array::New(env, told.size());
+      if (!told.empty()) {
+        std::memcpy(numbers.Data(), told.data(), told.size() * sizeof(double));
+      }
+      auto out = Napi::Array::New(env, 4);
+      out.Set(0U, Napi::Number::New(env, static_cast<double>(this->inside)));
+      out.Set(1U, numbers);
+      out.Set(2U, git_bytes_to_js_(env, this->columns.ids));
+      out.Set(3U, this->names != 0 ? git_bytes_to_js_(env, this->bytes) : env.Null());
+      return out;
+    }
+
+    std::vector<std::string> from;
+    std::vector<std::string> without;
+    bool searched;
+    std::string message;
+    bool ancestryPath;
+    bool boundary;
+    uint32_t names;
+    uint32_t fields;
+    GitLogOptions options;  // but the commits and the message, ask_()'s
+    std::string bytes;
+    GitLogColumns columns;
+    size_t inside = 0;
+    bool told = false;
+
+   private:
+    bool ask_(const GitHistoryRepository & git) {
+      std::optional<std::string> encoding;
+      std::string text = this->message;
+      if ((this->searched && !git.logEncoding(encoding, text)) || (this->names != 0 && git.whole() == nullptr)) {
+        return false;
+      }
+      GitMessageFilter filter(text, std::move(encoding));
+      GitLogOptions asked = this->options;
+      asked.message = this->searched ? &filter : nullptr;
+      std::vector<uint32_t> commits;
+      if (
+        !git.commitsOf(this->from, asked.from, GitRevisions::For::FROM) ||
+        !git.commitsOf(this->without, asked.without, GitRevisions::For::NOT) ||
+        !(this->ancestryPath ? git_log_ancestry_ : git_log_)(git.commits(), asked, commits)
+      ) {
+        return false;
+      }
+      this->inside = commits.size();
+      if (this->boundary && !git_log_boundary_(git.commits(), commits)) {
+        return false;
+      }
+      if (this->names != 0) {
+        const GitDetect detect = this->names == 2 ? GitDetect::RENAMES : GitDetect::NONE;
+        if (!git_log_names_(
+              git.repository(), git.commits(), commits, this->inside, asked.firstParent, detect, this->bytes
+            )) {
+          return false;
+        }
+      } else if (this->fields == 0) {
+        git_append_commits_(git, commits, this->bytes, this->inside);
+      }
+      return this->fields == 0 || git_log_columns_(git, commits, this->fields, this->columns);
+    }
   };
 
   /** (handle, revisions[]): an `<id> <type> <size>` line each, the bytes and a line end after it; or as gitResolve's.
@@ -554,7 +643,7 @@ namespace fast_fs_hash {
     git_export_<GitHistoryCall<git_pair_call_<git_ahead_behind_ask_, For::RANGE>, GIT_REV_LIST, pair>>(
       exports, "gitAheadBehind"
     );
-    git_export_<GitHistoryCall<git_log_call_, GIT_LOG>>(exports, "gitLog");
+    git_export_<GitLogCall>(exports, "gitLog");
     constexpr auto second = git_revisions_refusal_<1, 1>;
     git_export_<GitHistoryCall<git_refs_by_call_<git_merged_>, GIT_REV_LIST, second>>(exports, "gitMergedInto");
     git_export_<GitHistoryCall<git_refs_by_call_<git_containing_>, GIT_REV_LIST, second>>(exports, "gitRefsContaining");
