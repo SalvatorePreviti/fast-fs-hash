@@ -37,7 +37,9 @@ import type {
   GitChangesOptions,
   GitConfigEntry,
   GitConfigOptions,
+  GitDiffAlgorithm,
   GitDiffFormat,
+  GitDiffIgnoreSubmodules,
   GitDiffOptions,
   GitDiffRecords,
   GitDiffRecordsOptions,
@@ -172,6 +174,8 @@ const NATIVE_RECORDS_TEXT = 8;
 const GIT_UNTRACKED_MODES: readonly GitUntrackedMode[] = ["no", "normal", "all"];
 
 const GIT_IGNORE_SUBMODULES: readonly GitIgnoreSubmodules[] = ["none", "untracked", "dirty"];
+const GIT_DIFF_ALGORITHMS: readonly GitDiffAlgorithm[] = ["myers", "minimal", "patience", "histogram"];
+const GIT_DIFF_IGNORE_SUBMODULES: readonly GitDiffIgnoreSubmodules[] = [...GIT_IGNORE_SUBMODULES, "all"];
 
 const DEFAULT_PREFIX = "refs/";
 
@@ -1135,7 +1139,7 @@ export class GitRepository {
   /**
    * The files that differ between a tree and the work tree, the index or another tree, byte for byte as `git diff`
    * prints them at the top, in git's order: `diff.orderFile`'s, else their names'; empty when nothing differs:
-   * `git diff --raw --no-abbrev -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=untracked`, then
+   * `git diff --raw --no-abbrev -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=<ignoreSubmodules>`, then
    * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees, and nothing for
    * `from: { index: true }`, the index against the work tree; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
@@ -1152,7 +1156,7 @@ export class GitRepository {
    * ```text
    * git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U<context>
    *   --inter-hunk-context=0 --src-prefix=<srcPrefix> --dst-prefix=<dstPrefix> --submodule=short --no-color
-   *   --no-ext-diff --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
+   *   --no-ext-diff --no-textconv --ignore-submodules=<ignoreSubmodules> (-M -l0 | --no-renames) <sides> -- <paths>
    * ```
    *
    * Its names and lines are the bytes git has, UTF-8 or not. A binary file is one line, `Binary files
@@ -1170,7 +1174,7 @@ export class GitRepository {
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
    * one on disk; from the index it is a `U`, then the change of our side of it, where there is one, whose hunks and
    * patch are those of `git diff --ours`: the combined patch (`diff --cc`) git shows unasked is not given. A
-   * submodule is changed by another commit checked out, or by changes in it but for untracked files.
+   * submodule is changed by another commit checked out, or by changes in it, by default but for untracked files.
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
@@ -1245,7 +1249,7 @@ export class GitRepository {
    * const backup = await repository.diff({ format: "patch", binary: true });
    * const inside = await repository.diff({ format: "patch", srcPrefix: "a/lib/", dstPrefix: "b/lib/" });
    * ```
-   * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` or `to` is no string,
+   * @throws TypeError when `format`, `algorithm`, `ignoreSubmodules` or a letter of `filter` is none git knows, `from` or `to` is no string,
    *  `{ index: true }` or null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no
    *  number, `srcPrefix` or `dstPrefix` is no string, has a NUL or starts with `/`, `untracked` is neither a boolean
    *  nor an array of strings, `folders` or `pathspecs` is no such array, or both are given.
@@ -1289,13 +1293,17 @@ export class GitRepository {
    *   console.log(path, added.map((run) => `${run.newStart}+${run.newCount}`));
    * }
    *
+   * // All that differs from HEAD now, as git status tells it, with its lines
+   * const now = await repository.diffRecords({ renames: true, untracked: true, untrackedApart: true });
+   * const letters = now?.files.map((file) => `${file.untracked ? "?" : file.status} ${file.path}`);
+   *
    * const whole = await repository.diffRecords({ from: "main", text: true });
    * const parts = whole?.files.map((file) => whole.text?.subarray(file.textStart, file.textEnd));
    * ```
-   * @throws TypeError when a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
+   * @throws TypeError when `algorithm`, `ignoreSubmodules` or a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
    *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `srcPrefix` or
    *  `dstPrefix` is no string, has a NUL or starts with `/`, `untracked` is neither a boolean nor an array of strings,
-   *  `folders` or `pathspecs` is no such array, or both are given.
+   *  `untrackedApart` is asked without `untracked`, `folders` or `pathspecs` is no such array, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1859,6 +1867,18 @@ export class GitRepository {
     const filter = diffFilter(method, options?.filter ?? "");
     const revision = typeof to === "string" ? to : undefined;
     const added = options?.untracked ?? false;
+    const apart = method === "diffRecords" && (options?.untrackedApart ?? false);
+    if (apart && added === false) {
+      throw new TypeError("diffRecords: untrackedApart takes untracked too");
+    }
+    const ignoreSubmodules = options?.ignoreSubmodules ?? undefined;
+    if (ignoreSubmodules !== undefined && !GIT_DIFF_IGNORE_SUBMODULES.includes(ignoreSubmodules)) {
+      throw new TypeError(`${method}: no such ignoreSubmodules: ${String(ignoreSubmodules)}`);
+    }
+    const algorithm = options?.algorithm ?? undefined;
+    if (algorithm !== undefined && !GIT_DIFF_ALGORITHMS.includes(algorithm)) {
+      throw new TypeError(`${method}: no such algorithm: ${String(algorithm)}`);
+    }
     const untracked = typeof added === "boolean" ? added : (namesOf({ untracked: added }, "untracked") ?? false);
     const renames = options?.renames ?? false;
     const context = Math.min(0x7fffffff, Math.max(0, Math.trunc(numberOf(method, options, "context") ?? 3)));
@@ -1878,6 +1898,9 @@ export class GitRepository {
       method === "diff" && (options?.binary ?? false),
       patchPrefix(method, options, "srcPrefix", "a/"),
       patchPrefix(method, options, "dstPrefix", "b/"),
+      apart,
+      ignoreSubmodules,
+      algorithm,
     ];
   }
 
