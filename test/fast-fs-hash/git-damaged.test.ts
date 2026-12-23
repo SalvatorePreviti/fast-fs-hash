@@ -303,6 +303,40 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
     expectDamaged(await rejected(repository.diff(options)), `${stem}.pack`, id);
   });
 
+  it("is thrown by writeIndex for a delta whose base's entry does not read, until a sound copy is there", () => {
+    const text = Array.from({ length: 200 }, (_line, i) => `line ${i} ${i * 7919}\n`).join("");
+    const dir = cases.repo({ a: text, b: `${text}more\n` });
+    cases.git(dir, "repack", "-adfq");
+    const folder = `${dir}/.git/objects/pack`;
+    const stem = `${folder}/${basename(
+      readdirSync(folder).find((name) => name.endsWith(".idx"))!,
+      ".idx",
+    )}`;
+    // <id> blob <size> <size in the pack> <offset>, of a delta its depth and its base's id too
+    const rows = cases
+      .git(dir, "verify-pack", "-v", `${stem}.idx`)
+      .split("\n")
+      .map((line) => line.split(/ +/));
+    const delta = rows.find((row) => row[1] === "blob" && row.length === 7)!;
+    const base = rows.find((row) => row[0] === delta[6])!;
+    rewrite(`${stem}.pack`, (bytes) => {
+      bytes[Number(base[4])]! &= 0x8f; // its type, in three bits, one git has none of
+      return bytes;
+    });
+    const id = delta[0]!;
+    const data = id === cases.git(dir, "rev-parse", "HEAD:a") ? text : `${text}more\n`;
+    rmSync(`${dir}/.git/index`);
+    const repository = cases.repository(dir);
+    const write = () => repository.writeIndexSync([{ path: "a", mode: 0o100644, id }]);
+    expectDamaged(thrown(write), `${stem}.pack`, id);
+    mkdirSync(`${dir}/.git/objects/${id.slice(0, 2)}`, { recursive: true });
+    writeFileSync(
+      `${dir}/.git/objects/${id.slice(0, 2)}/${id.slice(2)}`,
+      deflateSync(Buffer.from(`blob ${Buffer.byteLength(data)}\0${data}`)),
+    );
+    expect(write()).toBe(true);
+  });
+
   it("names a damaged pack by the objects folder asked, though a link leads there", async () => {
     const { dir, stem, id, link } = cases.kept(() => {
       const { dir, stem, id } = packed();
