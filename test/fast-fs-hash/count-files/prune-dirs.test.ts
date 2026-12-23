@@ -290,6 +290,29 @@ describe("pruneFiles unit: dir", () => {
     },
   );
 
+  it.skipIf(!POSIX_USER)("names a unit it cannot open, read into or empty, with why", async () => {
+    // the folder that refuses, "" for the unit itself, and its mode
+    for (const [refusing, mode] of [
+      ["", 0],
+      ["sub", 0],
+      ["sub", 0o555],
+    ] as const) {
+      const root = freshRoot();
+      const stale = unit(root, "stale", 1, 10, 1_000_000);
+      mkdirSync(join(stale, "sub/empty"), { recursive: true });
+      touch(stale, 1_000_000);
+      unit(root, "live", 1, 10, 1_000_100);
+
+      chmodSync(join(stale, refusing), mode);
+      try {
+        const r = await pruneFiles(root, { ...DIRS, maxCount: 1, listFailures: true });
+        expect(r).toMatchObject({ deleted: 0, errors: 1, failures: [{ path: stale, code: "EACCES" }] });
+      } finally {
+        chmodSync(join(stale, refusing), 0o755);
+      }
+    }
+  });
+
   it.skipIf(!POSIX_USER)("never reports errors from a dryRun, even over an unreadable subdirectory", async () => {
     const root = freshRoot();
     const stale = unit(root, "stale", 1, 10, 1_000_000);
