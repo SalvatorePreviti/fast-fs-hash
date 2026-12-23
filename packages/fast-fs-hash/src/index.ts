@@ -87,6 +87,7 @@ export type {
   NearestProjectFiles,
   ProjectRoot,
   PruneCompileCacheOptions,
+  PruneFailure,
   PruneFilesOptions,
   PruneResult,
   RemoveFilesOptions,

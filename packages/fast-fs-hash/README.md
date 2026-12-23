@@ -2467,6 +2467,7 @@ directory (in `removeFiles` too; as `pruneNodeCompileCache`'s `dir`, the async v
 | `minIntervalMs` | `number`             | `0`      | As `leaseMs`, but remembered on disk so it survives a restart.           |
 | `dryRun`        | `boolean`            | `false`  | Report what would be deleted without deleting anything.                  |
 | `listDeleted`   | `boolean`            | `false`  | Also return each deleted (or, with `dryRun`, would-be) path.             |
+| `listFailures`  | `boolean`            | `false`  | Also return each path that could not be deleted, and why.                |
 | `moveTo`        | `string`             | —        | Move into this folder instead of deleting. See [below](#moving-instead). |
 | `skipHidden`    | `boolean`            | `true`   | Exclude dot-prefixed names from the candidate set.                       |
 
@@ -2489,7 +2490,9 @@ fully successful prune has `errors: 0`. An entry already gone when the sweep rea
 it first) counts in neither `deleted` nor `errors`. A folder listed twice (by the same path, or through a link)
 is pruned once. With `listDeleted: true` the result also has `deletedPaths: string[]`: the absolute path of each
 file (or folder, under `unit: "dir"`) counted in `deleted`, stalest first, so a dry run can be shown item by item
-without listing the directory again; it is empty when the sweep was skipped.
+without listing the directory again; it is empty when the sweep was skipped. With `listFailures: true` it has
+`failures: { path: string; code: string }[]`: each file (or folder) counted in `errors`, with the code node's `fs` gives
+the error. Of a folder that is the first error met in it; `EEXIST` is a name `moveTo` holds already.
 
 ### Moving instead
 
@@ -2605,7 +2608,7 @@ const { deleted } = await removeFiles(cacheDir, {
 ```
 
 Takes the candidate filters of `pruneFiles` — `match`, `extensions`, `exclude`, `group`,
-`maxDeletes`, `dryRun`, `listDeleted`, `skipHidden` — and no policy fields. `exclude` is the only protection left
+`maxDeletes`, `dryRun`, `listDeleted`, `listFailures`, `skipHidden` — and no policy fields. `exclude` is the only protection left
 here, since there is no retention policy for `keep` to override. `group` only affects reporting here, since every unit
 is deleted either way; it keeps the option shape swappable with `pruneFiles`. Pass at least one
 filter: with none, every non-hidden direct file is deleted, which is rarely what you want. Build

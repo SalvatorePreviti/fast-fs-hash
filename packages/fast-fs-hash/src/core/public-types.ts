@@ -41,6 +41,23 @@ export interface PruneResult {
    * unless asked.
    */
   deletedPaths?: string[];
+  /**
+   * With {@link PruneFilesOptions.listFailures}: each file (each folder, under `unit: "dir"`) counted in `errors`, in
+   * the order met, stalest first. Empty when the sweep was skipped and in `dryRun`. Absent unless asked.
+   */
+  failures?: PruneFailure[];
+}
+
+/** An entry {@link pruneFiles} / {@link removeFiles} left in place. */
+export interface PruneFailure {
+  /** Its absolute path. */
+  path: string;
+  /**
+   * The code node's `fs` gives the error (`EACCES`, `EPERM`, `EBUSY`). Of a folder, the first error met in it,
+   * `EBUSY` for a file system mounted there. `EEXIST`: `moveTo` holds the name, or that of another file of its `group`
+   * unit.
+   */
+  code: string;
 }
 
 /** Options for {@link cloneTree} / {@link cloneTreeSync}. */
@@ -206,6 +223,8 @@ export interface RemoveFilesOptions {
   dryRun?: boolean;
   /** Name each deleted path in {@link PruneResult.deletedPaths}. See {@link PruneFilesOptions.listDeleted}. */
   listDeleted?: boolean;
+  /** Name each path left in place in {@link PruneResult.failures}. See {@link PruneFilesOptions.listFailures}. */
+  listFailures?: boolean;
   /** Exclude dot-prefixed names. Default `true` — this API deletes, and eating a stray `.npmrc` is unrecoverable. */
   skipHidden?: boolean;
 }
@@ -360,6 +379,8 @@ export interface PruneFilesOptions {
    * show a sweep item by item without walking the directory again. Default `false`: the common call builds no list.
    */
   listDeleted?: boolean;
+  /** Name each path that could not be deleted, or moved, and why, in {@link PruneResult.failures}. Default `false`. */
+  listFailures?: boolean;
   /**
    * Move what the policy rejects into this folder instead of deleting it: each file (each folder whole, under
    * `unit: "dir"`) is renamed there under its own name, its mtime kept. Resolved to an absolute path; made with its

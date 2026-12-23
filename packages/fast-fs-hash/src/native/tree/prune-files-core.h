@@ -54,9 +54,9 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#  include <uv.h>
-#else
+#include <uv.h>
+
+#ifndef _WIN32
 #  include <cerrno>
 #  include <cstdio>
 #  include <dirent.h>
@@ -100,6 +100,13 @@ namespace fast_fs_hash {
     bool keepNewest;  // protect the newest unit from every budget (JS default true)
     bool listDeleted;  // fill PruneResult::deletedPaths
     std::string moveTo;  // absolute folder the evicted are renamed into instead of deleted; empty = delete
+    bool listFailures;  // fill PruneResult::failures
+  };
+
+  /** An entry left in place, and libuv's code of the first error that kept it. */
+  struct PruneFailure {
+    std::string path;
+    int code;
   };
 
   struct PruneResult {
@@ -111,7 +118,18 @@ namespace fast_fs_hash {
     bool skipped = false;  // a lease or the interval gate said someone else already swept
     uint64_t kept = 0;  // candidate files deliberately retained (survivors + maxDeletes leftovers)
     std::vector<std::string> deletedPaths;  // under listDeleted: each one `deleted` counts, in delete order
+    std::vector<PruneFailure> failures;  // under listFailures: each one `errors` counts, in the order met
   };
+
+  /** What the system call that failed last failed by, as libuv's code. */
+  inline int prune_last_error_() noexcept {
+#ifdef _WIN32
+    const int code = uv_translate_sys_error(static_cast<int>(::GetLastError()));
+#else
+    const int code = uv_translate_sys_error(errno);
+#endif
+    return code != 0 ? code : UV_EIO;
+  }
 
   /** One candidate file. mtime/size are filled lazily (free from FindData on Win32). */
   struct PruneEntry {
@@ -367,15 +385,19 @@ namespace fast_fs_hash {
     return false;
   }
 
-  /** Renames the entry into `target` under its own name, never over one there: 1 moved, 0 already gone, -1 failed. */
+  /** Renames the entry into `target` under its own name, never over one there: 1 moved, 0 already gone, -1 failed, with
+   *  errno. */
   inline int prune_move_(const PruneEntry & entry, const PruneTarget & target) noexcept {
     const char * const name = entry.path.c_str() + entry.nameOff;
     const int done = prune_rename_excl_(entry.dirFd, name, target.fd, name);
     if (done == 1 || (done < 0 && prune_rename_claimed_(entry.dirFd, name, target.fd, name))) [[likely]] {
       return 1;
     }
-    return prune_entry_gone_(entry) ? 0
-                                    : -1;  // not the rename's ENOENT: a target folder removed meanwhile gives it too
+    const int error = errno;
+    const bool gone =
+      prune_entry_gone_(entry);  // not the rename's ENOENT: a target folder removed meanwhile gives it too
+    errno = error;
+    return gone ? 0 : -1;
   }
 
   /** Each root's folder, opened once for the run: a folder replaced after the listing never has a file of the same
@@ -490,8 +512,8 @@ namespace fast_fs_hash {
   /**
    * Read all of directory `fd` (POSIX leaves a listing unspecified once entries go): subdirectories into `subdirs`,
    * the newest file or subdirectory mtime the listing gives into `newestMs`, regular-file bytes into `bytes` when
-   * `measure`, else the rest into `leaves`. False if unreadable; `ok` turns false for an entry it could not type (not
-   * one already gone), or a mount point; `vetted`: the listing showed mounts.
+   * `measure`, else the rest into `leaves`. False if unreadable; `error` turns from 0 to that of an entry it could not
+   * type (not one already gone), EBUSY for a mount point; `vetted`: the listing showed mounts.
    */
   inline bool prune_list_dir_(
     int fd,
@@ -500,7 +522,7 @@ namespace fast_fs_hash {
     std::vector<PruneLeaf> & leaves,
     uint64_t & bytes,
     uint64_t & newestMs,
-    bool & ok,
+    int & error,
     bool & vetted
   ) noexcept {
     vetted = false;
@@ -514,7 +536,9 @@ namespace fast_fs_hash {
         if (kind == 0 || (kind == 2 && !sized)) {
           struct stat st;
           if (::fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-            ok = ok && errno == ENOENT;  // removed since listed (another sweep): nothing left to count or delete
+            if (errno != ENOENT) {  // else removed since listed (another sweep): nothing left to count or delete
+              error = errno;
+            }
             return;
           }
           kind = S_ISDIR(st.st_mode) ? 1 : S_ISREG(st.st_mode) ? 2 : 3;
@@ -537,7 +561,7 @@ namespace fast_fs_hash {
     // Kind, size and mount status together, so no entry, nor any subdirectory opened later, needs a stat.
     if (fsh_bulk_scan_fd(fd, [&](const BulkDirEntry & entry) {
           if (entry.mountPoint) {
-            ok = false;
+            error = EBUSY;
           } else {
             add(entry.name, entry.nameLen, entry.kind, true, entry.size, entry.mtimeNs / 1000000U);
           }
@@ -551,7 +575,7 @@ namespace fast_fs_hash {
     leaves.clear();
     seen = 0;
     newest = 0;
-    ok = true;
+    error = 0;
 #  elif defined(__linux__) || defined(__FreeBSD__)
     // Records read straight off the fd: a DIR stream over it would cost a dup, an fstat and an fcntl per directory.
     alignas(8) char buf[32 * 1024];
@@ -622,7 +646,8 @@ namespace fast_fs_hash {
 
   /**
    * Sum the unit's regular-file bytes and raise `newestMs` to its newest folder or file mtime; with `remove` and not
-   * `dryRun`, delete it (bytes counted once unlinked): 1 removed or read whole, 0 already taken, -1 part failed.
+   * `dryRun`, delete it (bytes counted once unlinked): 1 removed or read whole, 0 already taken, -1 part failed,
+   * with the errno of the first failure.
    * `unlock` lifts the modes and ACLs that refuse the deletion, for a tree the caller itself made. It opens from its
    * root's folder fd, each folder below from its parent's, O_NOFOLLOW: a symlink (even swapped in midway) never
    * followed, another file system never entered. Two descriptors are enough for any depth.
@@ -644,6 +669,10 @@ namespace fast_fs_hash {
     std::vector<Frame> stack;
     std::vector<PruneLeaf> leaves;
     PruneFsId home{.dev = 0, .mountRoot = false, .mtimeMs = 0};
+    int first = 0;
+    const auto failed = [&first](int error) noexcept {
+      first = first == 0 ? error : first;
+    };
 
     // Opens a folder. At the descriptor limit the outermost folder held, the innermost apart, gives its own back.
     const auto open = [&](int dirFd, const char * name) noexcept -> int {
@@ -688,6 +717,7 @@ namespace fast_fs_hash {
         if (errno == ENOENT) {
           return true;  // already gone: nothing to delete, nothing pushed
         }
+        failed(errno);
         struct stat st;  // an unreadable directory's mtime still counts, as a bulk listing gives it; a mount's never
         if (
           ::fstatat(dirFd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
@@ -705,6 +735,9 @@ namespace fast_fs_hash {
       if (!sameFs) {
         if (!prune_fs_id_(fd, "", id) || (stack.empty() && !prune_fs_id_(fd, "..", home))) {
           const bool gone = errno == ENOENT;  // removed since the open (another sweep): nothing left to delete
+          if (!gone) {
+            failed(errno);
+          }
           ::close(fd);
           return gone;
         }
@@ -715,16 +748,23 @@ namespace fast_fs_hash {
       }
       Frame frame{.fd = fd, .subdirs = {}, .next = 0, .ok = true, .vetted = false, .id = {}};
       leaves.clear();
+      int unlisted = 0;
       if (
-        !sameFs || !prune_list_dir_(fd, !willDelete, frame.subdirs, leaves, bytes, newestMs, frame.ok, frame.vetted)
+        !sameFs || !prune_list_dir_(fd, !willDelete, frame.subdirs, leaves, bytes, newestMs, unlisted, frame.vetted)
       ) {
+        failed(sameFs ? errno : EBUSY);
         ::close(fd);
         return false;
+      }
+      if (unlisted != 0) {
+        failed(unlisted);
+        frame.ok = false;
       }
       for (const PruneLeaf & leaf : leaves) {
         if (prune_unlink_leaf_(fd, leaf.name.c_str(), unlock)) [[likely]] {
           bytes += leaf.size;
         } else if (errno != ENOENT) {
+          failed(errno);
           frame.ok = false;
         }
       }
@@ -733,6 +773,7 @@ namespace fast_fs_hash {
     };
 
     if (!enter(unit.dirFd, unitName, false)) {
+      errno = first;
       return -1;
     }
     if (stack.empty()) {
@@ -765,6 +806,8 @@ namespace fast_fs_hash {
         ) [[unlikely]] {
           ::close(up);  // moved elsewhere meanwhile
           ::close(top.fd);
+          failed(EBUSY);
+          errno = first;
           return -1;
         }
       }
@@ -775,16 +818,19 @@ namespace fast_fs_hash {
       }
       if (stack.empty()) {
         if (!ok) {
+          errno = first;
           return -1;
         }
         return !willDelete || ::unlinkat(unit.dirFd, unitName, AT_REMOVEDIR) == 0 ? 1 : errno == ENOENT ? 0 : -1;
       }
       Frame & parent = stack.back();
-      if (
-        !ok ||
-        (willDelete && ::unlinkat(parent.fd, parent.subdirs[parent.next - 1].c_str(), AT_REMOVEDIR) != 0 &&
-         errno != ENOENT)
+      if (!ok) {
+        parent.ok = false;
+      } else if (
+        willDelete && ::unlinkat(parent.fd, parent.subdirs[parent.next - 1].c_str(), AT_REMOVEDIR) != 0 &&
+        errno != ENOENT
       ) {
+        failed(errno);
         parent.ok = false;
       }
     }
@@ -1043,10 +1089,14 @@ namespace fast_fs_hash {
     if (prune_rename_alone_(from, to)) [[likely]] {
       return 1;
     }
+    const DWORD error = ::GetLastError();
     if (prune_held_by_delete_(from)) {
       return 0;
     }
-    return prune_entry_gone_(entry) ? 0 : -1;  // not the rename's error: a target folder removed meanwhile gives it too
+    const bool gone =
+      prune_entry_gone_(entry);  // not the rename's error: a target folder removed meanwhile gives it too
+    ::SetLastError(error);
+    return gone ? 0 : -1;
   }
 
   /** Win32 counterpart of the POSIX prune_walk_tree_, on handles: a reparse point is never entered, only removed as
@@ -1072,6 +1122,10 @@ namespace fast_fs_hash {
     alignas(8) unsigned char buf[64 * 1024];
     std::vector<Frame> stack;
     std::vector<Leaf> leaves;
+    DWORD first = 0;  // the first failure's, the last error once -1 is returned
+    const auto failed = [&first](DWORD error) noexcept {
+      first = first == 0 ? error : first;
+    };
 
     // Opens and lists `dir` whole, deletes its leaves and pushes its frame. False when it cannot be listed or is no
     // longer a folder.
@@ -1087,13 +1141,19 @@ namespace fast_fs_hash {
       );
       if (h == INVALID_HANDLE_VALUE) {
         // Already gone, or the unit held by another deleting walk, which removes it: nothing pushed, counted nowhere.
-        return prune_gone_() || (stack.empty() && willDelete && prune_held_by_delete_(dir));
+        const DWORD error = ::GetLastError();
+        if (prune_gone_() || (stack.empty() && willDelete && prune_held_by_delete_(dir))) {
+          return true;
+        }
+        failed(error);
+        return false;
       }
       FILE_BASIC_INFO kind;  // FAT answers no FileAttributeTagInfo
       if (
         !::GetFileInformationByHandleEx(h, FileBasicInfo, &kind, sizeof(kind)) ||
         (kind.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY
       ) {
+        failed(ERROR_SHARING_VIOLATION);
         ::CloseHandle(h);
         return false;
       }
@@ -1105,6 +1165,9 @@ namespace fast_fs_hash {
           const DWORD error = ::GetLastError();
           frame.ok =
             error == ERROR_NO_MORE_FILES || (error == ERROR_FILE_NOT_FOUND && listing == FileFullDirectoryRestartInfo);
+          if (!frame.ok) {
+            failed(error);
+          }
           break;
         }
         for (size_t at = 0;;) {
@@ -1140,6 +1203,7 @@ namespace fast_fs_hash {
         if (removed > 0) {
           bytes += leaf.size;
         } else if (removed < 0) {
+          failed(::GetLastError());
           frame.ok = false;
         }
       }
@@ -1150,6 +1214,7 @@ namespace fast_fs_hash {
     // Children are composed in wide form from the root: a root in the long form keeps each of them openable.
     std::wstring root = fsh_win_file_path(path, 0);
     if (root.empty() || !enter(std::move(root))) {
+      ::SetLastError(first != 0 ? first : ERROR_INVALID_NAME);
       return -1;
     }
     if (stack.empty()) {
@@ -1166,11 +1231,13 @@ namespace fast_fs_hash {
       }
       int removed = top.ok ? 1 : -1;
       if (removed > 0 && willDelete && !prune_dispose_(top.h, top.path)) {
+        failed(::GetLastError());
         removed = -1;
       }
       ::CloseHandle(top.h);  // a disposed folder goes now
       stack.pop_back();
       if (stack.empty()) {
+        ::SetLastError(first);
         return removed;
       }
       if (removed < 0) {
@@ -1757,6 +1824,15 @@ namespace fast_fs_hash {
       return;
     }
 
+    const auto failed = [&](PruneEntry & entry, int code) noexcept {
+      ++res.errors;
+      if (opts.listFailures) [[unlikely]] {
+        res.failures.push_back(
+          PruneFailure{.path = std::move(entry.path), .code = code}
+        );  // the entry is not read again
+      }
+    };
+
     // Delete evicted units OLDEST-first — `units` is newest-first, so a maxDeletes
     // budget spent from the front would retain the stalest files, the opposite of
     // what every retention policy here asks for.
@@ -1774,7 +1850,9 @@ namespace fast_fs_hash {
         })
       ) [[unlikely]] {
         for (const uint32_t idx : members) {
-          res.errors += prune_entry_gone_(entries[idx]) ? 0 : 1;
+          if (!prune_entry_gone_(entries[idx])) {
+            failed(entries[idx], UV_EEXIST);
+          }
         }
         continue;
       }
@@ -1788,6 +1866,7 @@ namespace fast_fs_hash {
           uint64_t freed = 0;
           uint64_t newest = 0;
           const int removed = prune_walk_tree_(entry, true, opts.dryRun, freed, newest);
+          const int code = removed < 0 ? prune_last_error_() : 0;
           res.deletedBytes += freed;
           if (removed > 0 || opts.dryRun) {
             ++res.deleted;
@@ -1795,7 +1874,7 @@ namespace fast_fs_hash {
               res.deletedPaths.push_back(std::move(entry.path));  // the entry is not read again
             }
           } else if (removed < 0) {
-            ++res.errors;
+            failed(entry, code);
           }
         } else {
           // An entry already gone (another sweep, its owner) is counted by whoever removed it: neither here. A moved
@@ -1808,7 +1887,7 @@ namespace fast_fs_hash {
               res.deletedPaths.push_back(std::move(entry.path));
             }
           } else if (removed < 0) {
-            ++res.errors;  // in-use / permission → left in place, flagged as a failure
+            failed(entry, prune_last_error_());  // in-use / permission → left in place
           }
         }
       }

@@ -267,24 +267,28 @@ describe("pruneFiles unit: dir", () => {
   // Permission bits do not stop root, and Windows ignores them on directories.
   const POSIX_USER = process.platform !== "win32" && process.getuid?.() !== 0;
 
-  it.skipIf(!POSIX_USER)("counts in deletedBytes only the files it could remove", async () => {
-    const root = freshRoot();
-    const stale = unit(root, "stale", 1, 10, 1_000_000);
-    const readOnly = join(stale, "ro");
-    mkdirSync(readOnly);
-    writeFileSync(join(readOnly, "stuck"), Buffer.alloc(7, 0x61));
-    touch(stale, 1_000_000);
-    unit(root, "live", 1, 10, 1_000_100);
+  it.skipIf(!POSIX_USER)(
+    "counts in deletedBytes only the files it could remove, and names the unit with why",
+    async () => {
+      const root = freshRoot();
+      const stale = unit(root, "stale", 1, 10, 1_000_000);
+      const readOnly = join(stale, "ro");
+      mkdirSync(readOnly);
+      writeFileSync(join(readOnly, "stuck"), Buffer.alloc(7, 0x61));
+      touch(stale, 1_000_000);
+      unit(root, "live", 1, 10, 1_000_100);
 
-    chmodSync(readOnly, 0o555);
-    try {
-      const r = await pruneFiles(root, { ...DIRS, maxCount: 1 });
-      expect(r).toEqual({ scanned: 2, deleted: 0, deletedBytes: 10n, errors: 1, kept: 1 });
-      expect(existsSync(join(readOnly, "stuck"))).toBe(true);
-    } finally {
-      chmodSync(readOnly, 0o755);
-    }
-  });
+      chmodSync(readOnly, 0o555);
+      try {
+        const r = await pruneFiles(root, { ...DIRS, maxCount: 1, listFailures: true });
+        const failures = [{ path: stale, code: "EACCES" }];
+        expect(r).toEqual({ scanned: 2, deleted: 0, deletedBytes: 10n, errors: 1, kept: 1, failures });
+        expect(existsSync(join(readOnly, "stuck"))).toBe(true);
+      } finally {
+        chmodSync(readOnly, 0o755);
+      }
+    },
+  );
 
   it.skipIf(!POSIX_USER)("never reports errors from a dryRun, even over an unreadable subdirectory", async () => {
     const root = freshRoot();
