@@ -992,6 +992,7 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `untracked` | `false`       | a revision against the work tree: files git neither tracks nor ignores are added, as by `git add -N`; a list of names: those at or below one         |
 | `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
 | `context`   | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                 |
+| `binary`    | `false`       | `--binary`, for `"patch"`: a binary file's data too, which `git apply` takes back, forward and `-R`                                                  |
 | `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                         |
 | `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                                                         |
 | `folders`   | everything    | files and folders, literal names from the top or absolute ones in the work tree, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
@@ -1036,7 +1037,16 @@ git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-inde
   --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
 ```
 
-A binary file is one line, `Binary files a/<name> and b/<name> differ`: start git with `--binary` where one is found.
+A binary file is one line, `Binary files a/<name> and b/<name> differ`. With `binary: true` the command has `--binary` and
+the file's data is there in its place, both sides', so that `git apply` gives back every byte, and `git apply -R` too:
+
+```ts
+const backup = await repository.diff({ format: "patch", binary: true });
+```
+
+Only that data differs from git's, as another library deflates it and finds its deltas. A file past
+`core.bigFileThreshold` is in it like any other, as in git's; `git apply` refuses a patch of about 1 GiB.
+
 From the index an unmerged file is a `U`, then the change of your side of it, where there is one, with the patch of
 `git diff --ours`: the combined one (`diff --cc`) git shows unasked is not given. With `renames` the answer is `null` where
 a deleted file pairs with an unmerged one.
@@ -1057,7 +1067,7 @@ is replaced, and past the memory there is.
 #### Git differences as records
 
 `diffRecords()` tells what the patch shows with nothing to parse: a record a file, with its hunks. It takes the options
-of `diff()` but `format`, and `text: true` for the patch too, made in the same pass, which the records then point into.
+of `diff()` but `format` and `binary`, and `text: true` for the patch too, made in the same pass, which the records then point into.
 
 ```ts
 const changed = await repository.diffRecords({ from: "main", renames: true, text: true });
@@ -1126,7 +1136,8 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 - An index that is there is never replaced, nor one git is about to write: both throw an `Error` with the `code`
   `"EEXIST"`. To write another, remove the index first. The index's folder must be there: none is made (`"ENOENT"`).
 - Write the objects first: an entry whose blob is not in the repository throws a `TypeError` before anything is written,
-  as does a path git refuses. A submodule's commit need not be there.
+  as does a path git refuses. A submodule's commit need not be there. Where a tree, or one of a folder in it, is gone
+  that a partial clone may fetch, the answer is `null` and nothing is written.
 - For now it is for a repository you have just made, as `writeObjects()` is: `core.sharedRepository` and a sparse
   checkout are not followed, and a file only a filter's program can tell looks changed until `git status` or
   `git update-index --refresh` has asked it.

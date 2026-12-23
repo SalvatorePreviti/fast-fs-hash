@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   mkdirSync,
@@ -12,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
@@ -573,4 +575,91 @@ describe("Watcher gitState: the work tree where git finds it", () => {
       ["git ."],
     ]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "tells of nothing a shortage of descriptors hides, and of all once past",
+    () => {
+      // One a watcher follows ignored files of its index in, and another user's that safe.directory names
+      const own = repo();
+      mkdirSync(join(own, ".git/info"), { recursive: true });
+      writeFileSync(join(own, ".git/info/exclude"), "a.txt\n");
+      const other = repo();
+      const global = join(TMP_DIR, `g${dirSeq++}`);
+      writeFileSync(global, "[safe]\n\tdirectory = *\n");
+      const otherEnv = { ...GIT_ENV, GIT_CONFIG_GLOBAL: global, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+      // A linked work tree whose `.git` file comes in the shortage, in a repository of sha256 ignoring by a config's file
+      const main = join(TMP_DIR, `m${dirSeq++}`);
+      mkdirSync(main);
+      git(main, "init", "-q", "-b", "main", "--object-format=sha256");
+      git(main, "commit", "-q", "--allow-empty", "-m", "first");
+      writeFileSync(join(main, "kept"), "");
+      git(main, "add", "kept");
+      git(main, "commit", "-q", "-m", "second");
+      const excludes = join(TMP_DIR, `x${dirSeq++}`);
+      writeFileSync(excludes, "ignored\nkept\n");
+      git(main, "config", "core.excludesFile", excludes);
+      const linked = join(TMP_DIR, `l${dirSeq++}`);
+      git(main, "worktree", "add", "-q", "-b", "side", linked);
+      const [dotGit, early] = [`${linked}.git`, `${linked}.early`];
+      renameSync(join(linked, ".git"), dotGit);
+      writeFileSync(early, "");
+      const parent = git(main, "rev-parse", "main~");
+      // Such a tree below a root too: nothing of the root's moves with it
+      const below = join(own, "in");
+      git(main, "worktree", "add", "-q", "-b", "below", below);
+      const [belowGit, belowEarly, exclude] = [`${own}.git`, `${own}.early`, `${own}.exclude`];
+      renameSync(join(below, ".git"), belowGit);
+      rmSync(join(below, "kept"));
+      writeFileSync(belowEarly, "");
+      writeFileSync(exclude, "a.txt\nnone\n");
+      const trees = [
+        {
+          dir: own,
+          touches: [join(own, ".git/HEAD"), join(own, ".git/index")],
+          renames: [
+            [exclude, join(own, ".git/info/exclude")],
+            [belowGit, join(below, ".git")],
+            [belowEarly, join(below, "early")],
+          ],
+          writes: [
+            [join(own, "a.txt"), "more"],
+            [join(below, "ignored"), ""],
+            [join(below, "seen"), ""],
+          ],
+          options: { gitTracked: true, env: GIT_ENV },
+        },
+        { dir: other, options: { env: otherEnv } },
+        {
+          dir: linked,
+          renames: [
+            [dotGit, join(linked, ".git")],
+            [early, join(linked, "early")],
+          ],
+          writes: [
+            [join(main, ".git/refs/heads/side"), `${parent}\n`],
+            [join(linked, "ignored"), ""],
+            [join(linked, "kept"), "more"],
+            [join(linked, "seen"), ""],
+          ],
+          options: { gitTracked: true, env: GIT_ENV },
+        },
+      ];
+      const helper = fileURLToPath(new URL("../_child-process-helper.mjs", import.meta.url));
+      const args = ["-c", 'ulimit -n 128 && exec "$0" "$1" "$2"', process.execPath, helper];
+      const r = spawnSync("sh", [...args, JSON.stringify({ mode: "watch-shortage", trees })], {
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect([r.status, r.stderr]).toEqual([0, ""]);
+      const [past, then] = JSON.parse(r.stdout) as string[][][];
+      // As `.git` comes, `kept` passes from the tree to the index, told as the OS's events fall: only its write counts
+      expect([
+        past!.map((events) => events.filter((e) => !e.endsWith(" kept"))),
+        then!.map((events) => events.map((e) => e.replace("create kept", "update kept")).sort()),
+      ]).toEqual([
+        [["create in/early"], [], ["create early", "git ."]],
+        [["create in/seen", "update a.txt"], [], ["create seen", "git .", "update kept"]],
+      ]);
+    },
+  );
 });

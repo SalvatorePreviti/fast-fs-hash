@@ -101,6 +101,7 @@ namespace fast_fs_hash {
     GitFolderNames added;  // with untracked: where names are listed, those these hold alone
     uint8_t format = GIT_DIFF_RAW;
     uint32_t context = 0;  // a patch's lines around a change
+    bool binary = false;  // a patch has the data of a binary file
     bool moved = false;  // of the records' formats: which lines were moved too
     std::string filter;  // the statuses listed, empty for all; a '*': everything where one is among them, else nothing
     GitDetect detect = GitDetect::NONE;
@@ -522,7 +523,8 @@ namespace fast_fs_hash {
       disk_(disk),
       shown_(shown),
       shows_(git_diff_shows_(options.format)),
-      patch_(git_diff_patches_(options.format)) {}
+      patch_(git_diff_patches_(options.format)),
+      data_(patch_ && options.binary) {}
 
     /** `listed`: the records written, in git's order. False where only git can tell: then some of them may be counted,
      *  others not. */
@@ -856,15 +858,21 @@ namespace fast_fs_hash {
       if (fromContent == Content::UNKNOWN || toContent == Content::UNKNOWN) {
         return false;
       }
-      const bool fromKnown = this->changes_.list[old].fromKnown;  // a source's content is known to all renamed from it
+      // git --binary reads both sides of a pair of two ids before it judges them (fill_metainfo), as is each half of a
+      // T: a side and no file
+      const bool whole =
+        this->data_ && (record.status == 'T' || std::memcmp(record.from, record.to, this->objects_.oidSize) != 0);
+      // a source's content is known to all renamed from it
+      const bool fromKnown = whole || this->changes_.list[old].fromKnown;
       const Judged fromJudged = this->judge_(record, false, fromContent, fromKnown, item.from.size);
-      const Judged toJudged = this->judge_(record, true, toContent, record.toKnown, item.to.size);
+      const Judged toJudged = this->judge_(record, true, toContent, whole || record.toKnown, item.to.size);
       GitObjectReader * const reader = this->readerOf_(thread);
       std::string fromLine;
       std::string toLine;
       std::string_view from;
       std::string_view to;
-      const bool fromStart = fromJudged == Judged::READ && this->binaryByStart_(record, false, fromContent, item.from);
+      const bool fromStart =
+        !whole && fromJudged == Judged::READ && this->binaryByStart_(record, false, fromContent, item.from);
       if (
         fromJudged == Judged::FAILS ||
         (fromJudged == Judged::READ && !fromStart && !this->read_(record, false, item.from, fromLine, from, reader))
@@ -880,7 +888,7 @@ namespace fast_fs_hash {
       const bool fromBinary = fromStart || binary(fromJudged, fromContent, from);
       const bool toJudgedToo = apart || !fromBinary;
       const bool toStart =
-        toJudgedToo && toJudged == Judged::READ && this->binaryByStart_(record, true, toContent, item.to);
+        !whole && toJudgedToo && toJudged == Judged::READ && this->binaryByStart_(record, true, toContent, item.to);
       if (
         toJudgedToo &&
         (toJudged == Judged::FAILS ||
@@ -914,6 +922,13 @@ namespace fast_fs_hash {
       };
       const bool sized = !this->shows_ ? !same : !regular(record.fromMode) || !regular(record.toMode);
       if (record.binary && sized && (this->unhashable_(record, false) || this->unhashable_(record, true))) {
+        return false;
+      }
+      if (
+        whole && record.binary &&
+        ((from.empty() && !this->read_(record, false, item.from, fromLine, from, reader)) ||
+         (to.empty() && !this->read_(record, true, item.to, toLine, to, reader)))
+      ) {
         return false;
       }
       if (this->patch_) {
@@ -988,7 +1003,9 @@ namespace fast_fs_hash {
           a,
           b,
           record.score * 100 / GIT_SCORE_MAX,
-          binary,
+          !binary         ? GitPatchAs::LINES
+            : this->data_ ? GitPatchAs::DATA
+                          : GitPatchAs::BINARY,
           this->lines_[thread],
           item.rules,
           this->options_.context,
@@ -1022,6 +1039,7 @@ namespace fast_fs_hash {
     GitDiffShown & shown_;
     const bool shows_;  // git_diff_shows_ the format
     const bool patch_;  // git_diff_patches_ the format
+    const bool data_;  // and has the data of a binary file
     std::vector<Item> items_;
     std::vector<GitDiffDriver> drivers_;  // of each record's name
     std::mutex store_;  // the object store's reads, one at a time

@@ -30,6 +30,6 @@ docker run --rm -i -v fast-fs-hash-npm:/root/.npm -v fast-fs-hash-git:/opt/git -
     fi
     npm run build:ts
     chown -R node /work
-    runuser -u node -- env HOME=/home/node PATH="$git/bin:$PATH" npx vitest run --project fast-fs-hash "$@"
+    runuser -u node -- env HOME=/home/node FFH_GIT="$git/bin/git" npx vitest run --project fast-fs-hash "$@"
   fi
 ' build-linux "$@"

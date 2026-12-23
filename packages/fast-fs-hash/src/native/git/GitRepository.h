@@ -356,7 +356,8 @@ namespace fast_fs_hash {
          this->openWhole(GitConfigFiles::ALL, command, since) != nullptr);
     }
 
-    /** git's system files, of the git on PATH: those first published since clear(), for every call begun since. */
+    /** git's system files, of the git on PATH: those first published since clear(), for every call begun since;
+     *  this call's alone where a read of them broke (git_broken_reads_). */
     std::shared_ptr<const GitSystemFiles> system() {
       uint64_t look = 0;
       {
@@ -366,10 +367,11 @@ namespace fast_fs_hash {
         }
         look = GitReadOrder::look();
       }
+      const uint64_t broken = git_broken_reads_;
       auto files = std::make_shared<const GitSystemFiles>(git_system_files_(this->env));
       const std::scoped_lock lock(this->mutex_);
-      if (look < this->system_.ticket) {
-        return files;  // begun before a clear()
+      if (look < this->system_.ticket || broken != git_broken_reads_) {
+        return files;  // begun before a clear(), or git's program not read for the moment
       }
       if (this->system_.part == nullptr) {
         this->system_.part = std::move(files);
@@ -573,7 +575,11 @@ namespace fast_fs_hash {
         }
         return seen.part;
       }
+      const uint64_t broken = git_broken_reads_;
       std::shared_ptr<const Part> part = read(fitting ? seen.part.get() : nullptr);
+      if (broken != git_broken_reads_) [[unlikely]] {
+        return part;  // this call's alone: the next asks again
+      }
       const bool kept = part != nullptr && kept_(part);
       std::shared_ptr<const Part> dropped;  // released past the lock
       const std::scoped_lock lock(this->mutex_);
