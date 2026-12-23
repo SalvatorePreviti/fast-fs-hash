@@ -150,6 +150,29 @@ it("builds anew, in a later run, a fixture changed since it was recorded", () =>
   expect(builds).toBe(before + 1);
 });
 
+it("builds anew a fixture with a file more, where the time of its folder tells none", () => {
+  /** What a later run takes of one that got a file more: whether it is the one of before. */
+  const isTaken = (name: string, folder: string, age: number, isTimeKept: boolean) => {
+    const take = () =>
+      new KeptFixtures(FILE, STORE).take(name, false, () => {
+        const path = join(madeIn(""), folder);
+        mkdirSync(path, { recursive: true });
+        utimesSync(path, new Date(), new Date(Date.now() - age));
+        return path;
+      });
+    const path = take();
+    const { atime, mtime } = lstatSync(path);
+    writeFileSync(join(path, "more"), "");
+    if (isTimeKept) {
+      utimesSync(path, atime, mtime);
+    }
+    return take() === path;
+  };
+  expect(isTaken("fresh", "folder", 0, true)).toBe(false); // made at the time it was listed
+  expect(isTaken("objects", "objects", 10_000, false)).toBe(false); // whose time alone is no change
+  expect(isTaken("old", "folder", 10_000, true)).toBe(true); // the control: nothing but a listing would tell
+});
+
 it("builds the next state on a copy of the one before, which a file in it that names its folder names too", () => {
   const states = (run: KeptFixtures) => {
     const first = run.take("state", false, () => {
@@ -470,6 +493,11 @@ it("builds a fixture anew after half a day where git dates a linked work tree in
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("knows a fixture by no GIT_ variable of the terminal the tests are started from", () => {
+  const variables: [string, string][] = JSON.parse(surroundings()).at(-1);
+  expect(variables.map(([name]) => name)).toEqual(["GIT_CONFIG_GLOBAL"]);
 });
 
 it("shares a fixture among checkouts: none is known by the path of one, and one that names it is refused", () => {
