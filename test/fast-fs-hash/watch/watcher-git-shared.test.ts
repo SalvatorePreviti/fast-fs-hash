@@ -747,6 +747,18 @@ describe("the memory a Watcher tells JS of", () => {
     expect(answers).toEqual(moments.map(() => false));
   });
 
+  it("keeps a folder's records for the next repository, once the one that read them is gone", async () => {
+    const dir = repo();
+    mkdirSync(`${dir}/other`);
+    put(`${dir}/sub/.gitignore`, many);
+    await sleep(100); // as above: its stamp tells it unchanged
+    const first = keeping(dir);
+    expect(first.isIgnoredSync([`${dir}/f`])).toEqual([false]);
+    const before = await external();
+    await during(dir, 0, () => {});
+    expect((await external()) - before).toBeGreaterThan(LINES * 40);
+  });
+
   it("keeps nothing of a folder read when a clear() came", async () => {
     const dir = repo();
     mkdirSync(`${dir}/other`);
