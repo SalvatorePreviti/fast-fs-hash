@@ -219,7 +219,8 @@ function copyAll(from: string, to: string): void {
   }
 }
 
-const PRODUCT = resolve(import.meta.dirname, "../../packages") + sep;
+const CHECKOUT = resolve(import.meta.dirname, "../..");
+const PRODUCT = join(CHECKOUT, "packages") + sep;
 
 /** The file `path` and all it reaches by its relative imports, but for the product: what a build may be made by. */
 function sourcesOf(path: string): Set<string> {
@@ -277,7 +278,7 @@ function runningLines(name: string): number[] {
 }
 
 /** What a build may see of this process and machine beside the sources, on which what git makes and says may hang. */
-const surroundings = (): string =>
+export const surroundings = (): string =>
   JSON.stringify([
     GIT_VERSION,
     gitProgram(),
@@ -285,7 +286,8 @@ const surroundings = (): string =>
     Intl.DateTimeFormat().resolvedOptions().timeZone,
     Object.entries(process.env)
       .filter(([name]) => name.startsWith("GIT_"))
-      .sort(([a], [b]) => (a < b ? -1 : 1)),
+      .map(([name, value]) => [name, value?.replaceAll(CHECKOUT, "")]) // no fixture names it: see #built
+      .sort(([a], [b]) => (a! < b! ? -1 : 1)),
   ]);
 
 const METHODS = Object.entries(Object.getOwnPropertyDescriptors(GitRepository.prototype)).filter(
@@ -309,7 +311,7 @@ function withoutProduct<T>(build: () => T): T {
 
 /** The fixtures of the test file `file`, its `import.meta.filename`. Each is known by the text of that file, for one a
  *  single row reads less the text of the other rows, and of the helpers the file reaches by its imports, by
- *  {@link surroundings}, so what made it is always what would make it now, and by the half day it was made in. */
+ *  {@link surroundings}, so what made it is always what would make it now, in whatever checkout. */
 export class KeptFixtures {
   readonly #set: string;
   readonly #name: string;
@@ -330,11 +332,9 @@ export class KeptFixtures {
     this.#name = basename(source);
     this.#text = readFileSync(source, "utf8");
     sources.delete(source);
-    // None is read for a day, past which git writes to a linked work tree's folder again
-    const halfDay = String(Math.floor(Date.now() / 43_200_000));
     this.#set = join(
       store,
-      sha([halfDay, surroundings(), this.#name, ...Array.from(sources, (path) => readFileSync(path))]),
+      sha([surroundings(), this.#name, ...Array.from(sources, (path) => readFileSync(path))]),
     ).replaceAll("\\", "/");
     mkdirSync(this.#set, { recursive: true });
     utimesSync(this.#set, new Date(), new Date()); // _reap-tmp.ts removes one unused for two hours
@@ -352,6 +352,7 @@ export class KeptFixtures {
     // it, and one it starts from was taken before
     const made = () => whole<T>(record) ?? this.#built(record, build);
     const fixture = whole<T>(record) ?? (isShared ? alone(`${record}.lock`, made) : made());
+    utimesSync(record, new Date(), new Date()); // _reap-tmp.ts removes one unused for two hours
     this.#used.set(record, { fixture, isShared });
     return fixture.value;
   }
@@ -482,6 +483,8 @@ export class KeptFixtures {
     // No "-" in its name, as the search for a folder of this process would take it for one
     const root = join(this.#set, randomUUID().replaceAll("-", "").slice(0, 12)).replaceAll("\\", "/");
     mkdirSync(root);
+    const kept = `${root}.kept`; // by which _reap-tmp.ts finds the folder, of a build that failed too
+    writeFileSync(kept, "");
     const before = existsSync(this.#own) ? entriesOf(this.#own) : [];
     building = root;
     let value: T;
@@ -498,31 +501,42 @@ export class KeptFixtures {
     const text = JSON.stringify(fixture);
     // -<pid>/, in the path of each folder of this process alone
     const own = `${tmpRoot("").slice(TMP_ROOTS.length + 1)}/`;
-    if (text.includes(own) || fixture.entries.some(([name]) => textOf(join(root, name)).includes(own))) {
+    const texts = [text, ...fixture.entries.map(([name]) => textOf(join(root, name)))];
+    if (texts.some((each) => each.includes(own))) {
       throw new Error(`A kept fixture names a folder of this process, *${own}: ${root}`);
     }
     const path = process.env["PATH"];
     if (path && text.includes(JSON.stringify(path))) {
       throw new Error(`The record of a kept fixture holds the environment of this process: ${root}`);
     }
-    writeFileSync(`${root}.json`, text);
+    if (texts.some((each) => each.includes(CHECKOUT))) {
+      throw new Error(`A kept fixture names this checkout, as no other's would: ${root}`);
+    }
+    writeFileSync(kept, text);
     try {
-      linkSync(`${root}.json`, record);
+      linkSync(kept, record); // one file, so that a use of the record is one of the folder
       return fixture;
     } catch {
       // Another process built it meanwhile: the first one's stays, as what git said is kept beside it
       const first = whole<T>(record);
       if (first === null) {
-        renameSync(`${root}.json`, record);
+        linkSync(kept, `${root}.new`);
+        renameSync(`${root}.new`, record);
       }
       return first ?? fixture;
-    } finally {
-      rmSync(`${root}.json`, { force: true });
     }
   }
 }
 
-/** The fixture of `record`, null where none is there as it was built: the system's cleaner takes old files. */
+/** Past a day git writes to the folder of a linked work tree again, by the time of this file. */
+const LINKED = /(^|[\\/])worktrees[\\/][^\\/]+[\\/]gitdir$/;
+const HALF_DAY = 43_200_000;
+
+const isAged = ([name, state]: Entry): boolean =>
+  LINKED.test(name) && Date.now() - Number(state.slice(state.lastIndexOf(" "))) > HALF_DAY;
+
+/** The fixture of `record`, null where none is there as it was built, as the system's cleaner takes old files, or git
+ *  may soon write to it. */
 function whole<T>(record: string): Fixture<T> | null {
   let text: string;
   try {
@@ -531,7 +545,7 @@ function whole<T>(record: string): Fixture<T> | null {
     return null;
   }
   const fixture: Fixture<T> = JSON.parse(text);
-  return changeOf(fixture) === null ? fixture : null;
+  return changeOf(fixture) === null && !fixture.entries.some(isAged) ? fixture : null;
 }
 
 /** What the file `path` holds, nothing of what is none or cannot be read. */
