@@ -1434,10 +1434,11 @@ export class GitRepository {
    *
    * `null` is for git to do: nothing was changed. It is the answer for a `filter` attribute on a file to write,
    * `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`, `index.maxPathLen`, a
-   * sparse checkout, a hook `post-index-change`, a submodule, a replaced object, one gone that a partial clone may
-   * fetch, a file marked or in conflict in the index, a split index or one of another version, a repository inside a
-   * folder to write in, and names git refuses or that may be one file on disk (on macOS any name that is not ASCII);
-   * where `root` is below the work tree's top, or not the top the config names; and on Windows.
+   * sparse checkout, a hook `post-index-change`, a submodule that becomes a file, any under `submodule.recurse`, a
+   * replaced object, one gone that a partial clone may fetch, a file marked or in conflict in the index, a split
+   * index or one of another version, a repository inside a folder to write in, and names git refuses or that may be
+   * one file on disk (on macOS any name that is not ASCII); where `root` is below the work tree's top, or not the top
+   * the config names; and on Windows.
    *
    * A file the tree does not have that the system will not delete stays, untracked, and the call goes on, as git's.
    *
