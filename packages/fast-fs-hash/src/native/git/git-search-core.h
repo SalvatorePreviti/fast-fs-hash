@@ -13,7 +13,6 @@
 #include "git/git-diff-core.h"
 #include "git/git-filter-core.h"
 #include "git/git-history-core.h"
-#include "git/git-ignored-core.h"
 #include "git/git-limits.h"
 #include "git/git-lines-core.h"
 #include "git/git-objects-core.h"
@@ -40,7 +39,7 @@
 namespace fast_fs_hash {
 
   struct GitSearchOptions {
-    std::vector<std::string> texts;  // any of them; one of several lines is as many texts, as git takes it
+    std::vector<std::string> texts;  // any of them, each of one line
     bool index = false;  // the index's content alone
     bool untracked = false;
     bool words = false;
@@ -52,36 +51,19 @@ namespace fast_fs_hash {
     std::vector<std::string> pathspecs;  // in place of `folders`
   };
 
-  /** GitIndexTable::expand's `wants`, of every folder. */
-  struct GitIndexEvery {
-    constexpr bool operator()(std::string_view /*folder*/) const noexcept { return true; }
-  };
-
   /** One text to look for in others. */
   class GitSearchText {
    public:
     GitSearchText(std::string_view text, bool ignoreCase, bool words) :
       text_(text), folds_(text.size(), 0), words_(words) {
-      size_t rarest = 0;
-      for (size_t i = 0; i < this->text_.size(); ++i) {
+      for (size_t i = 0; ignoreCase && i < this->text_.size(); ++i) {
         const auto low = static_cast<char>(this->text_[i] | 0x20);
-        if (ignoreCase && low >= 'a' && low <= 'z') {
+        if (low >= 'a' && low <= 'z') {
           this->text_[i] = low;
           this->folds_[i] = 0x20;
         }
-        // Source text's bytes, the most frequent first: one that is not among them is rare
-        static constexpr std::string_view FREQUENT =
-          " etaoinsrlcdu.mphfgbyvwk(){}=,;:'\"/-_TSxACEIPDFRMLNBOGqzjUVHXWKYZJQ";
-        const size_t rarity = FREQUENT.find(this->text_[i]);  // npos the rarest
-        if (i == 0 || rarity > rarest) {
-          rarest = rarity;
-          this->one_ = i;
-        }
       }
-      this->two_ = this->one_ == 0 && !this->text_.empty() ? this->text_.size() - 1 : 0;
     }
-
-    size_t size() const noexcept { return this->text_.size(); }
 
     /** Whether `text` holds it. `begins`, `ends`: whether `text` does with the file's; else what a word there touches
      *  is not known, and it is not found. */
@@ -95,17 +77,17 @@ namespace fast_fs_hash {
       }
       const auto * const bytes = reinterpret_cast<const uint8_t *>(text.data());
       const size_t starts = text.size() - length + 1;
-      const auto one = static_cast<uint8_t>(this->text_[this->one_]);
-      const auto two = static_cast<uint8_t>(this->text_[this->two_]);
-      const uint8_t foldOne = this->folds_[this->one_];
-      const uint8_t foldTwo = this->folds_[this->two_];
+      const auto first = static_cast<uint8_t>(this->text_.front());
+      const auto last = static_cast<uint8_t>(this->text_.back());
+      const auto foldFirst = static_cast<uint8_t>(this->folds_.front());
+      const auto foldLast = static_cast<uint8_t>(this->folds_.back());
       size_t at = 0;
       for (; at + BLOCK <= starts; at += BLOCK) {
-        const uint8_t * const ones = bytes + at + this->one_;
-        const uint8_t * const twos = bytes + at + this->two_;
+        const uint8_t * const starting = bytes + at;
+        const uint8_t * const ending = starting + length - 1;
         uint8_t any = 0;
         for (size_t i = 0; i < BLOCK; ++i) {  // vectorized
-          any |= static_cast<uint8_t>(((ones[i] | foldOne) == one) & ((twos[i] | foldTwo) == two));
+          any |= static_cast<uint8_t>(((starting[i] | foldFirst) == first) & ((ending[i] | foldLast) == last));
         }
         if (any != 0 && this->among_(text, at, at + BLOCK, begins, ends)) {
           return true;
@@ -148,14 +130,12 @@ namespace fast_fs_hash {
     std::string text_;
     std::vector<char> folds_;  // the bit a byte's case is told by, where it does not count; else 0
     bool words_;
-    size_t one_ = 0;  // its rarest byte, and another: looked for before the rest
-    size_t two_ = 0;
   };
 
   /** One call's search. */
   class GitSearch : NonCopyable {
    public:
-    /** Some of files_. */
+    /** Some of files_; none: all are to be shared out. */
     struct Task {
       uint32_t low = 0;
       uint32_t high = 0;
@@ -166,10 +146,7 @@ namespace fast_fs_hash {
 
     /** The names into `out`, each ended by NUL, in git's order; false where only git can tell, or once stopped. */
     bool run(std::string & out) {
-      if (!this->texts_() || !this->open_() || !this->list_()) {
-        return false;
-      }
-      if (!this->search_() || !this->judgeBinary_()) {
+      if (!this->texts_() || !this->open_() || !this->list_() || !this->search_() || !this->judgeBinary_()) {
         return false;
       }
       std::vector<std::string_view> found;
@@ -177,9 +154,6 @@ namespace fast_fs_hash {
         if (file.found == Found::YES) {
           found.push_back(file.name);
         }
-      }
-      if (this->options_.untracked && !this->dropIgnored_(found)) {
-        return false;
       }
       std::ranges::sort(found);
       for (const std::string_view name : found) {
@@ -191,20 +165,18 @@ namespace fast_fs_hash {
     /** The crew's. */
     void visit(const Task & task, int thread) noexcept {
       const GitDamageScope scope(this->damage_);  // a helper thread's reads report to the call
-      if (task.high - task.low > FILES_AT_ONCE) {
+      if (task.high == 0) {
         std::vector<Task> tasks;
-        for (uint32_t low = task.low; low < task.high; low += FILES_AT_ONCE) {
-          tasks.push_back({.low = low, .high = std::min(low + FILES_AT_ONCE, task.high)});
+        const auto count = static_cast<uint32_t>(this->files_.size());
+        for (uint32_t low = 0; low < count; low += FILES_AT_ONCE) {
+          tasks.push_back({.low = low, .high = std::min(low + FILES_AT_ONCE, count)});
         }
         this->crew_->push(tasks);
         return;
       }
-      std::optional<Reader> & reader = this->readers_[static_cast<size_t>(thread)];
-      if (!reader) {
-        reader.emplace(*this);
-      }
+      Reader & reader = this->reader_(thread);
       for (uint32_t i = task.low; i < task.high && !this->failed_.load(std::memory_order_relaxed); ++i) {
-        if (this->stopped_() || !this->searchFile_(*reader, this->files_[i])) {
+        if (this->stopped_() || !this->searchFile_(reader, this->files_[i])) {
           this->failed_.store(true, std::memory_order_relaxed);
         }
       }
@@ -256,6 +228,11 @@ namespace fast_fs_hash {
       std::string piece;
     };
 
+    Reader & reader_(int thread) {
+      std::optional<Reader> & reader = this->readers_[static_cast<size_t>(thread)];
+      return reader ? *reader : reader.emplace(*this);
+    }
+
     const GitSettings & settings_() const noexcept { return *this->objects_.settings; }
 
     bool stopped_() const noexcept { return this->options_.stop != nullptr && *this->options_.stop != 0; }
@@ -266,16 +243,8 @@ namespace fast_fs_hash {
         if (this->options_.ignoreCase && !git_is_ascii_(text)) {
           return false;
         }
-        for (size_t at = 0;;) {
-          const size_t end = std::min(text.find('\n', at), text.size());
-          const std::string_view line = std::string_view(text).substr(at, end - at);
-          this->sought_.emplace_back(line, this->options_.ignoreCase, this->options_.words);
-          this->longest_ = std::max(this->longest_, line.size());
-          if (end == text.size()) {
-            break;
-          }
-          at = end + 1;
-        }
+        this->sought_.emplace_back(text, this->options_.ignoreCase, this->options_.words);
+        this->longest_ = std::max(this->longest_, text.size());
       }
       return true;
     }
@@ -296,7 +265,10 @@ namespace fast_fs_hash {
         return false;
       }
       GitIndexObjects objects(this->objects_);
-      if (!(indexed ? objects.expand(this->objects_.index, GitIndexEvery{})
+      const auto every = [](std::string_view /*folder*/) {
+        return true;
+      };
+      if (!(indexed ? objects.expand(this->objects_.index, every)
                     : objects.expand(this->objects_.index, GitFoldersOnDisk{settings->top}))) {
         return false;
       }
@@ -333,7 +305,7 @@ namespace fast_fs_hash {
           continue;
         }
         if (gitlink) {
-          if (this->recurses_() || (this->options_.untracked && this->walked_(name))) {
+          if (this->recurses_()) {
             return false;
           }
         } else if (entry.stage == 0) {
@@ -362,29 +334,15 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Whether git, walking the disk, goes on into the submodule `name`: files are there, and no repository. */
-    bool walked_(std::string_view name) const {
-      bool files = false;
-      bool repository = false;
-      const std::string folder = watch_below_prefix(this->settings_().top).append(name);
-      git_list_names_(folder, [&](std::string_view entry) {
-        repository = repository || entry == ".git";
-        files = files || (entry != "." && entry != "..");
-      });
-      return files && !repository;
-    }
-
     /** Whether git searches the submodules too: submodule.recurse, by the last one set. */
-    bool recurses_() {
-      if (!this->recursing_) {
-        this->recursing_ = false;
-        for (const auto & [key, value] : this->settings_().entries.list) {
-          if (key == "submodule.recurse") {
-            this->recursing_ = git_config_truth_(value).value_or(true);  // git fails on what is no truth
-          }
+    bool recurses_() const {
+      bool recurses = false;
+      for (const auto & [key, value] : this->settings_().entries.list) {
+        if (key == "submodule.recurse") {
+          recurses = git_config_truth_(value).value_or(true);  // git fails on what is no truth
         }
       }
-      return *this->recursing_;
+      return recurses;
     }
 
     /** Searches files_; false where one only git can tell, or once stopped. */
@@ -393,19 +351,15 @@ namespace fast_fs_hash {
         return true;
       }
       GitObjectStore & store = *this->objects_.store;
-      const auto tracked = std::ranges::find_if(this->files_, [](const File & file) {
-        return file.entry != nullptr;
-      });
-      if (this->bases_ == nullptr) {
-        if (GitObject first; tracked != this->files_.end() && store.plain()) {
-          store.readSize(tracked->entry->oid, first);  // lists the packs
-          this->packs_ = store.packSet();
-        }
-        this->bases_ = store.bases();
-        this->bases_->share();
+      const GitIndexTable::Entry * const tracked = this->files_.front().entry;  // before the untracked ones
+      if (GitObject first; tracked != nullptr && store.plain()) {
+        store.readSize(tracked->oid, first);  // lists the packs
+        this->packs_ = store.packSet();
       }
+      this->bases_ = store.bases();
+      this->bases_->share();
       this->crew_ = new Crew(this->pool_, *this);  // gone with its last thread
-      this->crew_->run({Task{.low = 0, .high = static_cast<uint32_t>(this->files_.size())}});
+      this->crew_->run({Task{}});
       return !this->failed_.load(std::memory_order_relaxed);
     }
 
@@ -419,14 +373,12 @@ namespace fast_fs_hash {
       std::optional<GitIndexEntry> entry;
       if (file.entry != nullptr && file.entry->stage == 0) {
         entry = this->objects_.index.fields(*file.entry);
-        if (!this->options_.untracked) {  // else git walks the disk, whatever the index marks
-          const std::string name(file.name);
-          if (reader.judge.unchecked.skipped(name, *entry)) {
-            return true;
-          }
-          if (reader.judge.unchecked.holds(name, *entry)) {
-            return this->searchBlob_(reader, file, nullptr);
-          }
+        const std::string name(file.name);
+        if (reader.judge.unchecked.skipped(name, *entry)) {
+          return true;
+        }
+        if (reader.judge.unchecked.holds(name, *entry)) {
+          return this->searchBlob_(reader, file, nullptr);
         }
       }
       GitWorkStat st;
@@ -510,64 +462,37 @@ namespace fast_fs_hash {
       return found ? Found::YES : Found::NO;
     }
 
-    /** Without the binary ones: what each file's `diff` attribute makes of it, asked where it matters. Those it calls
-     *  text whatever they hold are searched after the others. */
+    /** Without the binary ones: what each file's `diff` attribute makes of it, asked where it matters. The few it calls
+     *  text whatever they hold are searched here. */
     bool judgeBinary_() {
       if (this->options_.binary) {
         return true;
       }
-      std::erase_if(this->files_, [](const File & file) {
-        return file.found == Found::NO;
-      });
+      std::vector<File *> asked;
       std::vector<std::string> names;
-      names.reserve(this->files_.size());
-      for (const File & file : this->files_) {
-        names.emplace_back(file.name);
+      for (File & file : this->files_) {
+        if (file.found != Found::NO) {
+          asked.push_back(&file);
+          names.emplace_back(file.name);
+        }
       }
       const GitDiffOptions options{.side = this->options_.index ? GitDiffSide::INDEX : GitDiffSide::WORK_TREE};
       const std::vector<GitDiffDriver> drivers = git_diff_drivers_(this->repository_, this->objects_, options, names);
-      std::vector<File> sure;
-      std::vector<File> denied;
-      for (size_t i = 0; i < this->files_.size(); ++i) {
-        File & file = this->files_[i];
+      for (size_t i = 0; i < asked.size(); ++i) {
+        File & file = *asked[i];
         const Content content = drivers[i].binary;
-        if (content == Content::UNKNOWN) {
+        if (content == Content::UNKNOWN || this->stopped_()) {
           return false;
         }
-        if (file.found == Found::YES && content != Content::BINARY) {
-          sure.push_back(file);
-        } else if (file.found == Found::BINARY && content == Content::TEXT) {
+        if (content == Content::BINARY || (file.found == Found::BINARY && content != Content::TEXT)) {
+          file.found = Found::NO;
+        } else if (file.found == Found::BINARY) {
           file.text = true;
-          denied.push_back(file);
+          if (!this->searchFile_(this->reader_(0), file)) {
+            return false;
+          }
         }
       }
-      this->files_ = std::move(denied);
-      const bool told = this->search_();
-      this->files_.insert(this->files_.end(), sure.begin(), sure.end());
-      return told;
-    }
-
-    /** Takes out of `found` the tracked files an ignore rule matches: with the untracked ones git walks the disk, and
-     *  passes them over. False where only git can tell. */
-    bool dropIgnored_(std::vector<std::string_view> & found) {
-      const std::string top = watch_below_prefix(this->settings_().spelled);
-      std::vector<std::string> paths;
-      paths.reserve(found.size());
-      for (const std::string_view name : found) {
-        paths.push_back(std::string(top).append(name));
-      }
-      std::vector<uint8_t> codes;
-      git_ignored_run(this->repository_, std::move(paths), codes);
-      size_t kept = 0;
-      for (size_t i = 0; i < found.size(); ++i) {
-        if (codes[i] == GIT_IGNORED_UNKNOWN) {
-          return false;
-        }
-        if (codes[i] == GIT_IGNORED_NO) {
-          found[kept++] = found[i];
-        }
-      }
-      found.resize(kept);
       return true;
     }
 
@@ -582,7 +507,6 @@ namespace fast_fs_hash {
     size_t longest_ = 0;
     std::string untracked_;  // the names of those in files_
     std::vector<File> files_;
-    std::optional<bool> recursing_;
     std::shared_ptr<const GitPackSet> packs_;  // null: each object is the store's to read
     std::shared_ptr<GitPackBases> bases_;
     std::mutex storeLock_;

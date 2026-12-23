@@ -306,10 +306,10 @@ function namesRefusal(key: "folders" | "pathspecs" | "untracked"): TypeError {
   return new TypeError(`expected ${key} to be an array of ${key === "pathspecs" ? key : "names"}`);
 }
 
-/** The texts of a search, each element read once and checked: none, or one of another type, would find nothing. */
+/** The lines of a search's texts, each element read once and checked: none, or one of another type, finds nothing. */
 function textsOf(value: string | readonly string[]): readonly string[] {
   if (typeof value === "string") {
-    return [value];
+    return value.split("\n");
   }
   const texts: string[] = [];
   for (let i = 0; Array.isArray(value) && i < value.length; ++i) {
@@ -317,7 +317,7 @@ function textsOf(value: string | readonly string[]): readonly string[] {
     if (typeof text !== "string") {
       throw new TypeError("search: a text must be a string");
     }
-    texts.push(text);
+    texts.push(...text.split("\n"));
   }
   if (texts.length === 0) {
     throw new TypeError("search: expected a text, or an array of one or more");
@@ -836,11 +836,10 @@ export class GitRepository {
    *
    * `null` where only git can tell: with `ignoreCase`, for a text that is not ASCII, whose case git folds by its
    * locale (an ASCII one matches by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign for a `k` too);
-   * where `submodule.recurse` has git search a submodule asked for, or `untracked` the files of one with
-   * no `.git` there; without `binary`, for a file whose `diff` attribute cannot be told; for `index` with
-   * `untracked`, which git refuses; with no work tree, but for `index`; where an object to read is missing; and where
-   * {@link tracked}, or with `untracked` {@link untracked} or {@link isIgnored}, has no answer. A pathspec by `attr:`
-   * has none here.
+   * where `submodule.recurse` has git search a submodule asked for; without `binary`, for a file whose `diff`
+   * attribute cannot be told; for `index` with `untracked`, which git refuses; with no work tree, but for `index`;
+   * where an object to read is missing; and where {@link tracked}, or with `untracked` {@link untracked}, has no
+   * answer. A pathspec by `attr:` has none here.
    * @throws TypeError when `texts` is no string, nor an array of one or more; when both `folders` and `pathspecs` are
    *   given. The reason of `signal`, once it aborts.
    */

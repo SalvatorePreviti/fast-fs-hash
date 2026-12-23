@@ -160,8 +160,8 @@ export interface GitTrackedOptions {
 export interface GitSearchOptions {
   /** `--cached`: what the index holds, in place of the work tree's files. Not beside `untracked`. Default `false`. */
   index?: boolean | undefined;
-  /** `--untracked`: the untracked files too, by git's ignore rules, which here leave out a tracked file they match as
-   *  well; every file is read as it is on disk, whatever the index marks. Default `false`. */
+  /** `--untracked`: the untracked files too, as {@link GitRepository.untracked} lists them. The tracked ones are those
+   *  named without it, where git leaves out the ones an ignore rule matches. Default `false`. */
   untracked?: boolean | undefined;
   /** `-w`: only as whole words, with no ASCII letter, digit or `_` right before or after. Default `false`. */
   words?: boolean | undefined;

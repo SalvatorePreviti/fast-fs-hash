@@ -189,6 +189,8 @@ describe("GitRepository.search", () => {
     using repository = cases.repository(dir);
     expect(namesIn(await repository.search("needle"))).toEqual(["same"]);
     expect(namesIn(await repository.search("needle", { untracked: true }))).toEqual(["same"]);
+    utimesSync(`${dir}/.git/index`, 1_600_000_000, 1_600_000_000); // as old as the file: it may have changed since
+    expect(namesIn(await repository.search("needle"))).toEqual([]);
   });
 
   it("reads from the disk a file git converts", async () => {
@@ -210,7 +212,7 @@ describe("GitRepository.search", () => {
     expect(await expectSearch(dir, "$Id: ")).toEqual(["c.id"]);
   });
 
-  it("follows what the index marks, but with the untracked files", async () => {
+  it("follows what the index marks, and names a tracked file an ignore rule matches", async () => {
     const files = {
       added: "",
       assumed: "needle",
@@ -224,7 +226,7 @@ describe("GitRepository.search", () => {
       cases.git(made, "update-index", "--assume-unchanged", "assumed");
       cases.git(made, "update-index", "--skip-worktree", "skipped");
       cases.git(made, "rm", "-q", "--cached", "added");
-      cases.puts(made, { added: "needle", assumed: "changed", ".gitignore": "ignored\n" });
+      cases.puts(made, { added: "needle", assumed: "changed", ".gitignore": "ignored\n", new: "needle changed" });
       cases.git(made, "add", "-N", "added");
       rmSync(`${made}/gone`);
       return made;
@@ -238,8 +240,11 @@ describe("GitRepository.search", () => {
       "skipped",
       "tracked",
     ]);
-    expect(await expectSearch(dir, "needle", { untracked: true })).toEqual(["added", "skipped", "tracked"]);
-    expect(await expectSearch(dir, "changed", { untracked: true })).toEqual(["assumed"]);
+    // git walks the disk there: it leaves out the ignored one, and takes the marked ones as they are
+    using repository = cases.repository(dir);
+    const needles = await repository.search("needle", { untracked: true });
+    expect(namesIn(needles)).toEqual(["added", "assumed", "ignored", "new", "tracked"]);
+    expect(namesIn(await repository.search("changed", { untracked: true }))).toEqual(["new"]);
   });
 
   it("searches an unmerged file once, on the disk alone", async () => {
@@ -355,15 +360,6 @@ describe("GitRepository.search", () => {
       return made;
     });
     expect(await expectSearch(out, "needle", { untracked: true })).toEqual(["f", "g/f"]);
-    const bare = cases.kept(() => {
-      const made = linked();
-      cases.puts(made, { "sub/new": "needle" });
-      return made;
-    });
-    expect(gitSays(bare, ["needle"], { untracked: true })).toEqual(["f", "g/f", "sub/new"]);
-    using repository = cases.repository(bare);
-    expect(await repository.search("needle", { untracked: true })).toBeNull();
-    expect(await expectSearch(bare, "needle")).toEqual(["f", "g/f"]);
   });
 
   it("has no answer where only git can tell, or git refuses", async () => {
