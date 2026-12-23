@@ -219,13 +219,11 @@ namespace fast_fs_hash {
     /** What the merge has under a name; false where only git can tell. */
     bool settle_(Folder & folder, std::string_view name, const Item & base, const Item & ours, const Item & theirs) {
       if (this->same_(ours, theirs)) {
-        if (ours.mode == 0) {
-          std::string path = folder.path + std::string(name);
-          if (base.isFolder()) {
-            this->bothLackBelow_.push_back(std::move(path) + "/");
-          } else {
-            this->bothLack_.insert(std::move(path));
-          }
+        // A file neither has any longer may be under another name on one side
+        if (base.isFolder() && !this->same_(ours, base)) {
+          this->alikeBelow_.push_back(folder.path + std::string(name) + "/");
+        } else if (base.isFile() && !ours.isFile()) {
+          this->bothLack_.insert(folder.path + std::string(name));
         }
         return take_(folder, name, ours);
       }
@@ -293,7 +291,7 @@ namespace fast_fs_hash {
      *  the other side did not leave as it was, none onto a file both sides added. False too where only git can tell. */
     bool unrenamed_(const Oid & base, Which which, const Oid & side) {
       const Names & deleted = this->deleted_[which];
-      const bool sources = !deleted.empty() || !this->bothLack_.empty() || !this->bothLackBelow_.empty();
+      const bool sources = !deleted.empty() || !this->bothLack_.empty() || !this->alikeBelow_.empty();
       if (!sources && this->added_.empty()) {
         return true;
       }
@@ -306,7 +304,7 @@ namespace fast_fs_hash {
       }
       const auto isSource = [&](const std::string & name) {
         return deleted.contains(name) || this->bothLack_.contains(name) ||
-          std::ranges::any_of(this->bothLackBelow_, [&name](const std::string & folder) {
+          std::ranges::any_of(this->alikeBelow_, [&name](const std::string & folder) {
                  return name.starts_with(folder);
                });
       };
@@ -500,7 +498,7 @@ namespace fast_fs_hash {
     std::deque<Text> texts_;
     Names deleted_[3];  // by OURS and THEIRS: the files deleted there and changed on the other side
     Names bothLack_;  // the files both sides deleted
-    std::vector<std::string> bothLackBelow_;  // the folders both deleted, a `/` at their end
+    std::vector<std::string> alikeBelow_;  // the folders both changed or deleted alike, a `/` at their end
     Names added_;  // the files both added
   };
 

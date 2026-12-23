@@ -63,6 +63,11 @@ const ANSWERED: Readonly<Record<string, Merge>> = {
     { f: "1", "a/b/y": "2" },
   ],
   "everything deleted by the two together": [{ x: "1", y: "2" }, { x: "1" }, { y: "2" }],
+  "a folder changed alike by both, a file of it deleted": [
+    { "d/f": TEXT, "d/g": "1", h: "1" },
+    { "d/g": "1", n: OTHER, h: "1" },
+    { "d/g": "1", h: "2" },
+  ],
   "a file deleted by both": [{ f: "1", g: TEXT }, { f: "1", a: "2" }, { f: "3" }],
   "a folder deleted by both": [{ f: "1", "d/g": TEXT }, { f: "1", a: "2" }, { f: "3" }],
   "a mode changed by one, the text by the other": [{ f: TEXT }, { f: [EXEC, TEXT] }, { f: OURS }],
@@ -115,6 +120,16 @@ const NULLS: Readonly<Record<string, Merge>> = {
   "a file renamed by them and changed by us": [{ f: TEXT }, { f: OURS }, { "d/n": NEARLY }],
   "a file renamed by one and deleted by the other": [{ f: TEXT, g: "1" }, { n: TEXT, g: "1" }, { g: "1" }],
   "a folder moved by one and deleted by the other": [{ "d/f": TEXT, g: "1" }, { "e/f": TEXT, g: "1" }, { g: "1" }],
+  "a file renamed by one, its folder changed alike by both": [
+    { "d/f": TEXT, "d/g": "1", h: "1" },
+    { "d/g": "1", n: TEXT, h: "1" },
+    { "d/g": "1", h: "2" },
+  ],
+  "a file renamed by one, a folder in its place on both": [
+    { f: TEXT, h: "1" },
+    { "f/in": "1", n: TEXT, h: "1" },
+    { "f/in": "1", h: "2" },
+  ],
   "a file renamed onto one the other added": [
     { f: TEXT, g: "1" },
     { n: NEARLY, g: "1" },
