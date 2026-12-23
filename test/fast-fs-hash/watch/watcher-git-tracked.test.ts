@@ -6,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -388,6 +389,46 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
       below: ["update sub/gen/s.ts"],
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "watches the tracked files a link leads the root to under the root as spelled, beside those of the repository's own root",
+    async () => {
+      const dir = ignoringRepo();
+      mkdirSync(join(dir, "sub", "gen"), { recursive: true });
+      writeFileSync(join(dir, "sub", "gen", "s.ts"), "1");
+      git(dir, "add", "-f", "sub/gen/s.ts");
+      const folder = join(TMP_DIR, "links");
+      mkdirSync(folder);
+      symlinkSync(join(dir, "sub"), join(folder, "sub"));
+      const alone = await started(folder, { backend, paths: join(folder, "sub"), gitTracked: true });
+      const both = await started(folder, { backend, paths: [dir, join(folder, "sub")], gitTracked: true });
+      const own = `${relative(folder, dir)}/`;
+      const step = async (change: () => void) => {
+        change();
+        return { alone: await alone.events(), both: await both.events() };
+      };
+
+      const steps = [
+        await step(() => {
+          writeFileSync(join(dir, "gen", "t.ts"), "2");
+          writeFileSync(join(dir, "sub", "gen", "s.ts"), "2");
+          writeFileSync(join(dir, "sub", "gen", "u.ts"), "1");
+        }),
+        await step(() => git(dir, "add", "-f", "sub/gen/u.ts")),
+        await step(() => git(dir, "rm", "-q", "--cached", "-f", "sub/gen/s.ts")),
+      ];
+
+      expect(git(join(folder, "sub"), "ls-files", "-ci", "--exclude-standard")).toBe("gen/u.ts");
+      expect(steps).toEqual([
+        {
+          alone: ["update sub/gen/s.ts"],
+          both: ["update sub/gen/s.ts", `update ${own}gen/t.ts`, `update ${own}sub/gen/s.ts`].sort(),
+        },
+        { alone: ["create sub/gen/u.ts"], both: [`create ${own}sub/gen/u.ts`, "create sub/gen/u.ts"].sort() },
+        { alone: ["delete sub/gen/s.ts"], both: [`delete ${own}sub/gen/s.ts`, "delete sub/gen/s.ts"].sort() },
+      ]);
+    },
+  );
 
   it("reports at start a tracked file git's rules ignore that changed since `since` or since a snapshot", async () => {
     const dir = ignoringRepo();

@@ -342,14 +342,43 @@ namespace fast_fs_hash {
     FSH_FORCE_INLINE bool empty() const noexcept { return this->patterns.empty(); }
   };
 
-  /** One git ignore file in a path's chain: its rules (null: none, still marking a work tree; held, so a file the
-   *  cache forgets meanwhile stays readable) match a path from `base` (where a name below its folder starts:
-   * watch_below_len); `top`: the length of its work tree's top folder; `fold`: that tree's core.ignoreCase. */
+  /** The lines `of` a folder above the one a link leads a root to: `lead`, the way from there to the root's folder,
+   *  stands in front of each path judged. */
+  struct LedIgnoreRules : IgnoreRules {
+    std::shared_ptr<const IgnoreRules> of;
+    std::string lead;
+
+    LedIgnoreRules(std::shared_ptr<const IgnoreRules> rules, std::string way) :
+      of(std::move(rules)), lead(std::move(way)) {
+      this->hasDirOnly = this->of->hasDirOnly;
+      this->hasAnchored = true;
+    }
+
+    int verdict(const char * rel, bool isDir, bool fold) const {
+      thread_local std::string path;
+      path = this->lead;
+      path += rel;
+      return this->of->verdict(path.c_str(), isDir, fold);
+    }
+  };
+
+  /** One git ignore file in a path's chain. */
   struct GitFrame {
-    std::shared_ptr<const IgnoreRules> rules;
-    uint32_t base;
-    uint32_t top;
-    bool fold;
+    std::shared_ptr<const IgnoreRules>
+      rules;  // null: none, still marking a work tree; held past the cache's forgetting
+    uint32_t base;  // where a name below its folder starts: watch_below_len
+    uint32_t top;  // the length of its work tree's top folder, or of the root a link leads into the tree
+    bool fold;  // that tree's core.ignoreCase
+    bool led = false;  // the rules are LedIgnoreRules
+
+    int verdict(const char * path, bool isDir, bool fold) const noexcept {
+      const IgnoreRules * rules = this->rules.get();
+      if (rules == nullptr) {
+        return 0;
+      }
+      return this->led ? static_cast<const LedIgnoreRules *>(rules)->verdict(path + this->base, isDir, fold)
+                       : rules->verdict(path + this->base, isDir, fold);
+    }
   };
 
   class GitWatchTrees;
@@ -451,7 +480,7 @@ namespace fast_fs_hash {
         }
       }
       for (size_t k = gitCount; k-- > 0;) {
-        const int result = git[k].rules ? git[k].rules->verdict(path + git[k].base, isDir, fold) : 0;
+        const int result = git[k].verdict(path, isDir, fold);
         if (result != 0) {
           return result > 0;
         }
