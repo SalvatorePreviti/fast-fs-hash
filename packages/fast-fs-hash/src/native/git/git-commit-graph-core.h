@@ -1,6 +1,6 @@
 /**
  * git-commit-graph-core.h — git's commit-graph (gitformat-commit-graph(5)), one file or a chain of them, read in place:
- * each commit's parents, time and generation by its position.
+ * each commit's tree, parents, time and generation by its position.
  */
 
 #ifndef _FAST_FS_HASH_GIT_COMMIT_GRAPH_CORE_H
@@ -77,6 +77,11 @@ namespace fast_fs_hash {
     const uint8_t * id(uint32_t position) const noexcept {
       const Layer & layer = this->layerOf_(position);
       return layer.names + (static_cast<size_t>(position - layer.first) * this->oidSize_);
+    }
+
+    /** The id of its tree. */
+    const uint8_t * tree(uint32_t position) const noexcept {
+      return this->rowOf_(this->layerOf_(position), position) - this->oidSize_;
     }
 
     /** The committer's time, as many of its bits as the file keeps: what git orders by. */

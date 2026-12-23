@@ -315,7 +315,12 @@ export type NativeGitLog = [
   boundary: boolean,
   /** 0, the ids alone, a line each; 1, each commit's changed names too, as logRecordsOf reads them; 2, with renames. */
   names: number,
+  /** The fields beside those, the sum of 1, the parents; 2, the tree; 4, the time: 0, a Buffer answers. */
+  fields: number,
 ];
+/** `inside`: how many commits come before the boundary's. Of each commit, `numbers`: how many parents, its time in
+ *  seconds; `ids`, a line each: its own, its tree's, its parents'; `files`: what `names` alone gives. */
+export type NativeGitLogColumns = readonly [inside: number, numbers: Float64Array, ids: Buffer, files: Buffer | null];
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
  *  `types`/`dirs` are parallel to `paths`; `WatchEvent` objects are built lazily
@@ -824,8 +829,8 @@ export interface BindingExportNative {
   gitAheadBehind(this: void, ...args: NativeGitHistoryPair): Promise<Buffer | null>;
   gitAheadBehindSync(this: void, ...args: NativeGitHistoryPair): Buffer | null;
   /** An id a line. */
-  gitLog(this: void, ...args: NativeGitLog): Promise<Buffer | null>;
-  gitLogSync(this: void, ...args: NativeGitLog): Buffer | null;
+  gitLog(this: void, ...args: NativeGitLog): Promise<Buffer | NativeGitLogColumns | null>;
+  gitLogSync(this: void, ...args: NativeGitLog): Buffer | NativeGitLogColumns | null;
   /** The lines of gitRefList. */
   gitMergedInto(
     this: void,

@@ -58,6 +58,21 @@ function named(dir: string, ...args: string[]) {
   return records;
 }
 
+/** What git log tells of the parents, the tree and the time of the commits `args` ask for. */
+const shown = (dir: string, ...args: string[]) =>
+  git.lines(dir, "log", "--format=%m%H,%P,%T,%ct", ...args).map((line) => {
+    const [marked, parents, tree, time] = line.split(",");
+    return {
+      id: marked!.slice(1),
+      boundary: marked!.startsWith("-"),
+      parents: parents!.split(" ").filter(Boolean),
+      tree: tree!,
+      commitTime: Number(time) * 1000,
+    };
+  });
+
+const SHOWN = ["parents", "tree", "commitTime"] as const;
+
 const sorted = (ids: readonly string[]) => [...ids].sort();
 
 /** What git tells of two commits; its full walks, as its ranges guess under skewed clocks. */
@@ -431,6 +446,8 @@ describe("GitRepository.log", () => {
         expect(git.open(dir).logSync({ maxParents }), `${maxParents}`).toEqual(expected);
         const records = named(dir, `--max-parents=${maxParents}`);
         expect(git.open(dir).logRecordsSync({ maxParents }), `${maxParents}`).toEqual(records);
+        const told = shown(dir, `--max-parents=${maxParents}`);
+        expect(git.open(dir).logRecordsSync({ maxParents, fields: SHOWN }), `${maxParents}`).toEqual(told);
         return expected;
       });
     const counted = () => keepAnswers(async () => count());
@@ -832,6 +849,15 @@ describe("GitRepository.logRecords", () => {
     expect(repository.logRecordsSync({ limit: 0 })).toEqual([]);
     expect(repository.logRecordsSync({ from: "none" })).toBeNull();
 
+    // The files beside other fields, in any order asked
+    const both = shown(dir, "--boundary", "^HEAD~3", "HEAD").map(({ id, tree, boundary }, i) => {
+      return { id, boundary, tree, files: bounded![i]!.files };
+    });
+    expect(repository.logRecordsSync({ not: "HEAD~3", boundary: true, fields: ["files", "tree"] })).toEqual(both);
+    const parents = shown(dir).map((commit) => commit.parents);
+    const renamed = renames.map((commit, i) => ({ ...commit, parents: parents[i] }));
+    expect(await repository.logRecords({ renames: true, fields: ["parents", "files"] })).toEqual(renamed);
+
     // Of git's config the order alone is followed
     const configured = (entries: Record<string, string>) => ({
       ...git.env,
@@ -854,7 +880,48 @@ describe("GitRepository.logRecords", () => {
     for (const refused of ["[log]\nshowRoot = maybe\n", "[diff]\nrenames = foo\n", "[core]\nabbrev = 2\n"]) {
       writeFileSync(config, refused);
       expect(git.ask(dir, ["log", "--name-status"], user), refused).toBeNull();
-      expect(new GitRepository({ root: dir, env: user }).logRecordsSync(), refused).toBeNull();
+      const repository = new GitRepository({ root: dir, env: user });
+      expect(repository.logRecordsSync(), refused).toBeNull();
+      expect(repository.logRecordsSync({ fields: SHOWN }), refused).toEqual(shown(dir)); // no file compared
+    }
+  });
+});
+
+describe("GitRepository.logRecords with fields", () => {
+  it.each(FORMATS)("gives those asked as git log does, whatever the commit-graph holds, in %s", async (_, formats) => {
+    const dir = generated(8, 4, true, formats).dir;
+    const [all, bounded] = await keepAnswers(async () => [shown(dir, "b299"), shown(dir, "--boundary", "-9", "b299")]);
+    expect(Math.max(...all!.map((commit) => commit.parents.length))).toBeGreaterThan(2);
+    expect(bounded!.filter((commit) => commit.boundary).length).toBeGreaterThan(1);
+    for (const state of Object.keys(STATES)) {
+      putGraphs(dir, state);
+      const repository = git.open(dir);
+      // The second time from what the first kept
+      for (const time of ["first", "second"]) {
+        expect(repository.logRecordsSync({ from: "b299", fields: SHOWN }), `${state}, ${time}`).toEqual(all);
+      }
+      const limited = await git.open(dir).logRecords({ from: "b299", limit: 9, boundary: true, fields: SHOWN });
+      expect(limited, state).toEqual(bounded);
+      for (let asked = 0; asked < 7; ++asked) {
+        const fields = SHOWN.filter((_field, i) => (asked & (1 << i)) !== 0);
+        const some = all!.map((commit) =>
+          Object.fromEntries((["id", "boundary", ...fields] as const).map((key) => [key, commit[key]])),
+        );
+        expect(git.open(dir).logRecordsSync({ from: "b299", fields }), `${state}: ${fields.join(" ")}`).toEqual(some);
+      }
+    }
+    expect(git.open(dir).logRecordsSync({ from: "b299", limit: 0, fields: SHOWN })).toEqual([]);
+    expect(git.open(dir).logRecordsSync({ from: "none", fields: SHOWN })).toBeNull();
+  });
+
+  it("refuses fields that are no list of its own", async () => {
+    const repository = git.open(git.root);
+    const refused = /^logRecords: fields must be an array of parents, tree, commitTime, files$/;
+    for (const fields of ["tree", ["tree", "message"], ["toString"], [undefined], [1], {}]) {
+      // @ts-expect-error deliberate wrong type
+      expect(() => repository.logRecordsSync({ fields }), JSON.stringify(fields)).toThrow(refused);
+      // @ts-expect-error deliberate wrong type
+      await expect(repository.logRecords({ fields }), JSON.stringify(fields)).rejects.toThrow(refused);
     }
   });
 });
@@ -938,6 +1005,7 @@ describe("a history cut or changed", () => {
         const ends = readFileSync(join(root, ".git/shallow"), "latin1").trim().split("\n");
         for (const from of [...heads, ...ends]) {
           expect(git.open(root).logSync({ from }), from).toEqual(git.lines(root, "log", "--format=%H", from));
+          expect(git.open(root).logRecordsSync({ from, fields: SHOWN }), from).toEqual(shown(root, from));
           expect(git.open(root).resolveSync([`${from}^`, `${from}~2`]), from).toEqual(
             ["^", "~2"].map((rest) => git.ask(root, ["rev-parse", "--verify", "-q", from + rest])?.trim() || null),
           );
@@ -974,11 +1042,17 @@ describe("a history cut or changed", () => {
       writeFileSync(grafts, `${ids[2]} ${ids[0]}\n`);
       expect(await lists()).toEqual([ids[2], ids[0]]);
       expect(ask()).toEqual([ids[2], ids[0]]);
+      const grafted = await keepAnswers(async () => shown(dir, "b2"));
+      expect(grafted.map((commit) => commit.parents)).toEqual([[ids[0]], []]);
+      expect(git.open(dir).logRecordsSync({ from: "b2", fields: SHOWN })).toEqual(grafted);
       writeFileSync(grafts, "");
       expect(ask()).toEqual(full);
       git.run(dir, ["replace", ids[1]!, ids[0]!]);
       expect(await lists()).toEqual([ids[2], ids[1]]);
       expect(ask()).toEqual([ids[2], ids[1]]);
+      const told = await keepAnswers(async () => shown(dir, "b2"));
+      expect(told.map((commit) => commit.parents)).toEqual([[ids[1]], []]);
+      expect(git.open(dir).logRecordsSync({ from: "b2", fields: SHOWN })).toEqual(told);
       const plain = { ...git.env, GIT_NO_REPLACE_OBJECTS: "1" };
       await keepAnswers(async () => {
         for (const env of [plain, { ...plain, GIT_REPLACE_REF_BASE: "refs/other/" }]) {
@@ -1117,6 +1191,13 @@ describe("a history cut or changed", () => {
     // the commit-graph has it, by which the walk goes on: b1 is the first given of those to its time
     const byGraph = [...both, { from: "b3", before: 2000 }];
     expect(byGraph.map((options) => outcome(graphed, options))).toEqual([null, null, null, null]);
+    const unread = byGraph.map((options) => git.open(graphed).logRecordsSync({ ...options, fields: SHOWN }));
+    expect(unread.map((commits) => commits?.map((commit) => commit.id))).toEqual([
+      [ids[3], ids[2]],
+      [ids[3], ids[2], gone, ids[0]],
+      [gone],
+      [gone, ids[0]],
+    ]);
     // where a graft names it the parent there is no answer, nor a word of damage
     mkdirSync(join(dir, ".git/info"), { recursive: true });
     writeFileSync(join(dir, ".git/info/grafts"), `${ids[2]} ${gone}\n`);
