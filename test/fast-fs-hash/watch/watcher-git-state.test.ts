@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { gitIs } from "../_git-version";
 import { IN_ONE_TICK } from "../_in-one-tick";
-import { askGitSync, runGit } from "../_run-git";
+import { replayAskGit, replayGit } from "../_replayed-git";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 import { buildRepo, GIT_ENV, git, gitTemplates } from "./_git-repo";
@@ -138,12 +138,12 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(await s.events()).toEqual(["git ."]);
     const oid = git(dir, "rev-parse", ":a.txt");
     // a.txt moved to stage 2 with the same mode and object: the stage alone
-    runGit(dir, ["update-index", "--index-info"], {
+    replayGit(dir, ["update-index", "--index-info"], {
       env: GIT_ENV,
       input: `0 ${"0".repeat(40)}\ta.txt\n100755 ${oid} 2\ta.txt\n`,
     });
     expect(await s.events()).toEqual(["git ."]);
-    runGit(dir, ["update-index", "--index-info"], {
+    replayGit(dir, ["update-index", "--index-info"], {
       env: GIT_ENV,
       input: `0 ${"0".repeat(40)}\ta.txt\n100755 ${oid} 2\tc.txt\n`,
     });
@@ -265,7 +265,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
       expect(await s.events()).toEqual([]);
     }
     const oid = git(dir, "rev-parse", ":dir/ab.txt");
-    runGit(dir, ["update-index", "--index-info"], {
+    replayGit(dir, ["update-index", "--index-info"], {
       env: GIT_ENV,
       input: `0 ${"0".repeat(40)}\tdir/ab.txt\n100644 ${oid} 0\tdir/ac.txt\n`,
     });
@@ -284,7 +284,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
 
   it("watching a linked worktree, reports its own HEAD's moves, not the main work tree's", async () => {
     const dir = repo();
-    const linked = join(TMP_DIR, `l${dirSeq++}`);
+    const linked = join(TMP_DIR, `l${dirSeq++}`, "linked");
     git(dir, "worktree", "add", "-q", "-b", "linked", linked);
     const real = realpathSync(linked);
     const s = await started(real, { backend, paths: real, gitState: true });
@@ -368,7 +368,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
       git(dir, "init", "-q", "-b", "main", "--ref-format=reftable");
       git(dir, "commit", "-q", "--allow-empty", "-m", "a");
       git(dir, "branch", "side2");
-      const linked = join(TMP_DIR, `l${dirSeq++}`);
+      const linked = join(TMP_DIR, `l${dirSeq++}`, "linked");
       git(dir, "worktree", "add", "-q", "-b", "side", linked);
       const real = realpathSync(linked);
       const s = await started(real, { backend, paths: real, gitState: true });
@@ -448,7 +448,7 @@ describe("Watcher gitState: the work tree where git finds it", () => {
     env: Record<string, string | undefined>,
     gitignore: boolean,
   ) {
-    const code = askGitSync(asked, ["rev-parse", "--show-toplevel"], { env }).code;
+    const code = replayAskGit(asked, ["rev-parse", "--show-toplevel"], env).code;
     const s = await started(dir, { paths: root, gitState: true, gitignore, env });
     git(dir, "commit", "-q", "--allow-empty", "-m", "moved");
     return { code, events: (await s.events()).filter((e) => e.startsWith("git ")).length };
@@ -496,15 +496,18 @@ describe("Watcher gitState: the work tree where git finds it", () => {
       GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
     };
     const s = await started(dir, { paths: dir, gitState: true, env });
-    const before = askGitSync(dir, ["rev-parse", "--show-toplevel"], { env }).code;
+    const before = replayAskGit(dir, ["rev-parse", "--show-toplevel"], env).code;
     git(dir, "commit", "-q", "--allow-empty", "-m", "unseen");
     const unseen = await s.events();
     writeFileSync(global, "[safe]\n\tdirectory = *\n");
     await s.events(); // the work tree appears
     git(dir, "commit", "-q", "--allow-empty", "-m", "seen");
 
-    expect([before, unseen, askGitSync(dir, ["rev-parse", "--show-toplevel"], { env }).code, await s.events()]).toEqual(
-      [128, [], 0, ["git ."]],
-    );
+    expect([before, unseen, replayAskGit(dir, ["rev-parse", "--show-toplevel"], env).code, await s.events()]).toEqual([
+      128,
+      [],
+      0,
+      ["git ."],
+    ]);
   });
 });

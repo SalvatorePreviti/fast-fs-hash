@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { watcherStartTaskDone } from "../../../packages/fast-fs-hash/src/watch/Watcher";
 import { addIndexExtension } from "../_git-index";
-import { runGit } from "../_run-git";
+import { replayGit } from "../_replayed-git";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 import { renameSync, writeWhole } from "./_fs-steps";
@@ -86,6 +86,16 @@ function buildIgnoring(real: string): void {
 
 /** A copy of buildIgnoring's work tree. */
 const ignoringRepo = (dir = join(TMP_DIR, `r${dirSeq++}`)): string => template("ignoring", buildIgnoring)(dir);
+
+/** Waits until the start task of `w` has ended on its pool thread. `w` is starting still: the loop thread, which has no
+ *  turn meanwhile, takes that end in later. */
+function endStartTask(w: Watcher): void {
+  const until = Date.now() + 5000;
+  while (!watcherStartTaskDone(w) && Date.now() < until) {
+    // it tells of its end alone
+  }
+  expect(watcherStartTaskDone(w)).toBe(true);
+}
 
 describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
   it("reports writes to tracked files git's own rules ignore, a folder's and a file's, and nothing for untracked ones there", async () => {
@@ -250,7 +260,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     git(dir, "add", "-f", "gen/new.ts");
     writeWhole(join(dir, ".gitignore"), "gen/\n*.log\n*.tmp\n", TMP_DIR);
     // The core's own barrier decides the gain, and must not deliver through the pause: nothing comes unasked.
-    await expect(waitFor(() => batches.length !== 0, 1000)).rejects.toThrow("timeout");
+    await expect(waitFor(() => batches.length !== 0, 700)).rejects.toThrow("timeout");
     await w.flush();
     expect(
       batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`)).sort(),
@@ -615,13 +625,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     });
     watchers.push(w);
     const starting = w.start();
-    // Synchronous: the loop thread takes the task's end in only once this returns, so the change below is made while
-    // starting, after the task judged dir's tracked files: finishStart_ alone takes the new targets.
-    const until = Date.now() + 5000;
-    while (!watcherStartTaskDone(w) && Date.now() < until) {
-      // until the start task has ended on its pool thread
-    }
-    expect(watcherStartTaskDone(w)).toBe(true);
+    endStartTask(w); // the change below is made after the task judged dir's tracked files: finishStart_ alone takes it
     w.setPaths(other);
     await starting.flush();
     writeFileSync(join(dir, "gen", "t.ts"), "2");
@@ -707,7 +711,8 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     watchers.push(w);
     const starting = w.start();
     w.add(other);
-    git(dir, "add", "-f", "gen/new.ts"); // after the start task's baseline: a git process outlasts its read
+    endStartTask(w);
+    git(dir, "add", "-f", "gen/new.ts"); // after the start task's baseline
     await starting.flush();
     expect(
       batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`)),
@@ -719,7 +724,8 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
       ignoringRepo(real);
       const blob = git(real, "rev-parse", "HEAD:a.txt");
       const lines = Array.from({ length: 200 }, (_, i) => `100644 ${blob}\tsrc/f${String(i).padStart(3, "0")}\n`);
-      runGit(real, ["update-index", "--index-info"], { env: GIT_ENV, input: lines.join("") }); // with no file on disk
+      // With no file on disk
+      replayGit(real, ["update-index", "--index-info"], { env: GIT_ENV, input: lines.join("") });
       git(real, "update-index", "--split-index");
     })(join(TMP_DIR, `r${dirSeq++}`));
     const s = await started(dir, { backend, paths: dir, gitTracked: true });

@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { afterAll } from "vite-plus/test";
 
-import { runGit } from "../_run-git";
+import { replayGit } from "../_replayed-git";
 
 /** git with no user or system config, a fixed identity. */
 export const GIT_ENV = {
@@ -16,7 +16,7 @@ export const GIT_ENV = {
   GIT_COMMITTER_EMAIL: "t@t",
 };
 
-export const git = (cwd: string, ...args: string[]): string => runGit(cwd, args, { env: GIT_ENV }).toString().trim();
+export const git = (cwd: string, ...args: string[]): string => replayGit(cwd, args, { env: GIT_ENV }).toString().trim();
 
 /** Builds a work tree with one commit of a.txt on branch main in dir. */
 export function buildRepo(dir: string): void {
