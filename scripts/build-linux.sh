@@ -18,13 +18,14 @@ docker run --rm -i -v fast-fs-hash-npm:/root/.npm -v fast-fs-hash-git:/opt/git -
   npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
   npm run build:native
   if [ "$#" -gt 0 ]; then
-    git="/opt/git/$GIT_VERSION"
+    git="/opt/git/$GIT_VERSION-pcre2"  # without it git grep -w takes minutes on a long line
     if [ ! -x "$git/bin/git" ]; then
+      apt-get install -qq -y libpcre2-dev >/dev/null
       mkdir /tmp/git && cd /tmp/git
       curl -fsSLo git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz"
       echo "$GIT_SHA256  git.tar.xz" | sha256sum -c --quiet -
       tar -xf git.tar.xz --strip-components 1
-      make -s -j"$(nproc)" prefix="$git" NO_CURL=1 NO_EXPAT=1 NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 install >/dev/null
+      make -s -j"$(nproc)" prefix="$git" USE_LIBPCRE2=1 NO_CURL=1 NO_EXPAT=1 NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 install >/dev/null
       cd /work
     fi
     npm run build:ts
