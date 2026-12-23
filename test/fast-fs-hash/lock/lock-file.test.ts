@@ -420,28 +420,31 @@ describe.skipIf(NONE)("LockFile", () => {
       const expiring = await locks.lockAll([a, b], { maxHeldMs: 1 });
       const after = [await locks.lock(a), await locks.lock(b)];
       expect([expiring.state, ...after.map((lock) => lock.state)]).toEqual(["expired", "held", "held"]);
-      after[0]?.release();
+      for (const lock of after) {
+        lock.release();
+      }
 
-      // b is still held, so whichever comes first, a is free after
-      const reason = new Error("enough");
-      const abort = new AbortController();
-      const aborted = locks.lockAll([b, a], { signal: abort.signal });
-      const calls: (number | null)[] = [];
-      const busy = [
-        await locks.lockAll([a, b], { timeoutMs: 5, onWait: (pid) => calls.push(pid) }),
-        await locks.lockAll([a, b], { timeoutMs: 0 }),
-      ];
-      abort.abort(reason);
-      await expect(aborted).rejects.toBe(reason);
-      expect([...busy.map((lock) => lock.state), calls, look(a), look(b)]).toEqual([
-        "busy",
-        "busy",
-        [process.pid],
-        FREE,
-        TAKEN,
-      ]);
-      after[1]?.release();
-      expect([(await locks.lockAll([])).state, (await locks.lockAll([a, b])).state]).toEqual(["held", "held"]);
+      for (const [taken, free] of [
+        [a, b],
+        [b, a],
+      ]) {
+        const held = locks.tryLock(taken);
+        const reason = new Error("enough");
+        const abort = new AbortController();
+        const aborted = locks.lockAll([a, b], { signal: abort.signal });
+        abort.abort(reason);
+        await expect(aborted).rejects.toBe(reason);
+        const calls: (number | null)[] = [];
+        const busy = [
+          await locks.lockAll([a, b], { timeoutMs: 5, onWait: (pid) => calls.push(pid) }),
+          await locks.lockAll([a, b], { timeoutMs: 0 }),
+        ];
+        const states = busy.map((lock) => lock.state);
+        expect([...states, calls, look(free), look(taken)]).toEqual(["busy", "busy", [process.pid], FREE, TAKEN]);
+        held.release();
+      }
+      const none = await locks.lockAll([]);
+      expect([none.state, look(a), look(b)]).toEqual(["held", FREE, FREE]);
     });
 
     it("takes them in one order, so that two callers never wait for each other", async () => {
@@ -472,7 +475,9 @@ describe.skipIf(NONE)("LockFile", () => {
     const wait = locks.lock(its);
     const blocked = worker({ block: blocking });
     expect(await message(blocked)).toBe("blocking");
-    await Promise.all([thread.terminate(), blocked.terminate()]);
+    await thread.terminate();
+    await nap(5); // into the native wait, which its message was sent before
+    await blocked.terminate();
     const lock = await wait;
     expect([lock.state, ...held.map((one) => one.state), look(ours)]).toEqual(["held", "held", "held", TAKEN]);
     for (const one of [lock, ...held]) {
