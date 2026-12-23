@@ -829,6 +829,29 @@ describe("the memory a Watcher tells JS of", () => {
 
   it.each(
     // kqueue reads each .gitignore from its folder's descriptor, a copy of its own
+    WATCH_BACKENDS.filter((backend) => (backend === "default" ? DEFAULT_BACKEND : backend) !== "kqueue"),
+  )("is one copy once .git was moved away and back, and told whole (%s)", async (backend) => {
+    const dir = repo();
+    put(`${dir}/sub/.gitignore`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
+    await sleep(100); // as above
+    const w = await watching({ paths: [dir], backend });
+    expect(w.isIgnored(`${dir}/sub/name7`)).toBe(true);
+    const one = await external();
+    renameSync(`${dir}/.git`, `${dir}-git`);
+    onTestFinished(() => rmSync(`${dir}-git`, { recursive: true, force: true }));
+    await w.flush();
+    expect(w.isIgnored(`${dir}/sub/name7`), "no work tree").toBe(false);
+    renameSync(`${dir}-git`, `${dir}/.git`);
+    await w.flush();
+    expect(w.isIgnored(`${dir}/sub/name7`), "a work tree again").toBe(true);
+    await sleep(600); // a root check tells JS of the new work tree
+    near(await external(), one, "the watcher's");
+    expect(keeping(dir).isIgnoredSync([`${dir}/sub/name7`])).toEqual([true]);
+    near(await external(), one, "one copy with the repository's");
+  });
+
+  it.each(
+    // kqueue reads each .gitignore from its folder's descriptor, a copy of its own
     WATCH_BACKENDS.filter((backend) => (backend === "default" ? DEFAULT_BACKEND : backend) !== "kqueue").flatMap(
       (backend) => [["itself", backend] as const, ["a link to it", backend] as const].slice(0, WINDOWS ? 1 : 2),
     ),
