@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1653,8 +1654,11 @@ namespace fast_fs_hash {
     }
 
     /** Asked of `oid` after it did not read: whether git finds it nowhere either. A copy that is there but does not
-     *  read failed the call (git_damaged_); one that missed memory may be there. */
-    bool absent(const uint8_t * oid) { return !this->starved_ && this->real(oid) != nullptr && this->complete(); }
+     *  read failed the call (git_damaged_); one that missed memory, or a file that did not open, may be there. */
+    bool absent(const uint8_t * oid) {
+      const uint8_t * const real = this->real(oid);
+      return !this->starved_ && real != nullptr && !this->unopened_.contains(this->key_(real)) && this->complete();
+    }
 
     /** The objects folders, the repository's own first. */
     std::vector<std::string> folders() const {
@@ -1862,6 +1866,8 @@ namespace fast_fs_hash {
       return this->oidSize_ == 20 ? EMPTY_TREE : EMPTY_TREE_SHA256;
     }
 
+    std::string key_(const uint8_t * oid) const { return {reinterpret_cast<const char *>(oid), this->oidSize_}; }
+
     bool isEmptyTree_(const uint8_t * oid) const noexcept {
       return std::memcmp(oid, this->emptyTree_(), this->oidSize_) == 0;
     }
@@ -1880,6 +1886,7 @@ namespace fast_fs_hash {
       }
       oid = real;
       out.packed = false;
+      this->opens_ = true;
       this->starved_ = this->reader_.inflater() == nullptr;  // of this read alone
       if (this->starved_) [[unlikely]] {
         return false;
@@ -1904,6 +1911,9 @@ namespace fast_fs_hash {
       }
       if (unread.empty()) {
         unread = this->unindexed_();
+      }
+      if (!this->opens_) [[unlikely]] {
+        this->unopened_.insert(this->key_(oid));
       }
       if (!unread.empty() && !this->starved_) [[unlikely]] {
         git_damaged_(unread, oid, this->oidSize_);
@@ -1932,7 +1942,7 @@ namespace fast_fs_hash {
             if (pack.indexDamaged()) {
               return pack.indexPath();
             }
-            this->whole_ = false;
+            this->opens_ = false;
           }
         }
       }
@@ -2132,7 +2142,7 @@ namespace fast_fs_hash {
       }
       this->starved_ = this->starved_ || this->reader_.starved();
       if (pack.data().empty() && !pack.damaged()) [[unlikely]] {
-        this->whole_ = false;  // another git's pack, or one that does not map now: only git can tell what it holds
+        this->opens_ = false;  // another git's pack, or one that does not map now: only git can tell what it holds
       } else if (unread.empty()) [[unlikely]] {
         unread = pack.path();
       }
@@ -2158,7 +2168,7 @@ namespace fast_fs_hash {
           return true;
         }
         if (unmapped) [[unlikely]] {
-          this->whole_ = false;  // one that does not open now: only git can tell what it holds
+          this->opens_ = false;  // one that does not open now: only git can tell what it holds
         } else if (there && unread.empty()) [[unlikely]] {
           unread = std::move(path);  // empty, or not deflated as git writes one
         }
@@ -2270,6 +2280,8 @@ namespace fast_fs_hash {
     bool plain_ = false;  // nothing is replaced, known once readReplacements_ was asked
     bool unreadable_ = false;  // git fails on what is
     bool starved_ = false;  // the last read failed for want of memory: no damage told of it, nor absence
+    bool opens_ = true;  // the last read met no file that did not open
+    std::set<std::string> unopened_;  // key_ of each object that did not read for such a file
     GitReplacements replacements_;
     ReadReplacements readReplacements_;
     std::vector<Folder> folders_;

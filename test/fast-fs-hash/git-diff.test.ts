@@ -1488,6 +1488,43 @@ describe("GitRepository.shortId", () => {
     expect(told).toEqual([[ids[0]!.slice(0, 7), undefined, ids[2]!.slice(0, 7), undefined], null]);
   });
 
+  it.skipIf(isWindows || isRoot)("tells of each of a list what it does alone, one's object not to be opened", () => {
+    const { dir, ids } = cases.copied(
+      cases.kept(() => {
+        const dir = init();
+        const tree = git(dir, ["mktree"], "").toString().trim();
+        const ids: string[] = [];
+        for (const text of ["1", "2", "3"]) {
+          ids.push(line(dir, "commit-tree", tree, "-m", text, ...ids.slice(-1).flatMap((id) => ["-p", id])));
+        }
+        git(dir, ["update-ref", "refs/heads/main", ids[2]!]);
+        return { dir, ids };
+      }),
+    );
+    const [first = "", second = "", head = ""] = ids;
+    chmodSync(join(dir, ".git/objects", head.slice(0, 2), head.slice(2)), 0);
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const told = new Map([
+      ["HEAD~1", undefined], // the one that reads HEAD's commit
+      [first, first],
+      [second.slice(0, 10), second],
+      ["1111111", null],
+      ["HEAD", head],
+    ]);
+    for (const [name, id] of told) {
+      const said = cases.askSync(dir, ["rev-parse", "--short", "--verify", "-q", name], ENV).out.toString().trim();
+      expect([name, id?.slice(0, 7) ?? ""]).toEqual([name, said]);
+      expect([name, repository.shortIdSync(name)]).toEqual([name, id?.slice(0, 7) ?? null]);
+    }
+    for (const names of [[...told.keys()], [...told.keys()].reverse()]) {
+      const ids = names.map((name) => told.get(name));
+      expect(repository.resolveSync(names)).toEqual(ids);
+      expect(repository.shortIdsSync(names)).toEqual(ids.map((id) => id && id.slice(0, 7)));
+      const read = ids.map((id) => (id === head ? undefined : id));
+      expect(repository.readSync(names)!.map((object) => object && object.id)).toEqual(read);
+    }
+  });
+
   describe("in one repository", () => {
     const asked = () =>
       cases.shared("short ids", () => {

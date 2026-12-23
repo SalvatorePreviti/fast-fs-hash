@@ -38,10 +38,6 @@ const ENV: NodeJS.ProcessEnv = {
   GIT_DIR: undefined,
   GIT_WORK_TREE: undefined,
   GIT_INDEX_FILE: undefined,
-  GIT_AUTHOR_NAME: "t",
-  GIT_AUTHOR_EMAIL: "t@t",
-  GIT_COMMITTER_NAME: "t",
-  GIT_COMMITTER_EMAIL: "t@t",
 };
 
 const git = (cwd: string, args: string[], input = "", env = ENV) => runGit(cwd, args, { env, input });
