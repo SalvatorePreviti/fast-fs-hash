@@ -487,6 +487,24 @@ export interface GitNewObject {
   readonly data: Uint8Array;
 }
 
+/** For {@link GitRepository.mergeTree}. */
+export interface GitMergeTreeOptions {
+  /** The commit or tree the merge starts from, as `--merge-base`, in place of the two sides' merge base. */
+  readonly base?: string | undefined;
+  /** As `-X theirs`: where texts conflict, the lines of `theirs`, with no marker and no conflict told. A file deleted
+   *  on one side and changed on the other is still one. */
+  readonly favor?: "theirs" | undefined;
+}
+
+/** The answer of {@link GitRepository.mergeTree}. */
+export interface GitMergedTree {
+  /** The tree's id. */
+  readonly tree: string;
+  /** Each path in conflict once, from the tree's top, in git's order; none: the merge is clean. The tree has such a
+   *  text with its markers, and a file deleted on one side as the other changed it. */
+  readonly conflicts: string[];
+}
+
 /** An entry for {@link GitRepository.writeIndex}. */
 export interface GitNewIndexEntry {
   /** From the work tree's top, `/`-separated. */

@@ -274,6 +274,7 @@ export interface NativeGitInfo {
 export type NativeGitHistoryArgs = [repository: NativeGitRepository];
 
 type NativeGitHistoryPair = [...NativeGitHistoryArgs, left: string, right: string];
+export type NativeGitMergeTree = [...NativeGitHistoryPair, base: string | undefined, favorTheirs: boolean];
 export type NativeGitRevisions = [...NativeGitHistoryArgs, revisions: readonly string[]];
 /** `types`: git's numbers of them, 1 a commit, 2 a tree, 3 a blob, 4 a tag; `bodies`: a body for each. */
 export type NativeGitWriteObjects = [...NativeGitHistoryArgs, types: number[], bodies: Uint8Array[]];
@@ -781,6 +782,9 @@ export interface BindingExportNative {
   /** The ids one after the other, or why they were not all written. */
   gitWriteObjects(this: void, ...args: NativeGitWriteObjects): Promise<string | NativeGitWriteFailure | null>;
   gitWriteObjectsSync(this: void, ...args: NativeGitWriteObjects): string | NativeGitWriteFailure | null;
+  /** The id of the tree, then each path in conflict after a NUL. */
+  gitMergeTree(this: void, ...args: NativeGitMergeTree): Promise<string | NativeGitWriteFailure | null>;
+  gitMergeTreeSync(this: void, ...args: NativeGitMergeTree): string | NativeGitWriteFailure | null;
   /** An empty string, or why it was not written. */
   gitWriteIndex(this: void, ...args: NativeGitWriteIndex): Promise<string | NativeGitWriteFailure | null>;
   gitWriteIndexSync(this: void, ...args: NativeGitWriteIndex): string | NativeGitWriteFailure | null;
