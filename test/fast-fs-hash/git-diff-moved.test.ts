@@ -312,6 +312,24 @@ it("a block moved into a new file is told where untracked names the file, and on
   expect(await expectMoved(dir, { from: { index: true } })).toEqual({ a: "-2,1", b: "+2,1" });
 });
 
+it("the lines moved are of those the configured algorithm finds", async () => {
+  const words = (all: string): string => all.replaceAll(" ", "\n") + "\n";
+  const block = "alphabetagammadelta one two";
+  const [from, to] = [words(`a ${block} a a a b a a a`), words(`a a a a b a ${block} a`)];
+  const told: Record<string, string>[] = [];
+  for (const algorithm of ["histogram", "patience"]) {
+    const dir = cases.kept(() => {
+      const dir = cases.repo({ f: from });
+      cases.git(dir, "config", "diff.algorithm", algorithm);
+      cases.puts(dir, { f: to });
+      return dir;
+    });
+    told.push(await expectMoved(dir, {}));
+  }
+  // patience cuts at the block, whose lines each text has once: nothing of it changed
+  expect(told).toEqual([{ f: "-2,3 +7,3" }, { f: "" }]);
+});
+
 it.runIf(process.platform === "win32")("no answer where a line has a tab git's system attributes may set", () => {
   const dir = cases.repo({ a: "1\n", img: "1\n", tab: "1\n" });
   cases.puts(dir, { ".git/info/attributes": "a diff\nimg -diff\ntab diff\n", a: "2\n", img: "2\n" });

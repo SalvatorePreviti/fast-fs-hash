@@ -4,8 +4,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
 import { GitCases } from "./_git-cases";
+import { gitIs } from "./_git-version";
 
 type Text = string | Buffer;
+
+/** diff.algorithm's words, by the number the binding takes. */
+const ALGORITHMS = ["myers", "minimal", "patience", "histogram"] as const;
+type Algorithm = (typeof ALGORITHMS)[number];
 
 /** What is told of a pair: the counts of --numstat, null for a binary one, then the changes, a line each. */
 interface Told {
@@ -41,6 +46,16 @@ const copied = (up: number): [string, string] => {
   const block = Array.from({ length: 104 }, (_, i) => (i === (174 - up) % 104 ? "t" : " " + i.toString(36)));
   const rest = block.slice(0, 70);
   return [text([" h", ...block, ...rest, " z"]), text([" h", ...block, ...block, ...rest, " z"])];
+};
+
+/** Blocks whose changed lines are partly equal once histogram's groups slid: of every second one a group is split. */
+const comparedAgain = (blocks: number): [string, string] => {
+  const side = (...of: readonly [string, string]) =>
+    Array.from({ length: blocks }, (_, i) => [
+      ...of[i % 2]!.split(" ").map((line) => line + i),
+      ...numbered(8 + 2 * Math.log2((i + 1) & -(i + 1)), `${i}.`),
+    ]).flat();
+  return [text(side("p p q r", "p q q q")), text(side("q p q p q", "r q r q q r"))];
 };
 
 const PAIRS: Readonly<Record<string, readonly [Text, Text]>> = {
@@ -103,6 +118,15 @@ const PAIRS: Readonly<Record<string, readonly [Text, Text]>> = {
     words("l0 l1 l2 l0 l1 l2 l2"),
     words("l2 l1 l0 l0 l1 l1 l2 l1 l1 l2 l1 l1 l2 l1 l2 l2 l1"),
   ],
+  "a last line equal, the changed one before it starting with the same bytes": [
+    "h\n  a\n    b\n",
+    "h\n  a\n  a\n    b\n    b\n",
+  ],
+  "a group that slides beside another, with a line of its own in it": [words("a b"), words("b a c b")],
+  "a group that joins one above, beside another with an equal line": [words("a b"), words("c b a c b")],
+  "a line in both groups that the new text's slide brings together": [words("a b c"), words("c b a c")],
+  "2,000 blocks whose groups are compared again": comparedAgain(2000),
+  "a line only patience cuts at": [words("a a a u b b b"), words("b b b u a a a")],
   "a good place 100 lines up": copied(100),
   "a good place 101 lines up": copied(101),
 };
@@ -181,6 +205,17 @@ class Maker {
     return [ended(old), ended(now)];
   }
 
+  /** A pair whose old text has each line `times` times. */
+  public held(times: number): [Text, Text] {
+    const names = 1 + this.int(3);
+    const old = Array.from({ length: times * names }, (_, i) => "w" + (i % names));
+    for (let i = old.length - 1; i > 0; --i) {
+      const with_ = this.int(i + 1);
+      [old[i], old[with_]] = [old[with_]!, old[i]!];
+    }
+    return [text(old), text(this.edited(old, () => "w" + this.int(names + 1), 3, 4))];
+  }
+
   /** A pair whose search passes its cost limit. */
   public costly(): [Text, Text] {
     const names = this.pick([8, 60, 2000]);
@@ -205,13 +240,14 @@ class Maker {
 
 const bytes = (content: Text): Buffer => (typeof content === "string" ? Buffer.from(content) : content);
 
-function ours([from, to]: readonly [Text, Text]): Told {
-  const counts = binding.gitLines(bytes(from), bytes(to), false)!;
+function ours([from, to]: readonly [Text, Text], algorithm: Algorithm = "myers", indents = true): Told {
+  const by = ALGORITHMS.indexOf(algorithm);
+  const counts = binding.gitLines(bytes(from), bytes(to), false, false, by, indents)!;
   if (counts.binary) {
     return { removed: null, added: null, hunks: "", context: "" };
   }
   const changes = (context: boolean): string => {
-    const hunks = binding.gitLines(bytes(from), bytes(to), true, context)!.hunks;
+    const hunks = binding.gitLines(bytes(from), bytes(to), true, context, by, indents)!.hunks;
     return text(Array.from({ length: hunks.length / 4 }, (_, i) => hunks.subarray(i * 4, (i + 1) * 4).join(" ")));
   };
   return { removed: counts.removed, added: counts.added, hunks: changes(false), context: changes(true) };
@@ -259,19 +295,20 @@ function changesOf(patch: string): Map<string, string> {
 const cases = new GitCases("git-lines");
 
 /** What git tells of each pair, read by one git for the counts and one for each kind of changes. */
-function gits(pairs: readonly (readonly [Text, Text])[]): Told[] {
+function gits(pairs: readonly (readonly [Text, Text])[], algorithm: Algorithm = "myers", indents = true): Told[] {
+  const by = [`--diff-algorithm=${algorithm}`, indents ? "--indent-heuristic" : "--no-indent-heuristic"];
   const repo = cases.init();
   const [from, to] = cases.trees(
     repo,
     ([0, 1] as const).map((side) => Object.fromEntries(pairs.map((pair, i) => [String(i), pair[side]]))),
   );
   const counts = new Map<string, readonly [added: string, removed: string]>();
-  for (const line of cases.git(repo, "diff", "--no-renames", "--numstat", from!, to!).split("\n")) {
+  for (const line of cases.git(repo, "diff", "--no-renames", ...by, "--numstat", from!, to!).split("\n")) {
     const [added, removed, name] = line.split("\t");
     counts.set(name!, [added!, removed!]);
   }
   const [hunks, context] = ["-U0", "-U1"].map((lines) =>
-    changesOf(cases.git(repo, "diff", "--no-renames", lines, from!, to!)),
+    changesOf(cases.git(repo, "diff", "--no-renames", ...by, lines, from!, to!)),
   );
   const count = (figure: string): number | null => (figure === "-" ? null : Number(figure));
   return pairs.map((_, i) => {
@@ -283,21 +320,62 @@ function gits(pairs: readonly (readonly [Text, Text])[]): Told[] {
 
 afterAll(() => cases.clean());
 
+// git compares a group by histogram again where it slid beside another since 2.54
+describe.each(ALGORITHMS.map((name) => [name, name !== "histogram" || gitIs(54)] as const))(
+  "the lines two texts differ in by %s",
+  (algorithm, comparable) => {
+    const names = Object.keys(PAIRS);
+    let told: Told[] = [];
+    beforeAll(() => {
+      told = comparable ? gits(Object.values(PAIRS), algorithm) : [];
+    });
+
+    it.skipIf(!comparable).each(names)("are git's: %s", (name) => {
+      expect(ours(PAIRS[name]!, algorithm)).toEqual(told[names.indexOf(name)]);
+    });
+
+    it.skipIf(!comparable).each([
+      ["small ones full of equal lines", 1500, (maker: Maker) => maker.small()],
+      ["small ones, their hunks slid by no indentation", 1500, (maker: Maker) => maker.small(), false],
+      ["those of lines held 63 to 66 times", 400, (maker: Maker, i: number) => maker.held(63 + (i % 4))],
+      ["those past the cost limit", 24, (maker: Maker) => maker.costly()],
+      ["two whose search meets long equal runs", 2, (maker: Maker) => maker.longRuns(), true, [19, 29]],
+    ])("are git's in random pairs: %s", (_name, count, make, indents = true, seeds: readonly number[] = []) => {
+      const pairs = Array.from({ length: count }, (_, i) => make(new Maker(seeds[i] ?? i + 1), i));
+      const expected = gits(pairs, algorithm, indents);
+
+      expect(expected.filter((each) => each.hunks.split("\n").length > 2).length).toBeGreaterThan(count / 3);
+      expect(pairs.map((pair) => ours(pair, algorithm, indents))).toEqual(expected);
+    });
+  },
+);
+
 describe("the lines two texts differ in", () => {
   const names = Object.keys(PAIRS);
-  let told: Told[] = [];
-  beforeAll(() => {
-    told = gits(Object.values(PAIRS));
+
+  it("are by histogram, whatever git is installed, those of git 2.54 where a group slides beside another", () => {
+    // The first is the example of git's own change; its lines that stay are no part of the hunks
+    const pairs: [from: string, to: string, hunks: string][] = [
+      ["A\n\nA\nA\nA\n\nA\nA\nA\n", "A\n\nA\nx\nA\n\nA\nA\nA\n", "4 1 4 1\n"],
+      [words("a b"), words("b a c b"), "0 0 1 1\n1 0 3 1\n"],
+      [words("a b c"), words("c b a c"), "0 0 1 2\n2 1 3 0\n"],
+    ];
+    expect(pairs.map(([from, to]) => ours([from, to], "histogram").context)).toEqual(pairs.map(([, , hunks]) => hunks));
   });
 
-  it.each(names)("are git's: %s", (name) => {
-    expect(ours(PAIRS[name]!)).toEqual(told[names.indexOf(name)]);
+  it("take a few moves of each group where thousands are compared again", () => {
+    const blocks = 2000;
+    const [from, to] = comparedAgain(blocks);
+    const groupMoves = binding.gitLines(bytes(from), bytes(to), false, false, 3)!.groupMoves;
+
+    expect(groupMoves).toBeGreaterThan(blocks);
+    expect(groupMoves).toBeLessThan(blocks * 20);
   });
 
   it("are counted as --numstat does without the hunks and as -U1 shows them, as -U0 does for its hunks", () => {
     const name = "a line frequent only without the equal end";
     const [from, to] = PAIRS[name]!;
-    const { removed, hunks, context } = told[names.indexOf(name)]!;
+    const { removed, hunks, context } = gits(Object.values(PAIRS))[names.indexOf(name)]!;
     const sum = (changes: string) =>
       changes.split("\n").reduce((lines, change) => lines + Number(change.split(" ")[1] ?? 0), 0);
     const ofPair = (...asked: [hunks: boolean, context?: boolean]) =>
@@ -306,22 +384,5 @@ describe("the lines two texts differ in", () => {
     expect(sum(hunks)).not.toBe(removed);
     expect(sum(context)).toBe(removed);
     expect([ofPair(false), ofPair(true, true), ofPair(true)]).toEqual([removed, removed, sum(hunks)]);
-  });
-
-  it.each([
-    ["small ones full of equal lines", 1500, (maker: Maker) => maker.small()],
-    ["those past the cost limit", 24, (maker: Maker) => maker.costly()],
-  ])("are git's in random pairs: %s", (_name, count, make) => {
-    const pairs = Array.from({ length: count }, (_, i) => make(new Maker(i + 1)));
-    const expected = gits(pairs);
-
-    expect(expected.filter((each) => each.hunks.split("\n").length > 2).length).toBeGreaterThan(count / 3);
-    expect(pairs.map(ours)).toEqual(expected);
-  });
-
-  it("are git's where a search stops after a long equal run", () => {
-    const pairs = [19, 29].map((seed) => new Maker(seed).longRuns());
-
-    expect(pairs.map(ours)).toEqual(gits(pairs));
   });
 });

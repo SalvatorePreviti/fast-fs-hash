@@ -2441,20 +2441,31 @@ describe("GitRepository: the memory it tells the GC of", () => {
     const blob = git(dir, "hash-object", "-w", "f.txt");
     const input = Array.from({ length: 2_000 }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join("");
     runGit(dir, ["update-index", "--index-info"], { env: ENV, input });
-    const ask = (repository: GitRepository) => {
+    const ignored = (repository: GitRepository) =>
       expect(repository.isIgnoredSync(folders.map((folder) => `${dir}/${folder}/x.${folder}-3`))).toEqual(
         folders.map(() => true),
       );
+    const ask = (repository: GitRepository) => {
+      ignored(repository);
       expect(repository.statusSync([`${dir}/${folders[0]}/.gitignore`])).toEqual(["clean"]);
     };
     const before = await external();
     const first = new GitRepository({ root: dir, env: ENV });
     // Asked from a folder below the top: a state of its own on the same work tree
     const idle = new GitRepository({ root: `${dir}/${folders[0]}`, env: ENV });
-    for (let i = 0; i < 3; ++i) {
-      ask(first);
-      ask(idle);
-    }
+    // Settings read within a tick of the config's change are read again by the next call, which holds the records it
+    // asked for alone: asked until each object answers from what it keeps
+    await vi.waitFor(
+      () => {
+        ask(first);
+        ask(idle);
+        const reads = binding.gitReadsForTests();
+        ignored(first);
+        ignored(idle);
+        expect(binding.gitReadsForTests(), "read again").toBe(reads);
+      },
+      { timeout: 10_000, interval: 5 },
+    );
     const kept = await external();
     first.clear();
     const cleared = await external();

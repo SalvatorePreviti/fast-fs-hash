@@ -285,7 +285,7 @@ namespace fast_fs_hash {
       return oldBoth || nowBoth || static_cast<bool>(old.members) != static_cast<bool>(this->members_);
     }
 
-    /** On the thread meeting a barrier: the one writing known_ (the loop, FSEvents' queue, Win32's watcher thread). */
+    /** On the thread meeting a barrier: the one writing known_ (the loop, FSEvents' work_, Win32's watcher thread). */
     void writeBaseline(const std::string & key, std::string & out) override {
       watch_snapshot_serialize(key, this->treeRoots_, this->members_, this->known_, out);
     }
