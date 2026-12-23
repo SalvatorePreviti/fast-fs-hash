@@ -541,6 +541,25 @@ namespace fast_fs_hash {
     return Napi::Boolean::New(env, false);
   }
 
+  /** `watchDropsForTests()` → what FSEvents told this process it lost so far (FSEventsDrops), null on another OS. */
+  static Napi::Value bindWatchDropsForTests(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+#ifdef __APPLE__
+    const auto count = [&env](const std::atomic<uint64_t> & of) {
+      return Napi::Number::New(env, static_cast<double>(of.load(std::memory_order_relaxed)));
+    };
+    auto drops = Napi::Object::New(env);
+    drops.Set("user", count(fsevents_drops_.user));
+    drops.Set("kernel", count(fsevents_drops_.kernel));
+    drops.Set("mustScan", count(fsevents_drops_.mustScan));
+    drops.Set("rescans", count(fsevents_drops_.rescans));
+    drops.Set("longestNs", count(fsevents_drops_.longestNs));
+    return drops;
+#else
+    return env.Null();
+#endif
+  }
+
 }  // namespace fast_fs_hash
 
 #endif

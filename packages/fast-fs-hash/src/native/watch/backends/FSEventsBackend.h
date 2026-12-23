@@ -53,6 +53,31 @@
 
 namespace fast_fs_hash {
 
+  /** What FSEvents told every backend of the process it lost, and the walks of every root, for watchDropsForTests. */
+  struct FSEventsDrops {
+    std::atomic<uint64_t> user{0};  // events flagged UserDropped: this process read its queue too late
+    std::atomic<uint64_t> kernel{0};  // KernelDropped: fseventsd read the kernel's too late
+    std::atomic<uint64_t> mustScan{0};  // MustScanSubDirs, which comes with either or alone
+    std::atomic<uint64_t> rescans{0};  // whole rescans, a drop's and any other
+    std::atomic<uint64_t> longestNs{0};  // the longest of them
+
+    void told(FSEventStreamEventFlags flags) noexcept {
+      this->user.fetch_add((flags & kFSEventStreamEventFlagUserDropped) != 0 ? 1 : 0, std::memory_order_relaxed);
+      this->kernel.fetch_add((flags & kFSEventStreamEventFlagKernelDropped) != 0 ? 1 : 0, std::memory_order_relaxed);
+      this->mustScan.fetch_add(
+        (flags & kFSEventStreamEventFlagMustScanSubDirs) != 0 ? 1 : 0, std::memory_order_relaxed
+      );
+    }
+
+    void rescanned(uint64_t ns) noexcept {
+      this->rescans.fetch_add(1, std::memory_order_relaxed);
+      uint64_t longest = this->longestNs.load(std::memory_order_relaxed);
+      while (longest < ns && !this->longestNs.compare_exchange_weak(longest, ns, std::memory_order_relaxed)) {
+      }
+    }
+  };
+  inline FSEventsDrops fsevents_drops_;
+
   class FSEventsBackend final : public SnapshotBackendBase {
    public:
     explicit FSEventsBackend(Watcher * watcher) noexcept :
@@ -157,8 +182,11 @@ namespace fast_fs_hash {
         retireAt = found->retireAt;
       }
       bool dropped = false;
-      for (size_t i = 0; i < numEvents && !dropped; ++i) {
-        dropped = (flags[i] & DROP_FLAGS) != 0;
+      for (size_t i = 0; i < numEvents; ++i) {
+        if ((flags[i] & DROP_FLAGS) != 0) [[unlikely]] {
+          dropped = true;
+          fsevents_drops_.told(flags[i]);
+        }
       }
       std::vector<RawEvent> out;
       out.reserve(dropped ? 0 : numEvents);
@@ -271,7 +299,9 @@ namespace fast_fs_hash {
       this->answeredSeq_ = asked;  // a later ask of it needs no second rescan; a restream below resets it
       this->stopRetiring_();
       std::vector<RawEvent> out;
+      const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
       bool restreamed = this->rescanAllFollowing_(out);
+      fsevents_drops_.rescanned(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began);
       this->replacedRoots_.clear();  // walked now
       if (dropped && this->members_) {
         // A member link re-pointed in the dropped batch: every member link read again, as a presence move does.
