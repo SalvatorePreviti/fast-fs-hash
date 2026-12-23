@@ -1,6 +1,6 @@
 /** Trees of files of any mode, none of them on disk, for what git diff tells between two. */
 
-import type { GitCases } from "./_git-cases";
+import type { GitFixtures } from "./_git-fixtures";
 
 type Content = string | Buffer;
 
@@ -12,7 +12,7 @@ export const program = (text: Content) => ({ mode: "100755", text });
 export const submodule = (text: string) => ({ mode: "160000", text });
 
 /** The ids of trees that hold these files, in one pack and none on disk. */
-export function treesIn(cases: GitCases, dir: string, ...states: Tree[]): string[] {
+export function treesIn(cases: GitFixtures, dir: string, ...states: Tree[]): string[] {
   const rows = states.map((files) =>
     Object.entries(files).map(([name, file]) =>
       typeof file === "string" || Buffer.isBuffer(file) ? { name, mode: "100644", text: file } : { name, ...file },
