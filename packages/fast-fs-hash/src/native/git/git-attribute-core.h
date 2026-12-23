@@ -550,6 +550,7 @@ namespace fast_fs_hash {
         std::move(inIndex),
         {"filter", "ident", "working-tree-encoding", "text", "crlf", "eol"}
       ),
+      top_(top),
       repository_(repository),
       systemKnown_(settings.systemKnown),
       entries_(settings.entries),
@@ -673,7 +674,7 @@ namespace fast_fs_hash {
 #ifdef _WIN32
       return true;  // it comes with Git for Windows, in a folder git adds to PATH
 #else
-      return !git_on_path_(this->repository_.env.path, "git-lfs").empty();
+      return !git_on_path_(this->repository_.env.path, "git-lfs", this->top_).empty();
 #endif
     }
 
@@ -707,6 +708,7 @@ namespace fast_fs_hash {
     }
 
     GitAttributeValues values_;
+    const std::string top_;  // where git runs a filter
     GitRepository & repository_;
     const bool systemKnown_;  // GitSettings::systemKnown
     const GitConfigEntries & entries_;
