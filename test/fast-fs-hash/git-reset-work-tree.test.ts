@@ -532,9 +532,13 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
 
   it.each([
     ["GIT_ATTR_SOURCE", { GIT_ATTR_SOURCE: "HEAD" }],
-    ["no git to tell the system's config", { PATH: "", GIT_CONFIG_NOSYSTEM: undefined, GIT_ATTR_NOSYSTEM: "1" }],
+    [
+      "a git that does not tell the system's config",
+      { PATH: join(ROOT, "script"), GIT_CONFIG_NOSYSTEM: undefined, GIT_ATTR_NOSYSTEM: "1" },
+    ],
   ])("answers null, nothing changed: %s", (_name, own) => {
     const repository = make(init, A, AN);
+    put(ROOT, { "script/git": { run: "#!/bin/sh\nexit 1\n" } });
     expectRefused(repository, repository.tree, { ...env, ...own });
   });
 

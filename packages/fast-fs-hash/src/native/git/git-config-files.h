@@ -103,6 +103,7 @@ namespace fast_fs_hash {
     std::string configGlobal;
     bool hasConfigGlobal = false;  // GIT_CONFIG_GLOBAL set (empty: no global config)
     std::optional<std::string> path;  // PATH: the git whose system files are read (git_system_files_)
+    std::string pathFrom;  // the folder git is started in, where PATH has a relative or an empty one; a watcher's: none
     std::string developerDir;  // DEVELOPER_DIR
     std::string pwd;  // PWD
     std::optional<std::string> configFile;  // GIT_CONFIG, which git config alone reads
@@ -148,7 +149,7 @@ namespace fast_fs_hash {
     bool operator==(const GitSystemFiles & other) const = default;
   };
 
-  /** Where the first `git` on `pathVar` reads its system files: `etc`, its sysconfdir (git's Makefile: `/etc` for
+  /** Where the first `git` on PATH reads its system files: `etc`, its sysconfdir (git's Makefile: `/etc` for
    *  the `/usr` prefix, else the prefix's; Homebrew's for its Cellar); on macOS `share`, read first, Apple's developer
    *  folder's `usr/share/git-core` (`/usr/bin/git` runs DEVELOPER_DIR's, else xcode-select's). None on Windows. */
   struct GitSystemDirs {
@@ -187,22 +188,40 @@ namespace fast_fs_hash {
 #endif
 
 #ifndef _WIN32
-  /** The first program `name` on `pathVar`, its relative folders passed over, `relative` then set; empty: none. */
+  /** Whether a folder of a PATH is relative or empty, which a program started in a folder is looked for from. */
+  inline bool git_path_relative_(std::string_view path) {
+    for (size_t at = 0; at < path.size() && path[at] == '/'; ++at) {
+      at = path.find(':', at);
+      if (at == std::string_view::npos) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** The first program `name` on `pathVar` as exec finds it once in the folder `from`; empty: none. With no `from` the
+   *  relative and the empty folders are passed over, `relative` then set. */
   inline std::string git_on_path_(
-    const std::optional<std::string> & pathVar, std::string_view name, bool * relative = nullptr
+    const std::optional<std::string> & pathVar,
+    std::string_view name,
+    const std::string & from,
+    bool * relative = nullptr
   ) {
     const std::string path = pathVar.value_or(_PATH_DEFPATH);  // where exec looks
     for (size_t start = 0; start <= path.size();) {
       const size_t colon = std::min(path.find(':', start), path.size());
       std::string candidate = path.substr(start, colon - start);
       start = colon + 1;
-      if (candidate.empty() || candidate[0] != '/') {
-        if (relative != nullptr) {
-          *relative = true;
+      candidate.append(candidate.empty() ? "" : "/").append(name);
+      if (candidate[0] != '/') {
+        if (from.empty()) {
+          if (relative != nullptr) {
+            *relative = true;
+          }
+          continue;
         }
-        continue;  // the current folder: a watcher's or a service's is no shell's
+        candidate = git_path_from_(from, candidate);
       }
-      candidate.append("/").append(name);
       struct stat st{};
       if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(candidate.c_str(), X_OK) == 0) {
         return candidate;
@@ -267,11 +286,11 @@ namespace fast_fs_hash {
   }
 #endif
 
-  inline GitSystemDirs git_system_dirs_(const std::optional<std::string> & pathVar, const std::string & developerDir) {
+  inline GitSystemDirs git_system_dirs_(const GitEnv & env) {
     GitSystemDirs dirs;
 #ifndef _WIN32
     bool relative = false;  // a git there, which only the folder it is started from tells, would run before this one
-    std::string found = git_on_path_(pathVar, "git", &relative);
+    std::string found = git_on_path_(env.path, "git", env.pathFrom, &relative);
     if (found.empty()) {
       dirs.etc = "/etc";  // a distribution's, were there one
       dirs.unknown = relative;
@@ -299,7 +318,7 @@ namespace fast_fs_hash {
 #  ifdef __APPLE__
     std::string dev;
     if (prefix == "/usr") {
-      dev = developerDir;
+      dev = env.developerDir;
       if (dev.empty()) {
         char buf[PATH_MAX];
         const ssize_t n = ::readlink("/var/db/xcode_select_link", buf, sizeof(buf) - 1);
@@ -322,8 +341,6 @@ namespace fast_fs_hash {
       dirs.share = dev + "/usr/share/git-core";
       dirs.prefix = dev + "/usr";
     }
-#  else
-    (void)developerDir;
 #  endif
     const size_t cellar = prefix.find("/Cellar/git/");
     if (dirs.prefix.empty()) {
@@ -338,8 +355,7 @@ namespace fast_fs_hash {
     dirs.etc = prefix == "/usr" ? std::string("/etc") : prefix + "/etc";
 #else
     dirs.unknown = true;  // none is looked for
-    (void)pathVar;
-    (void)developerDir;
+    (void)env;
 #endif
     return dirs;
   }
@@ -349,7 +365,7 @@ namespace fast_fs_hash {
   inline GitSystemFiles git_system_files_(const GitEnv & env) {
     GitSystemFiles files;
     const GitSystemDirs dirs =
-      env.noSystem && env.attrNoSystem.value_or(true) ? GitSystemDirs() : git_system_dirs_(env.path, env.developerDir);
+      env.noSystem && env.attrNoSystem.value_or(true) ? GitSystemDirs() : git_system_dirs_(env);
     if (!env.noSystem) {
       files.unknown = dirs.unknown;
       if (!dirs.share.empty()) {
@@ -435,7 +451,7 @@ namespace fast_fs_hash {
 
   /** Where the git on PATH is installed; empty where only that one can tell. */
   inline std::string git_prefix_(const GitEnv & env) {
-    const GitSystemDirs dirs = git_system_dirs_(env.path, env.developerDir);
+    const GitSystemDirs dirs = git_system_dirs_(env);
     return dirs.unknown ? std::string() : dirs.prefix;
   }
 

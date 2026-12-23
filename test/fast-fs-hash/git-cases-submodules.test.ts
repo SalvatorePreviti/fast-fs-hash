@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import type { GitDiffFormat, GitFileStatus } from "fast-fs-hash";
 import { GitRepositoryDamagedError } from "fast-fs-hash";
@@ -337,6 +337,29 @@ describe("GitRepository: a submodule's own entry", () => {
           });
         }
       }
+    },
+  );
+
+  it.skipIf(isWindows)(
+    "is read by the git the superproject's PATH finds, in a folder relative to where that is asked",
+    async () => {
+      const dir = cases.next(withOne(), (dir) => {
+        cases.puts(dir, {
+          "s/n": "1\n",
+          "etc/gitconfig": `[core]\n\texcludesFile = ${dir}/etc/ignore\n`,
+          "etc/ignore": "n\n",
+        });
+        cases.puts(dir, { "bin/git": "\u{7f}ELF" });
+        chmodSync(`${dir}/bin/git`, 0o755);
+      });
+      const env = { ...cases.env, GIT_CONFIG_NOSYSTEM: undefined, PATH: "bin" };
+      const says = await cases.states(dir, ["s"], false, {
+        ...cases.env,
+        GIT_CONFIG_NOSYSTEM: undefined,
+        GIT_CONFIG_SYSTEM: `${dir}/etc/gitconfig`,
+      });
+      expect(says).toEqual(["clean"]);
+      expect(cases.repository(dir, env).statusSync([`${dir}/s`])).toEqual(says);
     },
   );
 

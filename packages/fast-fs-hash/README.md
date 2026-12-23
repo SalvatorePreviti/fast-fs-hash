@@ -1013,7 +1013,7 @@ no work tree, where `diff.default.binary`, `funcname` or `xfuncname` is set, whe
 `myers` or `default` or the diff driver of a file counted (of a renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is a
 value git refuses and git reads it (against the index or the work tree, where git may fail as it hashes a racy file;
 between revisions, at a side judged binary by its size, which no `diff` attribute decides), where a side counted is
-over 1023 MiB (git fails there too), where the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another, or a relative or empty folder of `PATH` before it; never told on Windows; `GIT_CONFIG_SYSTEM` and
+over 1023 MiB (git fails there too), where the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another; never told on Windows; `GIT_CONFIG_SYSTEM` and
 `GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), and for
 a file so converted;
 `"hunks"` and `"patch"` also where `diff.indentHeuristic` is false, and `"hunks"` for a submodule where the last value of
