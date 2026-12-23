@@ -32,6 +32,7 @@ import { BOTH_FORMATS } from "./_git-cases";
 import { commitFirst } from "./_git-import";
 import { gitIs } from "./_git-version";
 import { keeper, madeIn } from "./_kept";
+import { ordinaryConfig } from "./_ordinary-config";
 import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
@@ -1071,6 +1072,44 @@ function every(repository: GitRepository, dir: string, id: string, n: number): P
     ]).flat(),
   );
 }
+
+it("answers each call under an ordinary global config as under none, in an index git status wrote there", async () => {
+  const dir = repo();
+  const id = git(dir, "rev-parse", "HEAD");
+  const own = { ...ENV, GIT_CONFIG_GLOBAL: ordinaryConfig(`${TMP_DIR}/ordinary`) };
+  const status = () => {
+    runGit(dir, ["status"], { env: { ...own, GIT_OPTIONAL_LOCKS: "1" } });
+    expect(readFileSync(`${dir}/.git/index`).includes("UNTR")).toBe(true);
+  };
+  const asked = async (env: Env) => {
+    const repository = new GitRepository({ root: dir, env });
+    const [info, _config, ...others] = await every(repository, dir, id, 1);
+    return [
+      info,
+      ...others,
+      ...(await Promise.all([
+        repository.blobIds([`${dir}/f.txt`]),
+        repository.search("f"),
+        repository.searchLines("f", { untracked: true }),
+        repository.changes(),
+        repository.diff(),
+        repository.diff({ from: "HEAD", format: "patch" }),
+        repository.diffRecords({ from: "HEAD" }),
+        repository.writeObjects([{ type: "blob", data: Buffer.from("f") }]),
+      ])),
+    ];
+  };
+  status();
+  const answered = await asked(own);
+  expect(answered).not.toContain(null);
+  expect(answered).toEqual(await asked(ENV));
+
+  const repository = new GitRepository({ root: dir, env: own });
+  expect(await repository.config()).not.toBeNull();
+  expect(await repository.resetWorkTree(id)).toBe(isWindows ? null : true);
+  rmSync(`${dir}/.git/index`);
+  expect(await repository.writeIndex(id)).toBe(true);
+});
 
 describe("GitRepository: calls at once", () => {
   it.each(BOTH_FORMATS)(

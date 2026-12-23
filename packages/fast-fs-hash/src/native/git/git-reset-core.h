@@ -172,6 +172,7 @@ namespace fast_fs_hash {
         for (size_t i = 0; i < this->entries_().size(); ++i) {
           git_append_index_entry_(bytes, this->entries_()[i], this->stats_[i], this->opened_.oidSize);
         }
+        git_append_untracked_(bytes, this->index_().untracked(), this->opened_.oidSize);
         git_append_sum_(bytes, this->opened_.oidSize);
         lock.commit(bytes, 0);  // every file is older: git trusts its stat as after its own write
       }
@@ -207,15 +208,15 @@ namespace fast_fs_hash {
     bool takesConfig_() const {
       const GitConfig & config = this->settings_.config;
       if (
-        !this->settings_.systemKnown || !config.fileMode || !config.symlinks || config.autocrlf == 1 ||
-        config.sparseCheckout || config.attrTree || this->repository_.env.attrSource
+        !this->settings_.systemKnown || !config.fileMode || !config.symlinks || config.sparseCheckout ||
+        config.attrTree || this->repository_.env.attrSource
       ) {
         return false;
       }
       const std::string * hooks = nullptr;
+      bool crlf = false;  // the last core.autocrlf: "input" converts what git adds alone
       for (const auto & [key, value] : this->settings_.entries.list) {
-        const bool said = key == "core.fsmonitor" || key == "core.splitindex" || key == "core.sharedrepository" ||
-          key == "core.ignorestat";
+        const bool said = key == "core.sharedrepository" || key == "core.ignorestat";
         if (
           key == "index.maxpathlen" || (said && value != "umask" && git_config_truth_(value).value_or(true)) ||
           key.starts_with("hook.") || (key == "core.eol" && value != "lf" && value != "native") ||
@@ -223,12 +224,18 @@ namespace fast_fs_hash {
         ) {
           return false;
         }
+        if (key == "core.autocrlf") {
+          crlf = !(value && git_config_is_word_(*value, "input")) && git_config_truth_(value).value_or(true);
+        }
         if (key == "core.hookspath") {
           if (!value || value->empty()) {
             return false;
           }
           hooks = &*value;
         }
+      }
+      if (crlf) {
+        return false;
       }
       // git runs one as it writes an index
       GitReads reads;

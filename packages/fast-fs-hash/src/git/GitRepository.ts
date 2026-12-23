@@ -1371,7 +1371,7 @@ export class GitRepository {
    * all in `from`, the id of a tree (or of a commit or a tag leading to one), or of the entries it lists, in any order.
    * With each file on disk whose content is its entry's goes its stat, so that git finds it unchanged without a
    * refresh; one that differs or is gone is told as such. `null` where git finds no work tree or only git can read the
-   * repository: then nothing is written.
+   * repository, or a tree of `from`, as one gone that a partial clone may fetch: then nothing is written.
    *
    * Never over an index that is there: to write another, remove the index first. It is made as git makes it, as
    * `index.lock`, then renamed. The objects come first: an entry's blob must be in the repository (a submodule's commit
@@ -1410,7 +1410,7 @@ export class GitRepository {
    * tree's, the answer is `null`, though git would delete it.
    *
    * `null` is for git to do: nothing was changed. It is the answer wherever git does more than write each blob as it
-   * is: a filter, `ident`, `eol` or `working-tree-encoding` attribute on a file to write, `core.autocrlf`,
+   * is: a filter, `ident`, `eol` or `working-tree-encoding` attribute on a file to write, `core.autocrlf` true,
    * `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`, `index.maxPathLen`, a
    * sparse checkout, a hook `post-index-change`, a submodule, a replaced object, one gone that a partial clone may
    * fetch, a file marked or in conflict in the index, a split index or one of another version, a repository inside a

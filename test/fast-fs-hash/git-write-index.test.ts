@@ -328,6 +328,39 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
     expect(repository.writeIndexSync([])).toBe(true);
     expect(git("ls-files") + git("fsck", "--no-dangling")).toBe("");
   });
+
+  it("refuses a tree with folders deeper than core.maxTreeDepth lets git read, nothing written", () => {
+    repository.writeIndexSync([put("x/y/z/f", "deep\n")]);
+    const tree = commit("deep");
+    rmSync(index);
+    runGit(root, ["config", "core.maxTreeDepth", "1"]);
+    const deep = new GitRepository({ root });
+    expect(() => deep.writeIndexSync(tree)).toThrow(TypeError);
+    expect(() => deep.writeIndexSync(tree)).toThrow("a folder deeper than git reads");
+    expect(existsSync(index)).toBe(false);
+  });
+
+  it("answers null, nothing written, where a partial clone may fetch the tree, or one of a folder in it", async () => {
+    repository.writeIndexSync([put("a.txt", "one\n"), put("in/b.txt", "b\n")]);
+    const tree = commit("one");
+    runGit(root, ["tag", "-a", "-m", "tagged", "tagged"], { env });
+    runGit(root, ["config", "uploadpack.allowFilter", "true"]);
+    for (const depth of [0, 1]) {
+      const clone = `${root}-tree${depth}`;
+      runGit(root, ["clone", "-q", "--no-checkout", `--filter=tree:${depth}`, `file://${root}`, clone]);
+      const partial = new GitRepository({ root: clone });
+      const names = readdirSync(join(clone, ".git"));
+      for (const id of [git("rev-parse", "HEAD").trim(), git("rev-parse", "tagged").trim(), tree]) {
+        expect(partial.writeIndexSync(id), `tree:${depth} ${id}`).toBeNull();
+        expect(await partial.writeIndex(id), `tree:${depth} ${id}`).toBeNull();
+      }
+      const [file] = partial.writeObjectsSync([{ type: "blob", data: Buffer.from("here\n") }])!;
+      for (const id of ["HEAD", file!]) {
+        expect(() => partial.writeIndexSync(id), id).toThrow("no tree of the repository");
+      }
+      expect(readdirSync(join(clone, ".git"))).toEqual(names);
+    }
+  });
 });
 
 it("writes where GIT_INDEX_FILE says; answers null outside a repository and without a work tree", () => {
