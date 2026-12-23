@@ -1133,7 +1133,8 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 - An index that is there is never replaced, nor one git is about to write: both throw an `Error` with the `code`
   `"EEXIST"`. To write another, remove the index first. The index's folder must be there: none is made (`"ENOENT"`).
 - Write the objects first: an entry whose blob is not in the repository throws a `TypeError` before anything is written,
-  as does a path git refuses. A submodule's commit need not be there.
+  as does a path git refuses. A submodule's commit need not be there. Where a tree, or one of a folder in it, is gone
+  that a partial clone may fetch, the answer is `null` and nothing is written.
 - For now it is for a repository you have just made, as `writeObjects()` is: `core.sharedRepository` and a sparse
   checkout are not followed, and a file only a filter's program can tell looks changed until `git status` or
   `git update-index --refresh` has asked it.
