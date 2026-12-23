@@ -8,6 +8,7 @@
 
 #include "core/NonCopyable.h"
 #include "core/Sha.h"
+#include "core/ThreadPool.h"
 #include "git/GitRepository.h"
 #include "git/git-config-refusals.h"
 #include "git/git-limits.h"
@@ -348,7 +349,7 @@ namespace fast_fs_hash {
         errno = ENOMEM;
         return git_write_failed_(this->answer_, "write", this->folder_);
       }
-      // What names another after it: where this ends half way, all that is there leads to what is there
+      // Blobs, trees, commits, tags, each in the order given: where this ends half way, no tree names a blob not there
       std::ranges::stable_sort(objects, {}, [](const GitNewObject * object) {
         return object->type == GIT_OBJECT_BLOB ? 0 : object->type == GIT_OBJECT_TREE ? 1 : object->type + 1;
       });
@@ -428,8 +429,9 @@ namespace fast_fs_hash {
       git_append_hex_(temporary, reinterpret_cast<const uint8_t *>(&id), sizeof(id));
       FfshFile file = FfshFile::create_new(temporary.c_str());  // and the folder it is in
       if (!file) [[unlikely]] {
+        git_write_failed_(this->answer_, "create", temporary);  // before another call fails
         this->discard_(0);
-        return git_write_failed_(this->answer_, "create", temporary);
+        return false;
       }
       bool written = file.write_all(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size());
 #ifndef _WIN32
@@ -438,6 +440,7 @@ namespace fast_fs_hash {
         ::fchmod(file.fd, git_shared_mode_(st.st_mode, this->form_.shared) & 0444U) == 0;
 #endif
       if (written && sync != GitSync::NONE) {
+        ThreadPool::long_task();  // it waits for the disk
         written = file.sync(sync == GitSync::FULL);
         git_syncs_[sync == GitSync::FULL ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
       }
@@ -561,7 +564,7 @@ namespace fast_fs_hash {
       // The index last: git finds a pack by it
       if (
         !this->stage_(in + "tmp_pack_", stem + ".pack", pack, this->form_.pack) ||
-        !this->stage_(in + "tmp_idx_", stem + ".idx", index, this->form_.pack) || !this->place_()
+        !this->stage_(in + "tmp_idx_", stem + ".idx", index, this->form_.packIndex) || !this->place_()
       ) [[unlikely]] {
         FfshFile::unlink_file((stem + ".pack").c_str());
         return false;
@@ -584,23 +587,20 @@ namespace fast_fs_hash {
     libdeflate_compressor * const deflater_;
   };
 
-  /** Whether a copy of `oid` git finds is in `store`, then made young: an empty loose file, as a power cut leaves, is
-   *  none, nor is one in a cruft pack, which keeps an age for each. `packs`: those asked before. */
+  /** Whether a copy of `oid` git can read is in `store` and could be made young; else one is to be written. None is an
+   *  empty loose file or a cut pack, as a power cut leaves, nor one in a cruft pack, which keeps an age for each.
+   *  `packs`: those asked before. */
   inline bool git_freshened_(
     GitObjectStore & store, const uint8_t * oid, std::unordered_map<std::string, bool> & packs
   ) {
-    return store.heldBy(oid, [&packs](const std::string & path, bool loose) {
-      if (loose) {
-        const bool there = FileMap(path).size() != 0;
-        if (there) {
-          GitObjectWriter::touch(path);  // refused of another user's, which stays as old as it is
-        }
-        return there;
+    return store.heldBy(oid, [&packs](const std::string & path, GitPack * pack) {
+      if (pack == nullptr) {
+        return FileMap(path).size() != 0 && GitObjectWriter::touch(path);
       }
       const auto [at, first] = packs.try_emplace(path, false);
       if (first) {
         const std::string ages = path.substr(0, path.rfind('.')) + ".mtimes";
-        at->second = git_entry_kind_(ages) == GitEntryKind::GONE && GitObjectWriter::touch(path);
+        at->second = git_entry_kind_(ages) == GitEntryKind::GONE && pack->stands() && GitObjectWriter::touch(path);
       }
       return at->second;
     });

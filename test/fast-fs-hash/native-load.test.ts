@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -174,13 +183,14 @@ describe("calling the native addon with arguments of other shapes than its JavaS
       expect(() => b.watchSetTargets(handle, throwingAt0([tree, posix.join(dir, "missing")]), [member])).toThrow(
         "element getter threw",
       );
-      writeFileSync(posix.join(tree, "a.txt"), "a");
+      // Each write is one step on the disk: a poll between a file emptied and written tells of two
+      writeFileSync(posix.join(tree, "a.txt"), "");
       await b.watchFlush(handle);
       const afterRoots = events.splice(0);
       expect(() => b.watchSetTargets(handle, [tree], throwingAt0([member, posix.join(dir, "other.txt")]))).toThrow(
         "element getter threw",
       );
-      writeFileSync(member, "12");
+      appendFileSync(member, "1");
       await b.watchFlush(handle);
 
       // 1: a create, 2: an update.

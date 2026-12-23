@@ -35,7 +35,8 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Visits `items` and all that is pushed meanwhile, then leaves: the crew is not to be used after. */
+    /** Visits `items` and all that is pushed meanwhile, then leaves: the crew is not to be used after. What push()
+     * queued before is dropped: work found first is pushed from a visit. */
     void run(std::vector<Item> items) noexcept {
       this->queue_ = std::move(items);
       this->work_(0);

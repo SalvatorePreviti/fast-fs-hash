@@ -67,7 +67,8 @@ export interface GitRepositoryOptions {
    *  `in the way` or `platform`, as in `"config core.filemode"`, `"attribute filter a.bin"` or
    *  `"in the way src/new.ts"`. It is for a person or a log: what follows the first word may change in any release. It
    *  is `"unknown"`, never a guess, where the call cannot tell; for now that is every method but
-   *  {@link GitRepository.writeIndex} and {@link GitRepository.resetWorkTree}.
+   *  {@link GitRepository.writeIndex}, {@link GitRepository.resetWorkTree} and, for its config,
+   *  {@link GitRepository.writeObjects}.
    *
    *  What it throws, or a promise it returns rejects with, changes nothing of the answer: it is given to
    *  `process.emitWarning`. Not set, no reason is made. */
@@ -192,7 +193,9 @@ export interface GitSearchOptions {
   revision?: string | undefined;
   /** `-w`: only as whole words, with no ASCII letter, digit or `_` right before or after. Default `false`. */
   words?: boolean | undefined;
-  /** `-i`: the case of ASCII letters does not count. Default `false`. */
+  /** `-i`: the case of ASCII letters does not count and, by the locale `LC_ALL`, `LC_CTYPE` or `LANG` of the
+   *  repository's environment names, as git reads it, that of others: {@link GitRepository.search} tells which.
+   *  Default `false`. */
   ignoreCase?: boolean | undefined;
   /** `--all-match`: only the files that hold each of the texts, on one line or on several; a text of several lines
    *  is several texts. {@link GitRepository.searchLines} gives every line of theirs that holds one. Default
@@ -211,6 +214,16 @@ export interface GitSearchOptions {
 
 /** Options for {@link GitRepository.searchLines}: a binary file is always left out. */
 export type GitSearchLinesOptions = Omit<GitSearchOptions, "binary">;
+
+/** A line {@link GitRepository.searchLineRecords} gives. */
+export interface GitSearchLine {
+  /** Its file's name: from the top, `/`-separated, never quoted, U+FFFD for a byte that is no UTF-8. */
+  readonly path: string;
+  /** Its number, from 1. */
+  readonly line: number;
+  /** The line without the `\n` it ends in, a `\r` before that kept; U+FFFD for a byte that is no UTF-8. */
+  readonly text: string;
+}
 
 /** Options for {@link GitRepository.untracked}. */
 export interface GitUntrackedOptions {
@@ -245,6 +258,10 @@ export type GitUntrackedMode = "all" | "normal" | "no";
 /** What {@link GitRepository.changes} passes over in a submodule, as git's `--ignore-submodules`: nothing, its own
  *  untracked files, or all but another commit checked out. */
 export type GitIgnoreSubmodules = "none" | "untracked" | "dirty";
+
+/** What {@link GitRepository.diff} passes over in a submodule: as {@link GitIgnoreSubmodules}, or `"all"`, any change of
+ *  one, added and deleted too, but where the index or a revision has a file made a submodule or the reverse. */
+export type GitDiffIgnoreSubmodules = GitIgnoreSubmodules | "all";
 
 /** Options for {@link GitRepository.changes}. */
 export interface GitChangesOptions {
@@ -341,6 +358,9 @@ export interface GitWorktree {
  *    user's config has git show a patch changes nothing in it. */
 export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat" | "hunks" | "patch";
 
+/** How {@link GitRepository.diff} finds the lines that changed, as git's `--diff-algorithm`. */
+export type GitDiffAlgorithm = "myers" | "minimal" | "patience" | "histogram";
+
 /** Options for {@link GitRepository.diff}. */
 export interface GitDiffOptions {
   /** The old side: a revision, a commit's, a tag's or a tree's, or `{ index: true }`: the index against the work tree,
@@ -371,6 +391,10 @@ export interface GitDiffOptions {
   /** `-U<n>`, for `"patch"` and {@link GitRepository.diffRecords} alone: how many unchanged lines are shown before and
    *  after each change, a fraction cut off; `Infinity`, the whole file, below 0, none. Default 3. */
   context?: number | undefined;
+  /** `--diff-algorithm`: how the lines are paired, for the formats that count or show them and
+   *  {@link GitRepository.diffRecords}, over `diff.algorithm` and over the `diff.<driver>.algorithm` of a file's own.
+   *  Default: as those say, `"myers"` where none does. */
+  algorithm?: GitDiffAlgorithm | undefined;
   /** `--binary`, for `"patch"` alone: a binary file's change with its data, which `git apply` and `git apply -R` take
    *  back; it is not byte for byte git's, see {@link GitRepository.diff}. Default `false`: one line tells it. */
   binary?: boolean | undefined;
@@ -381,6 +405,8 @@ export interface GitDiffOptions {
   srcPrefix?: string | undefined;
   /** `--dst-prefix`: the new side's, as `srcPrefix`. Default `"b/"`. */
   dstPrefix?: string | undefined;
+  /** `--ignore-submodules`, whatever the config says. Default `"untracked"`, git's own. */
+  ignoreSubmodules?: GitDiffIgnoreSubmodules | undefined;
   /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`), of those listed
    *  where both are given, as git 2.36 and later. With a `*`, every change when one of them is there, else nothing.
    *  Default every change. */
@@ -407,6 +433,12 @@ export interface GitDiffRecordsOptions extends Omit<GitDiffOptions, "format" | "
   text?: boolean | undefined;
   /** Tell which lines were moved, in each hunk's `moved`. Default `false`. */
   moved?: boolean | undefined;
+  /** With `untracked`, those files as `git status -uall` lists them, not as `git add --intent-to-add` would have them:
+   *  each is a change of its own, no renamed file's new side, and beside the deletion or the rename of a tracked file
+   *  whose name it has; one the user may not read is told ({@link GitDiffFile.unread}), where the answer is else
+   *  `null`; and a repository is no file but a name in {@link GitDiffRecords.nested}, one with no commit too. The text
+   *  has no part for either. Default `false`. */
+  untrackedApart?: boolean | undefined;
 }
 
 /** Lines of both sides, numbered from 1. A side with a count of 0 has none: its start is the line before them, 0 at the
@@ -473,6 +505,13 @@ export interface GitDiffFile {
   readonly newMode: number;
   /** Git shows no lines of a side, taking it for binary. With a `T`, the other side may have a hunk. */
   readonly binary: boolean;
+  /** The index does not hold the new side, which `untracked` asked for: git status' `?`, not its `A`. A renamed
+   *  file's too, unless {@link GitDiffRecordsOptions.untrackedApart}. */
+  readonly untracked: boolean;
+  /** The user may not read this untracked file: `hunks` is empty for that, not for an empty file, and in a folder the
+   *  user may not enter `newMode` is a plain file's, `0o100644`, whatever it is. With
+   *  {@link GitDiffRecordsOptions.untrackedApart} alone, and never on Windows, where the answer is `null`. */
+  readonly unread: boolean;
   /** None where no line changed (the mode or the name alone, an empty file), for a binary file or an unmerged one.
    *  With a `T`, the old file's, deleted, then the new one's, added. */
   readonly hunks: readonly GitDiffHunk[];
@@ -487,6 +526,10 @@ export interface GitDiffFile {
 export interface GitDiffRecords {
   /** In the patch's order. */
   readonly files: readonly GitDiffFile[];
+  /** The untracked repositories, whose files are not this one's: names as {@link GitRepository.untracked} gives them,
+   *  each ending in `/`, whatever `filter` lists. Empty without {@link GitDiffRecordsOptions.untrackedApart}: each is
+   *  then an added submodule in `files`. */
+  readonly nested: readonly string[];
   /** The patch; `null`: not asked for, or a hunk's heading is `null`. */
   readonly text: Buffer | null;
 }
@@ -615,10 +658,17 @@ export interface GitLogOptions {
   message?: string | undefined;
 }
 
-/** Options for {@link GitRepository.logRecords}: those of {@link GitRepository.log}, and how a rename is told. */
-export interface GitLogRecordsOptions extends GitLogOptions {
-  /** As in {@link GitDiffOptions}: a deleted and an added file at least half alike are one change, `R`. Default
-   *  `false`. */
+/** A field of {@link GitLogRecord} to ask {@link GitRepository.logRecords} for. */
+export type GitLogField = "parents" | "tree" | "commitTime" | "files";
+
+/** Options for {@link GitRepository.logRecords}: those of {@link GitRepository.log}, what to tell of each commit, and
+ *  how a rename is told. */
+export interface GitLogRecordsOptions<F extends GitLogField = "files"> extends GitLogOptions {
+  /** What each record has beside `id` and `boundary`; `[]`: nothing. `"files"` costs a diff for each commit; the others
+   *  read no object of a commit that git's commit-graph gives. Default `["files"]`. */
+  fields?: readonly F[] | undefined;
+  /** With the field `"files"`, as in {@link GitDiffOptions}: a deleted and an added file at least half alike are one
+   *  change, `R`. Default `false`. */
   renames?: boolean | undefined;
 }
 
@@ -633,12 +683,25 @@ export interface GitLogFile {
   readonly oldPath: string | null;
 }
 
-/** A commit {@link GitRepository.logRecords} gives. */
+/** A commit {@link GitRepository.logRecords} gives, with every field it may be asked for. An answer has those asked
+ *  alone, so its type is {@link GitLogRecordOf}: `GitLogRecordOf<"files">[]` where `fields` is left out. */
 export interface GitLogRecord {
   /** Its whole id, 40 or 64 hex digits. */
   readonly id: string;
   /** Whether it is one that `boundary` added. */
   readonly boundary: boolean;
+  /** The ids of its parents as git sees them: those a graft or a replacement gives it, none where a shallow clone was
+   *  cut. */
+  readonly parents: readonly string[];
+  /** The id of its tree; of a replaced commit, its replacement's. */
+  readonly tree: string;
+  /** When it was committed, in milliseconds since 1970, by which git orders commits; 0 where its text names no time.
+   *  One before 1970, or 2^34 seconds or more after it, which a commit-graph has no room for, may come out as
+   *  another. */
+  readonly commitTime: number;
   /** What it changed; empty for a merge, but with `firstParent`, and for a commit of no change. */
   readonly files: readonly GitLogFile[];
 }
+
+/** A commit with the fields `F`, those asked. */
+export type GitLogRecordOf<F extends GitLogField> = Pick<GitLogRecord, "id" | "boundary" | F>;

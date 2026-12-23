@@ -1096,7 +1096,8 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       chmodSync(`${dir}/.git/tools/git`, 0o755);
       return dir;
     });
-    const every = [...FORMS, { format: "hunks" } as const];
+    const forms: GitDiffOptions[] = [...FORMS, { format: "hunks" }, { format: "patch" }];
+    const every = [...forms, ...forms.map((form) => ({ ...form, algorithm: "myers" as const }))];
     // only the formats that count read that file: the others answer as git with no system file
     const tools = () => `${dir}/.git/tools`; // a script, which may run any git
     const unknown = new GitRepository({
@@ -1106,7 +1107,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     for (const form of every) {
       const known = cases.repository(dir).diffSync(form);
       expect(unknown.diffSync(form), `system config unknown: ${JSON.stringify(form)}`).toEqual(
-        form.format === "numstat" || form.format === "raw-numstat" || form.format === "hunks" ? null : known,
+        /numstat|hunks|patch/.test(form.format ?? "") ? null : known,
       );
     }
     // The user's diff.algorithm is read after the system's file, but a core.bigFileThreshold there still counts
@@ -1123,8 +1124,9 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const said = await cases.ask(dir, ["diff", "--numstat"], { ...user, GIT_CONFIG_SYSTEM: `${dir}/.git/system` });
     expect(said?.toString()).toBe("-\t-\ta\n");
     const set = new GitRepository({ root: dir, env: { ...user, PATH: tools() } });
-    for (const format of ["numstat", "raw-numstat", "hunks"] as const) {
+    for (const format of ["numstat", "raw-numstat", "hunks", "patch"] as const) {
       expect(set.diffSync({ format }), `a system config unknown that sets more: ${format}`).toBeNull();
+      expect(set.diffSync({ format, algorithm: "myers" }), `beside algorithm: ${format}`).toBeNull();
     }
   });
 

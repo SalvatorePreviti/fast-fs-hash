@@ -217,14 +217,15 @@ export type NativeGitChangesArgs = [
 ];
 
 /** What gitDiffRecords gives: the files and their hunks as numbers, the files' names, the hunks' headings, and the
- *  patch, null where it is not asked for or has a heading not known, and where moved lines are asked for theirs
- *  (git-diff-core.h's GitDiffAnswer). */
+ *  patch, null where it is not asked for or has a heading not known, where moved lines are asked for theirs, and where
+ *  untracked files are asked for apart the repositories among them (git-diff-core.h's GitDiffAnswer). */
 export type NativeGitDiffRecords = readonly [
   numbers: Uint32Array,
   names: Buffer,
   headings: Buffer,
   text: Buffer | null,
   moved: Uint32Array | null,
+  nested: Buffer | null,
 ];
 
 /** One gitDiff or gitDiffRecords call's. */
@@ -254,6 +255,12 @@ export type NativeGitDiffArgs = [
   binary: boolean,
   srcPrefix: string,
   dstPrefix: string,
+  /** Of gitDiffRecords alone. */
+  untrackedApart: boolean,
+  /** git's word for it; `undefined`: untracked. */
+  ignoreSubmodules: string | undefined,
+  /** git's word for it; `undefined`: as configured. */
+  algorithm: string | undefined,
 ];
 
 /** One gitShortIds call's. */
@@ -313,7 +320,12 @@ export type NativeGitLog = [
   boundary: boolean,
   /** 0, the ids alone, a line each; 1, each commit's changed names too, as logRecordsOf reads them; 2, with renames. */
   names: number,
+  /** The fields beside those, the sum of 1, the parents; 2, the tree; 4, the time: 0, a Buffer answers. */
+  fields: number,
 ];
+/** `inside`: how many commits come before the boundary's. Of each commit, `numbers`: how many parents, its time in
+ *  seconds; `ids`, a line each: its own, its tree's, its parents'; `files`: what `names` alone gives. */
+export type NativeGitLogColumns = readonly [inside: number, numbers: Float64Array, ids: Buffer, files: Buffer | null];
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
  *  `types`/`dirs` are parallel to `paths`; `WatchEvent` objects are built lazily
@@ -824,8 +836,8 @@ export interface BindingExportNative {
   gitAheadBehind(this: void, ...args: NativeGitHistoryPair): Promise<Buffer | null>;
   gitAheadBehindSync(this: void, ...args: NativeGitHistoryPair): Buffer | null;
   /** An id a line. */
-  gitLog(this: void, ...args: NativeGitLog): Promise<Buffer | null>;
-  gitLogSync(this: void, ...args: NativeGitLog): Buffer | null;
+  gitLog(this: void, ...args: NativeGitLog): Promise<Buffer | NativeGitLogColumns | null>;
+  gitLogSync(this: void, ...args: NativeGitLog): Buffer | NativeGitLogColumns | null;
   /** The lines of gitRefList. */
   gitMergedInto(
     this: void,
