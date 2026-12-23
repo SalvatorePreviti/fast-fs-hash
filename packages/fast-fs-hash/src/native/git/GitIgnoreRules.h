@@ -414,17 +414,18 @@ namespace fast_fs_hash {
       });
     }
 
-    /** As folderFrames of `folder`, spelled as the top is, its record `held` kept by the caller with its own;
+    /** As folderFrames of `folder`, `key` as the top is spelled, its record `held` kept by the caller with its own;
      *  `walked`: the caller just listed the folder. */
     bool folderFramesIn(
       GitHeldFiles & held,
+      const std::string & key,
       const std::string & folder,
       GitIgnoreCall call,
       bool listed,
       std::vector<GitFrame> & frames,
       bool walked = false
     ) {
-      return this->ownFrames_(held, folder, folder, call, listed, frames, walked);
+      return this->ownFrames_(held, key, folder, call, listed, frames, walked);
     }
 
     /** As topFrames from the top, its record `held` kept by the caller with its own. */

@@ -6,8 +6,10 @@ import { Watcher } from "fast-fs-hash";
 import { describe, expect, it } from "vite-plus/test";
 
 import { IN_ONE_TICK } from "../_in-one-tick";
+import { replayAskGit } from "../_replayed-git";
 import { WATCH_BACKENDS } from "./_backends";
 import { renameSync } from "./_fs-steps";
+import { git, GIT_ENV } from "./_git-repo";
 import { waitFor } from "./_wait-for";
 import {
   CASE_INSENSITIVE,
@@ -1813,6 +1815,103 @@ for (const backend of WATCH_BACKENDS) {
         1,
       ]);
     });
+
+    /** Makes `dir` a repository whose rules above pkg/app name paths in it by each kind of line. */
+    const linkedRepo = (dir: string) => {
+      git(dir, "init", "-q");
+      files(dir, {
+        ".git/info/exclude": "secret*\n",
+        ".gitignore": "*.log\n!keep.log\n/pkg/app/gen/\npkg/*/*.tmp\n/app/no.txt\n",
+        "pkg/.gitignore": "app/out/\n/no.txt\n",
+        "pkg/app/.gitignore": "/own.txt\n",
+        "pkg/app/deep/.gitignore": "d*.js\n",
+      });
+    };
+
+    it.skipIf(WINDOWS)(
+      "applies the rules of the repository a link leads the root into, as git started there does",
+      async () => {
+        const dir = freshDir();
+        const outer = freshDir();
+        linkedRepo(dir);
+        git(outer, "init", "-q");
+        files(outer, { ".gitignore": "*.txt\n*.js\n" }); // none of it reaches a root linked out of it
+        const plain = freshDir(); // in no repository
+        symlinkSync(join(dir, "pkg", "app"), join(plain, "app"));
+        symlinkSync(join(dir, "pkg"), join(plain, "pkg"));
+        symlinkSync(join(dir, "pkg", "app"), join(outer, "app"));
+        symlinkSync(join("pkg", "app"), join(dir, "within"));
+        const names = ["a.log", "keep.log", "gen/g.js", "deep/gen/k.js", "a.tmp", "deep/a.tmp", "out/o.js", "no.txt"];
+        names.push("secret", "own.txt", "deep/own.txt", "deep/d.js", "deep/e.js");
+        const kept = ["deep/a.tmp", "deep/e.js", "deep/gen/k.js", "deep/own.txt", "keep.log", "no.txt"];
+        const roots = [join(plain, "app"), join(plain, "pkg", "app"), join(outer, "app"), join(dir, "within")];
+        const made = roots.map((paths) => collect(opts({ paths, gitignore: true, env: GIT_ENV })));
+        for (const { w, batches } of made) {
+          await w.start().flush();
+          batches.length = 0;
+        }
+
+        files(join(dir, "pkg", "app"), Object.fromEntries(names.map((name) => [name, "1"])));
+        const answers = [];
+        for (const [i, { w, batches }] of made.entries()) {
+          await w.flush();
+          const root = roots[i];
+          const said = replayAskGit(root, ["check-ignore", ...names], GIT_ENV)
+            .out.toString()
+            .split("\n");
+          answers.push({
+            git: names.filter((name) => !said.includes(name)).sort(),
+            events: relEvents(batches, root),
+            asked: names.filter((name) => !w.isIgnored(join(root, name), false)).sort(),
+          });
+        }
+
+        const answer = { git: kept, events: kept.map((name) => `create ${name}`), asked: kept };
+        expect(answers).toEqual(roots.map(() => answer));
+      },
+    );
+
+    it.skipIf(WINDOWS).each([false, true])(
+      "applies a changed rule above the folder a link leads the root to, and the link's own way elsewhere (the repository watched too: %s)",
+      async (both) => {
+        const dir = freshDir();
+        const plain = freshDir(); // in no repository
+        files(dir, { ".git/": "", "pkg/.gitignore": "app/a.txt\n", "pkg/app/a.txt": "1", "pkg/app/b.txt": "1" });
+        files(dir, { "lib/app/a.txt": "1", "lib/.gitignore": "app/b.txt\n", "lib/app/b.txt": "1" });
+        const root = join(plain, "app");
+        symlinkSync(join(dir, "pkg", "app"), root);
+        const batches = await startCollect(opts({ paths: both ? [root, dir] : root, gitignore: true }));
+        const step = async (change: () => void) => {
+          batches.length = 0;
+          change();
+          await watchers[0].flush();
+          const events = netIn(plain, batches).filter((e) => !e.includes(".."));
+          return {
+            events,
+            ignored: ["a.txt", "b.txt"].filter((name) => watchers[0].isIgnored(join(root, name), false)),
+          };
+        };
+
+        const steps = [
+          await step(() => files(dir, { "pkg/.gitignore": "/app/b.txt\n" })),
+          await step(() => files(dir, { ".gitignore": "pkg/app/a.txt\n" })),
+          await step(() => renameSync(join(dir, ".git"), join(dir, "was"))),
+          await step(() => renameSync(join(dir, "was"), join(dir, ".git"))),
+          await step(() => {
+            rmSync(root);
+            symlinkSync(join(dir, "lib", "app"), root);
+          }),
+        ];
+
+        expect(steps).toEqual([
+          { events: ["create app/a.txt", "delete app/b.txt"], ignored: ["b.txt"] },
+          { events: ["delete app/a.txt"], ignored: ["a.txt", "b.txt"] },
+          { events: ["create app/a.txt", "create app/b.txt"], ignored: [] },
+          { events: ["delete app/a.txt", "delete app/b.txt"], ignored: ["a.txt", "b.txt"] },
+          { events: ["create app/a.txt"], ignored: ["b.txt"] },
+        ]);
+      },
+    );
 
     it.skipIf(WINDOWS)("follows a root's way out of a repository and back while it runs", async () => {
       const dir = freshDir();
