@@ -697,6 +697,25 @@ describe("the memory a Watcher tells JS of", () => {
     near(await external(), one, "one copy");
   });
 
+  it("is one copy of a folder two repositories read at once", async () => {
+    const dir = repo();
+    const folders = Array.from({ length: 10 }, (_, i) => `${dir}/sub${i}`);
+    for (const folder of folders) {
+      put(`${folder}/.gitignore`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
+    }
+    await sleep(100); // as above
+    const [first, second] = [keeping(dir), new GitRepository({ root: folders[0], env: GIT_ENV, revalidate: false })];
+    onTestFinished(() => second.dispose());
+    const before = await external();
+    expect([first, second].map((one) => one.isIgnoredSync([`${folders[0]}/name7`]))).toEqual([[true], [true]]);
+    const one = (await external()) - before;
+    for (const folder of folders.slice(1)) {
+      const pooled = second.isIgnored([`${folder}/name7`]);
+      expect([first.isIgnoredSync([`${folder}/name7`]), await pooled]).toEqual([[true], [true]]);
+    }
+    near((await external()) - before, one * folders.length, "one copy of each");
+  });
+
   it("is one copy of a core.excludesFile the work trees below one root share", async () => {
     const dir = repo();
     const trees = ["one", "two", "three", "four"].map((name) => join(dir, name));
