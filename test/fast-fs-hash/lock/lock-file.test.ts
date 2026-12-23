@@ -87,6 +87,14 @@ function worker(args: object): Worker {
   return thread;
 }
 
+/** For a worker: once raised, it gives up what it holds and waits for, 20 ms later. */
+const newFlag = (): Int32Array => new Int32Array(new SharedArrayBuffer(4));
+
+function raise(flag: Int32Array): void {
+  Atomics.store(flag, 0, 1);
+  Atomics.notify(flag, 0);
+}
+
 /** Blocks the thread until `ms` have passed: the timers due meanwhile run before anything else that is. */
 function spin(ms: number): void {
   const end = performance.now() + ms;
@@ -450,11 +458,15 @@ describe.skipIf(NONE)("LockFile", () => {
   describe("lockSync", () => {
     it("blocks until the lock is free, ahead of this thread's own waits", async () => {
       const key = newKey();
-      const thread = worker({ hold: key, maxHeldMs: 20 });
-      expect(await message(thread)).toBe("held");
+      const flag = newFlag();
+      expect(await message(worker({ hold: key, flag }))).toBe("held");
       const wait = locks.lock(key);
       const pids: (number | null)[] = [];
-      const lock = locks.lockSync(key, { timeoutMs: 2000, onWait: (pid) => pids.push(pid) });
+      const onWait = (pid: number | null): void => {
+        pids.push(pid);
+        raise(flag); // the holder's time begins here: freed before, the lock is the earlier wait's
+      };
+      const lock = locks.lockSync(key, { timeoutMs: 2000, onWait });
       expect([lock.state, pids, look(key)]).toEqual(["held", [process.pid], TAKEN]);
       lock.release();
       const next = await wait;
@@ -507,11 +519,14 @@ describe.skipIf(NONE)("LockFile", () => {
     it("is busy after its wait, though this thread's own earlier wait gets the lock as it ends", async () => {
       const key = newKey();
       const held = other.tryLock(key, { shared: true });
-      const thread = worker({ hold: newKey(), wait: key, until: PATH });
+      const flag = newFlag();
+      const thread = worker({ hold: newKey(), wait: key, flag });
       expect(await message(thread)).toBe("held");
       const earlier = locks.lock(key, { shared: true }); // behind the thread's, which gives up once we block
-      const told = new LockFile(PATH, { tellWaits: true });
-      expect((await refusal(() => told.lockSync(key, { timeoutMs: 100 })))[0]).toBe("ETIMEDOUT");
+      const started = performance.now();
+      const [code] = await refusal(() => locks.lockSync(key, { timeoutMs: 100, onWait: () => raise(flag) }));
+      // At once only where this thread was so slow to block that the other's wait had ended
+      expect(code).toBe(performance.now() - started < 100 ? "EDEADLK" : "ETIMEDOUT");
       await thread.terminate();
       (await earlier).release();
       held.release();
@@ -529,7 +544,7 @@ describe.skipIf(NONE)("LockFile", () => {
       const at = join(link, "locks");
       const thread = worker({ path: `${from} apart`, hold: "a", until: at, renames: [`${link} new`, link] });
       expect(await message(thread)).toBe("held");
-      expect((await refusal(() => new LockFile(at, { tellWaits: true }).lockSync("a")))[0]).toBe("EDEADLK");
+      expect((await refusal(() => new LockFile(at).lockSync("a", { timeoutMs: 3000 })))[0]).toBe("EDEADLK");
       expect(own.state).toBe("held");
       own.release();
     });
@@ -772,15 +787,13 @@ describe.skipIf(NONE)("LockFile", () => {
     };
 
     it("tells of a process that waits, by any call, until its last wait ends", async () => {
-      const told = new LockFile(PATH, { tellWaits: true });
       const waits = (): boolean[] => [locks, other].map((file) => file.waits(process.pid));
       const [a, b] = [newKey(), newKey()];
-      const held = [told.tryLock(a), other.tryLock(b)];
+      const held = [locks.tryLock(a), other.tryLock(b)];
       const abort = new AbortController();
-      const untold = locks.lock(a);
       expect(waits()).toEqual([false, false]);
-      const all = told.lockAll([b, newKey()]);
-      const aborted = told.lock(a, { signal: abort.signal }).catch(() => {});
+      const all = locks.lockAll([b, newKey()]);
+      const aborted = locks.lock(a, { signal: abort.signal }).catch(() => {});
       expect(waits()).toEqual([true, true]);
       abort.abort();
       await aborted;
@@ -789,13 +802,12 @@ describe.skipIf(NONE)("LockFile", () => {
       (await all).release();
       expect(waits()).toEqual([false, false]);
       const again = other.tryLock(b);
-      told.lockSync(b, { timeoutMs: 1, orState });
-      await told.lock(b, { timeoutMs: 1, orState });
-      expect(() => runInNewContext("f()", { f: () => told.lockSync(b) }, { timeout: 5 })).toThrow(/timed out/);
+      locks.lockSync(b, { timeoutMs: 1, orState });
+      await locks.lock(b, { timeoutMs: 1, orState });
+      expect(() => runInNewContext("f()", { f: () => locks.lockSync(b) }, { timeout: 5 })).toThrow(/timed out/);
       expect(waits()).toEqual([false, false]);
       again.release();
       held[0]?.release();
-      (await untold).release();
     });
 
     it("tells of a thread that blocks, and of another process until it is killed", async () => {
@@ -805,7 +817,7 @@ describe.skipIf(NONE)("LockFile", () => {
       await seen(process.pid);
       await blocked.terminate();
       expect(other.waits(process.pid)).toBe(false);
-      const waiting = child({ mode: "lock-file", path: PATH, key, tellWaits: true });
+      const waiting = child({ mode: "lock-file", path: PATH, key });
       const pid = Number(waiting.pid);
       await seen(pid);
       expect([locks.waits(pid), locks.holder(key)]).toEqual([true, process.pid]);
@@ -893,29 +905,29 @@ describe.skipIf(NONE)("LockFile", () => {
       (await waits[1])?.release();
     });
 
-    it.each<[string, (told: LockFile) => FileLock | Promise<FileLock>]>([
-      ["lock", (told) => told.lock("a")],
-      ["lockSync", (told) => told.lockSync("a")],
-      ["lockAll", (told) => told.lockAll(["a"])],
-    ])("deleted during a told wait by %s: the wait goes on in the new one", async (how, call) => {
-      const at = join(ROOT, `told ${how}`);
-      const told = new LockFile(at, { tellWaits: true });
-      told.tryLock("a").release();
+    it.each<[string, (file: LockFile) => FileLock | Promise<FileLock>]>([
+      ["lock", (file) => file.lock("a", { timeoutMs: 3000 })],
+      ["lockSync", (file) => file.lockSync("a", { timeoutMs: 3000 })],
+      ["lockAll", (file) => file.lockAll(["a"], { timeoutMs: 3000 })],
+    ])("deleted during a wait by %s: the wait goes on in the new one", async (how, call) => {
+      const at = join(ROOT, `waits ${how}`);
+      const file = new LockFile(at);
+      file.tryLock("a").release();
       linkSync(at, `${at} apart`);
       expect(await message(worker({ path: `${at} apart`, hold: "a", until: at, removes: at }))).toBe("held");
-      const lock = await call(told);
-      const theirs = apart(at, `told ${how} new`);
+      const lock = await call(file);
+      const theirs = apart(at, `waits ${how} new`);
       expect([lock.state, theirs.tryLock("a").state, theirs.waits(process.pid)]).toEqual(["held", "busy", false]);
       lock.release();
     });
 
-    it("replaced during a told wait: the new one tells it, and the wait ends there", async () => {
+    it("replaced during a wait: the new one tells it, and the wait ends there", async () => {
       const at = join(ROOT, "told on");
-      const told = new LockFile(at, { tellWaits: true });
-      told.tryLock("a").release();
+      const file = new LockFile(at);
+      file.tryLock("a").release();
       const old = apart(at, "told on 1");
       const first = old.tryLock("a");
-      const wait = told.lock("a");
+      const wait = file.lock("a");
       expect(old.waits(process.pid)).toBe(true);
       // Its lock taken before it is there: the wait may look at any moment, and would have a free one
       writeFileSync(`${at} new`, "");
@@ -931,7 +943,7 @@ describe.skipIf(NONE)("LockFile", () => {
       while (!ended && !next.waits(process.pid)) {
         await nap(1); // the wait moves on another thread, and tells nobody
       }
-      expect([told.waits(process.pid), old.waits(process.pid)]).toEqual([true, false]);
+      expect([file.waits(process.pid), old.waits(process.pid)]).toEqual([true, false]);
       second.release();
       const lock = await wait;
       expect([lock.state, next.tryLock("a").state, next.waits(process.pid)]).toEqual(["held", "busy", false]);
@@ -958,7 +970,6 @@ describe.skipIf(NONE)("LockFile", () => {
       const old = here?.tryLock("a");
       const taken = there?.tryLock("a");
       const waits = [mine.lock("a"), ...[mine, ...others].map((each) => each.lock("a", { timeoutMs: 40, orState }))];
-      const told = new LockFile(mine.path, { tellWaits: true }).lock("a");
       const waiting = (): (boolean | undefined)[] => [here, there].map((file) => file?.waits(process.pid));
       expect(waiting()).toEqual([true, false]);
       lead("there");
@@ -973,7 +984,6 @@ describe.skipIf(NONE)("LockFile", () => {
       const lock = await waits[0];
       expect([lock?.state, there?.tryLock("a").state]).toEqual(["held", "busy"]);
       lock?.release();
-      (await told).release();
       expect(waiting()).toEqual([false, false]);
     });
   });

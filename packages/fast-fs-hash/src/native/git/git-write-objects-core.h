@@ -606,66 +606,77 @@ namespace fast_fs_hash {
     });
   }
 
-  /** Opens `repository` into `opened`, and how its config has objects written into `form`; false where git opens none,
-   * or only git can. */
-  inline bool git_open_to_write_(GitRepository & repository, GitRepositoryObjects & opened, GitWriteForm & form) {
-    std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_READS_DEFAULT);
-    if (settings == nullptr) {
-      return false;
+  /** How objects are written by `settings`, a whole config; none where git refuses it, or only git can tell. */
+  inline std::optional<GitWriteForm> git_form_to_write_(const GitSettings & settings) {
+    if (!settings.systemKnown) {
+      git_why_("config of the system");
+      return std::nullopt;
     }
-    if (!settings->systemKnown) {
-      return git_why_("config of the system");
+    return git_write_form_(settings.entries);
+  }
+
+  /** Writes `objects`, their ids set, into `store` by `form`: one of each id, those there made young instead, for which
+   *  a `fresh` repository is asked for loose ones alone. What the system refused is in `answer`. */
+  inline void git_write_each_(
+    GitObjectStore & store,
+    const std::vector<GitNewObject> & objects,
+    const GitWriteForm & form,
+    bool fresh,
+    GitWriteAnswer & answer
+  ) {
+    std::vector<const GitNewObject *> each;
+    each.reserve(objects.size());
+    for (const GitNewObject & object : objects) {
+      each.push_back(&object);
     }
-    const std::optional<GitWriteForm> told = git_write_form_(settings->entries);
-    if (told) {
-      form = *told;
-    }
-    return told && opened.open(repository, std::move(settings));
+    // In the order given, the first of an id kept: a tree after what it names, where the caller has it so
+    std::ranges::stable_sort(each, {}, &GitNewObject::oid);
+    const auto twice = std::ranges::unique(each, {}, &GitNewObject::oid);
+    each.erase(twice.begin(), twice.end());
+    std::ranges::sort(each);
+    GitObjectWriter writer(store.folders().front(), store.oidSize(), form, answer);
+    std::unordered_map<std::string, bool> packs;
+    std::erase_if(each, [&](const GitNewObject * object) {
+      return fresh ? writer.touchLoose(*object) : git_freshened_(store, object->oid.data(), packs);
+    });
+    writer.write(std::move(each));
   }
 
   /** Writes `objects`, `fresh`: into a repository just made; false where git opens none, or only git can. */
   inline bool git_write_objects_run(
     GitRepository & repository, std::vector<GitNewObject> & objects, bool fresh, GitWriteAnswer & answer
   ) {
+    std::shared_ptr<const GitSettings> settings =
+      fresh ? repository.open(GitConfigFiles::FORMAT) : repository.openWhole(GitConfigFiles::ALL, GIT_READS_DEFAULT);
+    if (!fresh && settings == nullptr) {
+      return false;
+    }
+    const std::optional<GitWriteForm> form = fresh ? GIT_FRESH_FORM : git_form_to_write_(*settings);
     GitRepositoryObjects opened;
-    GitWriteForm form = GIT_FRESH_FORM;
     if (
-      fresh ? !opened.open(repository, repository.open(GitConfigFiles::FORMAT)) ||
-          !repository.takes(*opened.settings, GIT_READS_DEFAULT)
-            : !git_open_to_write_(repository, opened, form)
+      !form || !opened.open(repository, std::move(settings)) ||
+      (fresh && !repository.takes(*opened.settings, GIT_READS_DEFAULT))
     ) {
       return false;
     }
     const size_t size = opened.oidSize;
-    std::vector<const GitNewObject *> each;
     for (GitNewObject & object : objects) {
       const char * const fault = object.type == GIT_OBJECT_BLOB ? nullptr
         : object.type == GIT_OBJECT_TREE                        ? git_tree_fault_(object.body(), size)
                                                                 : git_headers_fault_(object.type, object.body(), size);
       if (fault != nullptr) [[unlikely]] {
-        answer.failure = "writeObjects: objects[" + std::to_string(each.size()) + "] is no ";
+        answer.failure = "writeObjects: objects[" + std::to_string(&object - objects.data()) + "] is no ";
         answer.failure.append(GIT_TYPE_NAMES[object.type]).append(" git takes: ").append(fault);
         return true;
       }
       Sha sha(size == GIT_OID_MAX);
       sha.update(object.text.data(), object.text.size());
       sha.final(object.oid.data());
-      each.push_back(&object);
     }
     for (const GitNewObject & object : objects) {
       git_append_hex_(answer.ids, object.oid.data(), size);
     }
-    // One of each id, in the order given: a tree after what it names, where the caller has it so
-    std::ranges::sort(each, {}, &GitNewObject::oid);
-    const auto twice = std::ranges::unique(each, {}, &GitNewObject::oid);
-    each.erase(twice.begin(), twice.end());
-    std::ranges::sort(each);
-    GitObjectWriter writer(opened.store->folders().front(), size, form, answer);
-    std::unordered_map<std::string, bool> packs;
-    std::erase_if(each, [&](const GitNewObject * object) {
-      return fresh ? writer.touchLoose(*object) : git_freshened_(*opened.store, object->oid.data(), packs);
-    });
-    writer.write(std::move(each));
+    git_write_each_(*opened.store, objects, *form, fresh, answer);
     return true;
   }
 

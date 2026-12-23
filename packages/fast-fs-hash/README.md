@@ -885,8 +885,9 @@ const repository = new GitRepository({
 
 The reason starts with what stands in the way (`config` and the key where one is known, `attribute`, `index`, `in the way` and the path…); the
 rest of it is for a person or a log, and may change in any release. It is `"unknown"`, never a guess, where the call
-cannot tell: for now, in every method but `writeIndex()`, `resetWorkTree()` and, for its config, `writeObjects()`. What
-`onNull` throws goes to `process.emitWarning`, and the answer stays `null`.
+cannot tell: for now, in every method but `writeIndex()`, `resetWorkTree()` and, for the config it writes by,
+`writeObjects()` and `mergeTree()` with `write`. What `onNull` throws goes to `process.emitWarning`, and the answer stays
+`null`.
 
 #### Git filters
 
@@ -1162,7 +1163,8 @@ const merged = await repository.mergeTree("main", "feature");
 - A text in conflict is in the tree with git's markers, labelled with the names you gave. `favor: "theirs"`
   (`-X theirs`) takes the lines of `theirs` there; a file deleted on one side and changed on the other stays a conflict.
 - Nothing is written: **the id may name no object of the repository**. It tells whether the merge gives a tree you know,
-  such as the target's own.
+  such as the target's own. To read the tree or commit it, ask with `write: true`: the objects the merge makes are
+  written as `writeObjects()` writes by default, texts with markers too, and none where the answer is `null`.
 - `null` is for git to do: several merge bases or none, a rename the answer hangs on, a file added in a folder the other
   side deleted, a symlink, submodule or binary file changed on both sides, a file against a folder, a `merge` driver,
   `merge.default`, `merge.renormalize`, conflicts under another `merge.conflictStyle`, and trees of old git with modes
@@ -2987,14 +2989,14 @@ try {
 
 | API                                   | Description                                                                                       |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `new LockFile(path, options?)`        | Touches no file yet. The first lock makes the file, and the folders it lacks with mode `0700`.    |
+| `new LockFile(path)`                  | Touches no file yet. The first lock makes the file, and the folders it lacks with mode `0700`.    |
 | `await locks.lock(key, options?)`     | Waits its turn and gives the lock, held, or throws. No thread of the pool is kept while it waits. |
 | `locks.lockSync(key, options?)`       | The same, blocking this thread. Refused at once for a lock this thread has itself.                |
 | `await locks.lockAll(keys, options?)` | One lock for all the keys, or none of them. Two `lockAll` of one file never deadlock.             |
 | `await locks.run(key, options?, fn)`  | Calls `fn(lock)` with the lock, frees it however `fn` ends, and gives what `fn` gives.            |
 | `locks.tryLock(key, options?)`        | One look, synchronous. Never throws for a lock it cannot have: look at `lock.state`.              |
 | `locks.holder(key)`                   | The pid of a process that has the lock, or `null`. Takes nothing.                                 |
-| `locks.waits(pid)`                    | Whether that process waits for any lock of the file, by a `LockFile` made with `tellWaits: true`. |
+| `locks.waits(pid)`                    | Whether that process waits for any lock of the file. Takes nothing.                               |
 | `lock.release()`                      | Frees it. Does nothing unless it is held; `using lock = …` calls it at the end of the block.      |
 
 A **key** is any string, or `{ path }` for a lock on a path: one lock under every spelling of the path's folder,
@@ -3049,7 +3051,6 @@ await locks.run("index", { timeoutMs: 1_000, orState: true }, async (lock) => {
 | `onWait`    | `lock`, `lockSync`, `lockAll`, `run` |         | Called once before a wait, with the pid of the holder, or `null` when it is not known. |
 | `orState`   | `lock`, `lockSync`, `lockAll`, `run` | `false` | Gives the lock's state in place of throwing.                                           |
 | `signal`    | `lock`, `lockAll`, `run`             |         | Ends the wait.                                                                         |
-| `tellWaits` | `new LockFile`                       | `false` | Lets `waits` of any process see this one's waits. Each wait then costs a few µs more.  |
 
 ### File Locks notes
 

@@ -1639,7 +1639,8 @@ export class GitRepository {
 
   /**
    * The tree a merge of `theirs` into `ours` gives, as `git merge-tree --write-tree` works it out, and the paths in
-   * conflict. No ref, index or file of the work tree changes, and nothing is written.
+   * conflict. No ref, index or file of the work tree changes. The tree's id may name no object of the repository, as
+   * nothing is written unless `write` asks for it.
    *
    * `ours` and `theirs` are each a commit, by any name {@link resolve} takes (a branch, an id, `HEAD~2`; one starting
    * with a dash too), merged from their merge base. With `base` the merge starts from that, and each of the three may
@@ -1655,12 +1656,15 @@ export class GitRepository {
    * - for a text both sides changed: a `merge` attribute that names a driver, `union` or `binary` too,
    *   `merge.default`, `merge.renormalize`, and `merge.conflictStyle` other than `merge` where it conflicts;
    * - a path in conflict that is no UTF-8;
+   * - with `write`, a config {@link writeObjects} is `null` for, or a merged text of about 1 GiB or more;
    * - a tree git would refuse or write otherwise: out of order, a name twice, an entry of the null id, and a folder one
    *   side alone changed whose own entries have modes of old git (`100664`) or an empty folder.
    *
    * Below such a folder only what its side changed is read, and only where that side lacks a file or folder of the
    * base, as git goes there for one renamed: runs beside git found no other case.
-   * @throws TypeError when `ours`, `theirs` or `base` is no string, or `favor` is not `"theirs"`.
+   * @throws TypeError when `ours`, `theirs` or `base` is no string, `favor` is not `"theirs"`, or `write` is no
+   *  boolean.
+   * @throws Error with `write`, as {@link writeObjects} with the system's `code`, where a file cannot be written.
    * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    *
@@ -2047,7 +2051,11 @@ export class GitRepository {
     if (favor !== undefined && favor !== "theirs") {
       throw new TypeError('mergeTree: favor must be "theirs"');
     }
-    return [this.#native, ours, theirs, base, favor === "theirs"];
+    const write = options?.write ?? false;
+    if (typeof write !== "boolean") {
+      throw new TypeError("mergeTree: write must be a boolean");
+    }
+    return [this.#native, ours, theirs, base, favor === "theirs", write];
   }
 
   #logRecordsArgs(options: GitLogRecordsOptions<GitLogField> | undefined, fields: number): NativeGitLog {

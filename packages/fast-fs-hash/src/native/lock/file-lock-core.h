@@ -47,7 +47,7 @@ namespace fast_fs_hash {
     const uint32_t path;
     const uint64_t id;  // one in the process
     const bool shared;
-    const int64_t mark;  // the slot that tells every process of this wait; under 0: it is not told
+    const int64_t mark;  // the slot that tells every process of this wait
 
     FileLockWaiter(AddonData * pOwner, uint32_t pPath, uint64_t pId, bool pShared, int64_t pMark) noexcept :
       owner(pOwner), path(pPath), id(pId), shared(pShared), mark(pMark) {}
@@ -394,7 +394,7 @@ namespace fast_fs_hash {
     static FileLockWaiter * leave_(File & f, Entry & e, size_t at = 0) {
       FileLockWaiter * waiter = e.queue[at];
       e.queue.erase(e.queue.begin() + static_cast<std::ptrdiff_t>(at));
-      if (waiter->mark >= 0 && --f.told == 0) {
+      if (--f.told == 0) {
         unlock_(f, static_cast<uint64_t>(f.mark));
       }
       return waiter;
@@ -416,7 +416,7 @@ namespace fast_fs_hash {
         });
         queue.insert(own, waiter);
       }
-      if (waiter->mark >= 0 && f.told++ == 0) {
+      if (f.told++ == 0) {
         f.mark = waiter->mark;
         mark_(f);
       }

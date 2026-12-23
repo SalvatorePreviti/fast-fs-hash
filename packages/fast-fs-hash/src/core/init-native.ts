@@ -284,7 +284,12 @@ export interface NativeGitInfo {
 export type NativeGitHistoryArgs = [repository: NativeGitRepository];
 
 type NativeGitHistoryPair = [...NativeGitHistoryArgs, left: string, right: string];
-export type NativeGitMergeTree = [...NativeGitHistoryPair, base: string | undefined, favorTheirs: boolean];
+export type NativeGitMergeTree = [
+  ...NativeGitHistoryPair,
+  base: string | undefined,
+  favorTheirs: boolean,
+  write: boolean,
+];
 export type NativeGitRevisions = [...NativeGitHistoryArgs, revisions: readonly string[]];
 /** `types`: git's numbers of them, 1 a commit, 2 a tree, 3 a blob, 4 a tag; `bodies`: a body for each. */
 export type NativeGitWriteObjects = [...NativeGitHistoryArgs, types: number[], bodies: Uint8Array[], fresh: boolean];
@@ -864,7 +869,7 @@ export interface BindingExportNative {
   fileLockWaitId(this: void): number;
   /**
    * As fileLockTake, once the lock is had or cannot be, and after one that answered 0; `id`: for fileLockCancel.
-   * `mark`: a slot held, shared, while it waits, in whichever file that is; under 0: none.
+   * `mark`: a slot held, shared, while it waits, in whichever file that is.
    */
   fileLockWait(this: void, path: number, key: string, shared: boolean, id: number, mark: number): Promise<number>;
   /** The wait resolves to 0, unless it was settled before. */
