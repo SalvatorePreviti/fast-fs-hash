@@ -1009,15 +1009,18 @@ the blob the index has of a changed file is replaced, where against the work tre
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules, and for a pathspec with an empty part), or where the content of a
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to, or where `core.bigFileThreshold` is a value git refuses, git drops a change of the stat alone and then refreshes the index it can lock, hashing a file whose stat changed. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, for the index of a repository with
-no work tree, where `diff.default.binary`, `funcname` or `xfuncname` is set, where `diff.algorithm` is other than
-`myers` or `default` or the diff driver of a file counted (of a renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is a
+no work tree, where `diff.default.binary`, `funcname` or `xfuncname` is set, where `diff.algorithm` names none git knows or the `algorithm` of a counted file's driver has no value, where `diff.indentHeuristic` is no boolean, where `core.bigFileThreshold` is a
 value git refuses and git reads it (against the index or the work tree, where git may fail as it hashes a racy file;
 between revisions, at a side judged binary by its size, which no `diff` attribute decides), where a side counted is
 over 1023 MiB (git fails there too), where the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another; never told on Windows; `GIT_CONFIG_SYSTEM` and
 `GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), and for
 a file so converted;
-`"hunks"` and `"patch"` also where `diff.indentHeuristic` is false, and `"hunks"` for a submodule where the last value of
+`"hunks"` also for a submodule where the last value of
 `diff.submodule` git knows is `diff` (under `log` a submodule has no hunks).
+
+The lines are found by the algorithm `diff.algorithm` names (`myers`, `minimal`, `patience` or `histogram`) or
+`diff.<driver>.algorithm` does for a file's `diff` attribute, which git then keeps for the files after it. Those of
+`histogram` are git 2.54's and later, which looks again for equal lines in a hunk it moved.
 
 `"patch"` is the text `git diff -p` prints, in a Buffer as a file's bytes may be no UTF-8:
 

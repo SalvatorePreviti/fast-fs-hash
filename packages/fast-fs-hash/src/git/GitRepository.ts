@@ -539,8 +539,8 @@ function diffSide(method: DiffMethod, { from, to, mergeBase, untracked }: GitDif
  *   names (`core.ignoreCase`), of objects, of attributes and line ends, of a sparse checkout, of what a stat tells
  *   (`core.fileMode`), and, for `changes` alone, of renames, of untracked files and of `diff.ignoreSubmodules`. `diff`
  *   takes the others whatever it compares, with `diff.submodule`, `diff.autoRefreshIndex`, `core.hooksPath` where a
- *   revision walks (`HEAD~1`), `diff.algorithm` and `diff.*.binary` for the formats that count lines, and
- *   `diff.indentHeuristic` for `"hunks"` and `"patch"`. A `filter.*` git refuses counts where git reads it: for
+ *   revision walks (`HEAD~1`), `diff.algorithm`, `diff.indentHeuristic` and `diff.*.binary` for the formats
+ *   that count lines. A `filter.*` git refuses counts where git reads it: for
  *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not; for `blobIds`,
  *   at every file. A `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`,
  *   where git hashes a file of the work tree (one racy, or whose stat changed for `status` and `changes`), and for
@@ -1089,8 +1089,9 @@ export class GitRepository {
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but `diff.orderFile`, whose
    * patterns order the changes as git's, against the work tree `diff.autoRefreshIndex`, `diff.<driver>.binary` and, by
-   * the formats that count, `diff.algorithm` and `diff.<driver>.algorithm`, which give `null` but for git's default
-   * algorithm, and for `"hunks"` `diff.indentHeuristic` and `diff.submodule`. Two trees cost what their change costs,
+   * the formats that count, `diff.indentHeuristic`, `diff.algorithm` and `diff.<driver>.algorithm`, which git keeps for
+   * the files after it, and for `"hunks"` `diff.submodule`. The lines `histogram` finds are those of git 2.54 and
+   * later, which looks again for equal lines in a hunk it moved. Two trees cost what their change costs,
    * as folders equal on both sides are not read; the index is read whole, and against the work tree each file it has is
    * asked for its stat. Counting lines reads both sides of each change listed, on several threads.
    *
@@ -1141,11 +1142,11 @@ export class GitRepository {
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
    * - counting lines, where a file is counted: `binary`, `funcname` or `xfuncname` of the driver `default` is set (for
    *   `renames` too, where it reads them); one counted, or the source of one renamed, whose `diff` attribute
-   *   {@link attribute} cannot tell; for the index, there is no work tree; `diff.algorithm`, or that of the driver
-   *   named for a file counted, the old path of one renamed, or an unmerged one, is other than `myers` or `default`,
-   *   or {@link config} cannot tell where the system's config is, by the `git` on `PATH`; a side counted is over
-   *   1023 MiB, where git fails too; for `"hunks"` and `"patch"`, `diff.indentHeuristic` is false; for `"hunks"`, a
-   *   submodule is counted and the last value of `diff.submodule` git knows is `diff`;
+   *   {@link attribute} cannot tell; for the index, there is no work tree; {@link config} cannot tell where the
+   *   system's config is, by the `git` on `PATH`; a side counted is over 1023 MiB, where git fails too;
+   *   `diff.algorithm` names none git knows, or the `algorithm` of a counted file's driver has no value;
+   *   `diff.indentHeuristic` is no boolean; for `"hunks"`, a submodule is counted and the last
+   *   value of `diff.submodule` git knows is `diff`;
    * - for `"patch"`, a hunk starts after line 1 and only git can tell its heading: the file's `diff` attribute names a
    *   language whose rule is not known here (`ada`, `bibtex`, `fortran`, `fountain`, `matlab`, `objc`, `pascal`,
    *   `scheme`, `tex`); `diff.<driver>.xfuncname` or `funcname` is set, for a language too; the line found by the rule
