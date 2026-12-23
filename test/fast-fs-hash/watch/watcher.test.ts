@@ -867,26 +867,32 @@ describe.runIf(process.platform === "darwin")('Watcher backend "kqueue" on macOS
     });
   });
 
-  it("swaps to polling with a rule change of a gitTracked watcher unread, then applies it, still reporting a tracked file it ignores", () => {
-    const dir = freshDir();
-    writeFileSync(join(dir, "x.txt"), "1");
-    writeFileSync(join(dir, ".gitignore"), "");
-    git(dir, "init", "-q");
-    git(dir, "add", ".");
-    git(dir, "commit", "-qm", "c");
-    const args = JSON.stringify({ mode: "watch-limit-tracked", dir, past: 100 });
-    const r = spawnSync("sh", ["-c", `ulimit -n 64 && exec "$0" "$1" "$2"`, process.execPath, CHILD_SCRIPT, args], {
-      encoding: "utf8",
-      timeout: 20_000,
-    });
+  it.each([
+    { change: "unread", rulesRead: false },
+    { change: "read as it ran short", rulesRead: true },
+  ])(
+    "swaps to polling with a rule change of a gitTracked watcher $change, then applies it, still reporting a tracked file it ignores",
+    ({ rulesRead }) => {
+      const dir = freshDir();
+      writeFileSync(join(dir, "x.txt"), "1");
+      writeFileSync(join(dir, ".gitignore"), "");
+      git(dir, "init", "-q");
+      git(dir, "add", ".");
+      git(dir, "commit", "-qm", "c");
+      const args = JSON.stringify({ mode: "watch-limit-tracked", dir, past: 100, rulesRead });
+      const r = spawnSync("sh", ["-c", `ulimit -n 64 && exec "$0" "$1" "$2"`, process.execPath, CHILD_SCRIPT, args], {
+        encoding: "utf8",
+        timeout: 20_000,
+      });
 
-    expect({ status: r.status, ...JSON.parse(r.stdout || "{}") }).toEqual({
-      status: 0, // no crash: the handover makes no core call while the core holds no backend
-      codes: ["ELIMIT"],
-      backend: "poll",
-      xy: ["update x.txt"], // y.txt: untracked, ignored by the rule changed before the swap
-    });
-  });
+      expect({ status: r.status, ...JSON.parse(r.stdout || "{}") }).toEqual({
+        status: 0, // no crash: the handover makes no core call while the core holds no backend
+        codes: ["ELIMIT"],
+        backend: "poll",
+        xy: ["update x.txt"], // y.txt: untracked, ignored by the rule changed before the swap
+      });
+    },
+  );
 
   it("polls the whole tree once it needs more open files than the process may hold, giving them back", () => {
     const dir = freshDir();

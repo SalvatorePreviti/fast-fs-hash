@@ -199,6 +199,10 @@ namespace fast_fs_hash {
      *  into `out` with `key` (watch_snapshot_serialize). */
     virtual void writeBaseline(const std::string & key, std::string & out) = 0;
 
+    /** On the loop thread, before a target change: whether the baseline holds `path`. False where another thread owns
+     * it (FSEvents, Win32): the core then goes by the events alone. */
+    virtual bool knows(const std::string & /*path*/) { return false; }
+
     /** At a swap to polling: stopped (beginStop), its baseline handed over with its `unsure` named; it is retired
      *  after. None by default: polling is never swapped. */
     virtual WatchBaseline handOver() {
