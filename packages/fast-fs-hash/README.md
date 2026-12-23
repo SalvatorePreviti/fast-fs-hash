@@ -1849,8 +1849,9 @@ if (await filesEqual("output.bin", "expected.bin")) {
 ## Values Kept per File
 
 `FileValueCache` keeps a value derived from a file (a parse, an id, a line map) and computes it again only when the
-file's size, mtime, ctime or inode changes. A kept value costs one `stat`. The values are held in memory, and between
-runs in a file when you name one.
+file's size, mtime, ctime or inode changes. A kept value costs one `stat`, or none when
+the caller gives the `Stats` it has just asked for as a third argument. The values are held in memory, and between runs
+in a file when you name one.
 
 ```ts
 import { readFileSync } from "node:fs";
@@ -1866,6 +1867,8 @@ const same = configs.getSync("app.json", (path) => JSON.parse(readFileSync(path,
 
 - Use one cache per kind of value: a path has one value, whichever `compute` made it.
 - Calls of `get` made at once share one `compute`. One made after the file changed starts its own.
+- The `Stats` given must be from `stat`, not `lstat`, and just asked for: with ones older than a change, the call may
+  give the value from before it, and where a link was led elsewhere and back since, later calls that other file's.
 - A `compute` that throws or rejects keeps nothing. A value whose file changed while it was computed is not given again
   (a link, or a folder above, led elsewhere and back meanwhile is not noticed).
 - A file changed within the last 50 ms (3 s on a volume with whole-second times), or whose time is ahead of the clock,
@@ -1895,6 +1898,8 @@ imports.saveSync();
 - `saveSync` throws the system's error when it cannot write, and JSON's own for a value JSON refuses (a `BigInt`, a
   cycle). The file then stays as it was, and the values stay held.
 - The file is replaced whole by a rename. When two processes save, the last one's values stay.
+- Its missing folders are made. `disk: { …, makeFolders: false }` makes `saveSync` throw `ENOENT` instead, for a folder
+  another process may have removed.
 - All the values held are saved, those not asked for in this run too, so values of deleted files stay until `maxFiles`
   drops them. Give `maxFiles` twice the count of the files a run asks for: at just the count, one new file can make the
   whole pass compute again.
@@ -1931,6 +1936,7 @@ writeFileAtomicSync("settings.json", JSON.stringify(settings), { mode: 0o600 });
 | `mode`          | the file's own | Permissions, set exactly, on a file already there too. Ignored on Windows         |
 | `newMode`       | any new file's | Permissions of a new file alone, set exactly; unused where `mode` is given        |
 | `flush`         | `true`         | Order the bytes on the disk before the rename; `false` for a cache, see below     |
+| `makeFolders`   | `true`         | Make the missing parent folders; `false` throws `ENOENT` instead                  |
 
 A file that already holds the bytes keeps its **mtime**, which a watcher, a test runner and a reader's own reload key
 on; the call then costs one read and gives `false`. A `mode` that differs is still set. Pass `onlyIfChanged: false`
@@ -1939,8 +1945,8 @@ where the new mtime is the point, as for a stamp.
 **A failure throws** the system's error, with its `code` (`"EACCES"`, `"ENOSPC"`, …), `errno`, `syscall` and `path`,
 and leaves no temp file.
 
-The bytes go to a temp file **beside** the target (missing parent folders are created), are put in order on the disk
-before the rename, and the temp is renamed over the target.
+The bytes go to a temp file **beside** the target (missing parent folders are made, unless `makeFolders: false`), are
+put in order on the disk before the rename, and the temp is renamed over the target.
 
 - The rename itself is not waited for: right after a power cut the file may still be the old one, whole. Its bytes are,
   on Linux, FreeBSD and Windows; macOS only puts them in order.
