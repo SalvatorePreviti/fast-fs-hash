@@ -14,6 +14,8 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
+import { expect } from "vite-plus/test";
+
 import type { Files } from "./_git-import";
 import { commitFirst, dataOf, filesOf, imported, importFirst } from "./_git-import";
 import { gitIs } from "./_git-version";
@@ -330,9 +332,7 @@ export class GitFixtures {
         input: names,
       });
       if (code !== 0) {
-        if (!named) {
-          throw new Error(`git add --intent-to-add: ${said}`);
-        }
+        expect(named, `git add --intent-to-add: ${said}`).toBe(true);
         this.#copies.push(copy);
         return null;
       }
