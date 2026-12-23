@@ -18,8 +18,9 @@ import { join, relative } from "node:path";
 
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { binding } from "../../../packages/fast-fs-hash/src/core/init-native";
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 import { foldLoadSplits } from "./_load-splits";
@@ -336,6 +337,23 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
       }
     },
   );
+
+  it.runIf(resolved === "fsevents")("counts for the tests' reader each rescan of every root", async () => {
+    const dir = fresh();
+    writeFileSync(join(dir, "f.txt"), "aaaa");
+    process.env.FAST_FS_HASH_FSEVENTS_STALL_MS = "1"; // a rescan answers a flush whose cookie is not back by then
+    try {
+      const w = (await watch(dir)).w;
+      const before = binding.watchDropsForTests()!.rescans;
+      await vi.waitFor(async () => {
+        await w.flush();
+        expect(binding.watchDropsForTests()!.rescans).toBeGreaterThan(before);
+      });
+      expect(binding.watchDropsForTests()!.longestNs).toBeGreaterThan(0);
+    } finally {
+      delete process.env.FAST_FS_HASH_FSEVENTS_STALL_MS;
+    }
+  });
 
   it.skipIf(process.platform === "win32")(
     "reports a link in the tree pointed elsewhere within the tick, at a target name as long",

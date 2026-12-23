@@ -2,6 +2,7 @@ import { execFileSync, fork } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   rmdirSync,
@@ -13,12 +14,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { binding } from "../../../packages/fast-fs-hash/src/core/init-native";
 import { watcherInboxedPaths, watcherPendingPaths } from "../../../packages/fast-fs-hash/src/watch/Watcher";
 import { manyFiles } from "../_shared-tree";
 import { tmpRoot } from "../_tmp-root";
@@ -2331,6 +2334,100 @@ function lastEventOf(batches: readonly WatchBatch[], name: string): string | und
     .filter((n) => n.endsWith(` ${name}`))
     .at(-1);
 }
+
+describe.runIf(FSEVENTS)("Watcher [default] — changes that come while its queue is at a folder", () => {
+  /** A watcher of a new folder whose queue stands at the removal of `gone` until release() (FAST_FS_HASH_TEST_HOLD). */
+  async function standing(env: Record<string, string> = {}) {
+    const dir = freshDir();
+    const hold = join(freshDir(), "hold-");
+    mkdirSync(join(dir, "gone"));
+    const set = { FAST_FS_HASH_TEST_HOLD: hold, ...env };
+    Object.assign(process.env, set);
+    let watcher;
+    try {
+      watcher = await started({ ...HELD, paths: dir });
+    } finally {
+      for (const name of Object.keys(set)) {
+        delete process.env[name];
+      }
+    }
+    writeFileSync(`${hold}gone`, "");
+    rmdirSync(join(dir, "gone"));
+    await waitFor(() => existsSync(`${hold}gone.held`));
+    return { dir, ...watcher, release: () => rmSync(`${hold}gone.held`) };
+  }
+
+  /** Files made in `dir`, once some are left to the queue (`capped`: more than it holds); their events as names()
+   *  gives them, sorted. */
+  async function make(dir: string, count: number, until: "copied" | "capped" = "copied"): Promise<string[]> {
+    const before = binding.watchDropsForTests()![until];
+    const made = Array.from({ length: count }, (_, i) => {
+      writeFileSync(join(dir, `f${i}.txt`), "1");
+      return `create f${i}.txt`;
+    });
+    await waitFor(() => binding.watchDropsForTests()![until] > before, 10_000);
+    return made.sort();
+  }
+
+  it("answers flush() once they are told, after the folder", async () => {
+    const { dir, w, batches, release } = await standing();
+    const made = await make(dir, 2_000);
+    let answered = false;
+    const flushed = w.flush().then(() => (answered = true));
+    await pause(100);
+    expect(answered, "answered while the queue stands").toBe(false);
+
+    release();
+    await flushed;
+
+    expect(names(batches).sort()).toEqual(made);
+  });
+
+  it("closes without telling them", async () => {
+    const { dir, w, batches } = await standing();
+    await make(dir, 200);
+    const before = binding.watchDropsForTests()!.taken;
+
+    await w.close();
+    await pause(50);
+
+    expect(batches).toEqual([]);
+    expect(binding.watchDropsForTests()!.taken - before, "copies classified for nobody").toBe(0);
+  });
+
+  it("tells each once where setPaths() adds a root while they wait", async () => {
+    const { dir, w, batches, release } = await standing();
+    const added = freshDir();
+    const made = await make(dir, 2_000);
+    await pause(100);
+    const before = binding.watchDropsForTests()!;
+
+    release();
+    await waitUntil(() => {
+      const { taken, rescans } = binding.watchDropsForTests()!;
+      return taken > before.taken || rescans > before.rescans; // rescans: macOS itself dropped some of them
+    });
+    // Its copy waits behind the switch, by when the stream that saw it is the older one.
+    writeFileSync(join(dir, "last.txt"), "1");
+    w.setPaths([dir, added]);
+    writeFileSync(join(added, "new.txt"), "1");
+    await w.flush();
+
+    expect(names(batches).sort()).toEqual([...made, "create last.txt", "create new.txt"].sort());
+  });
+
+  it("tells them by a rescan where they are more than it holds", async () => {
+    const { dir, w, batches, release } = await standing({ FAST_FS_HASH_TEST_PENDING_MAX: "1000" });
+    const before = binding.watchDropsForTests()!.rescans;
+    const made = await make(dir, 200, "capped");
+
+    release();
+    await w.flush();
+
+    expect(names(batches).sort()).toEqual(made);
+    expect(binding.watchDropsForTests()!.rescans).toBeGreaterThan(before);
+  });
+});
 
 /** Pacing, as between a user's edits: lets the OS queue read empty and a short debounce run out. Never a stand-in for
  *  "the change reached the watcher": that is {@link held}. */
