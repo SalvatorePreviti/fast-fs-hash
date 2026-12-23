@@ -92,7 +92,7 @@ namespace fast_fs_hash {
         const char * const name = this->at_.c_str() + from;
         const int above = this->levels_.empty() ? this->top_ : this->levels_.back().fd;
         int fd = openFolder_(above, name);
-        if (fd < 0 && errno == ENOENT && makes && (::mkdirat(above, name, 0777) == 0 || errno == EEXIST)) {
+        if (fd < 0 && errno == ENOENT && makes && ::mkdirat(above, name, 0777) == 0) {
           fd = openFolder_(above, name);
         }
         if (fd < 0) {
@@ -151,10 +151,11 @@ namespace fast_fs_hash {
       if (!this->opened_.store->plain() || !this->takesConfig_() || !this->apart_(path)) {
         return false;
       }
-      if (!this->wanted_.takeTree(id)) {
-        return true;  // no such tree: a refusal told
+      const GitIndexWriter::Taken taken = this->wanted_.takeTree(id);
+      if (taken == GitIndexWriter::Taken::NO_TREE) {
+        return true;  // a refusal told
       }
-      if (!this->wanted_.ordered(false) || !this->takesNames_()) {
+      if (taken != GitIndexWriter::Taken::ALL || !this->wanted_.ordered(false) || !this->takesNames_()) {
         this->answer_ = {};
         return false;
       }
@@ -165,7 +166,8 @@ namespace fast_fs_hash {
       if (!this->plan_()) {
         return false;
       }
-      if (this->remove_() && this->write_()) {
+      this->remove_();
+      if (this->write_()) {
         std::string bytes = git_index_head_(this->entries_().size());
         for (size_t i = 0; i < this->entries_().size(); ++i) {
           git_append_index_entry_(bytes, this->entries_()[i], this->stats_[i], this->opened_.oidSize);
@@ -212,10 +214,12 @@ namespace fast_fs_hash {
       }
       const std::string * hooks = nullptr;
       for (const auto & [key, value] : this->settings_.entries.list) {
-        const bool said = key == "core.fsmonitor" || key == "core.splitindex" || key == "core.sharedrepository";
+        const bool said = key == "core.fsmonitor" || key == "core.splitindex" || key == "core.sharedrepository" ||
+          key == "core.ignorestat";
         if (
-          (said && value != "umask" && git_config_truth_(value).value_or(true)) || key.starts_with("hook.") ||
-          (key == "core.eol" && value != "lf" && value != "native") || git_filter_refused_(key, value)
+          key == "index.maxpathlen" || (said && value != "umask" && git_config_truth_(value).value_or(true)) ||
+          key.starts_with("hook.") || (key == "core.eol" && value != "lf" && value != "native") ||
+          git_filter_refused_(key, value)
         ) {
           return false;
         }
@@ -233,11 +237,12 @@ namespace fast_fs_hash {
       return folder && git_entry_kind_(*folder + "/post-index-change") == GitEntryKind::GONE;
     }
 
-    /** Whether the folder asked is the top, and git's own files are out of the tree's: in .git, or elsewhere. */
+    /** Whether the folder asked is the top, or out of the tree GIT_WORK_TREE names, as git keeps the one it starts in;
+     *  and git's own files are out of the tree's: in .git, or elsewhere. */
     bool apart_(const std::string & index) const {
       const GitPlace & place = *this->settings_.place;
       const std::string & top = this->settings_.top;
-      if ((!place.named && place.root != top) || git_is_link_(index)) {
+      if ((place.root != top && (!place.named || watch_root_covers(top, place.root))) || git_is_link_(index)) {
         return false;
       }
       const std::string own = watch_child_path(top, ".git");
@@ -245,8 +250,8 @@ namespace fast_fs_hash {
       return std::ranges::none_of(
         std::initializer_list<const std::string *>{&place.gitDir, &place.commonDir, &place.objects, &indexFolder},
         [&](const std::string * path) {
-          const std::string real = git_realpath_(*path);
-          return real.empty() || (watch_root_covers(top, real) && !watch_root_covers(own, real));
+          const std::string real = git_realpath_(*path);  // empty: not there, and nothing in it to overwrite
+          return watch_root_covers(top, real) && !watch_root_covers(own, real);
         }
       );
     }
@@ -382,10 +387,10 @@ namespace fast_fs_hash {
 
     const GitIndexTable & index_() const noexcept { return this->opened_.index; }
 
-    /** Whether the entry is of a file or a link, with nothing else said of it: no conflict, no mark. */
+    /** Whether the entry is of a file or a link, with nothing else said of it: no conflict, no mark (version 2
+     *  has one alone; a sparse index, which has folders, is not plain()). */
     static bool plainEntry_(const GitIndexTable::Entry & entry) noexcept {
-      return entry.stage == 0 && (entry.flags & 0x8000U) == 0 && entry.extended == 0 &&
-        entry.mode != GIT_MODE_GITLINK && entry.mode != GIT_MODE_FOLDER;
+      return entry.stage == 0 && (entry.flags & 0x8000U) == 0 && entry.mode != GIT_MODE_GITLINK;
     }
 
     /** Whether `entry`, which is not wanted, may be unlinked by its name, `last` being the one before it: an index
@@ -410,7 +415,7 @@ namespace fast_fs_hash {
     bool enters_(int folder, const std::string & path) const {
       const std::string attributes = path.empty() ? ".gitattributes" : path + "/.gitattributes";
       return (path.empty() || git_entry_kind_(folder, ".git") == GitEntryKind::GONE) &&
-        (this->index_().at(attributes, 0) != nullptr || this->wanted_.at(attributes) != nullptr ||
+        (this->index_().at(attributes, 0) != nullptr ||
          git_entry_kind_(folder, ".gitattributes") == GitEntryKind::GONE);
     }
 
@@ -427,7 +432,7 @@ namespace fast_fs_hash {
       behind = false;
       const int folder = way.open(folderOf_(name));
       if (folder < 0) {
-        behind = errno == ENOTDIR || errno == ELOOP;
+        behind = errno == ENOTDIR;  // a link too, asked for as a folder
         return behind || errno == ENOENT ? There::NOTHING : There::OTHER;
       }
       switch (git_entry_kind_(folder, leafOf_(name))) {
@@ -445,7 +450,7 @@ namespace fast_fs_hash {
       act = there == There::FILE ? Act::REPLACE : Act::WRITE;
       return there == There::NOTHING ? !behind || this->index_().at(way.at(), 0) != nullptr
         : there == There::FILE       ? this->index_().at(entry.name, 0) != nullptr
-                                     : there == There::FOLDER && this->listedAll_(way, entry.name);
+                                     : this->listedAll_(way, entry.name);
     }
 
     /** Whether every file below `folder` is one the index lists, and every folder leads to one it lists: then it goes
@@ -477,7 +482,7 @@ namespace fast_fs_hash {
           std::string at = below + each->d_name;
           if (kind == GitEntryKind::FOLDER) {
             open.push_back(std::move(at));
-          } else if (kind != GitEntryKind::FILE || this->index_().at(at, 0) == nullptr) {
+          } else if (this->index_().at(at, 0) == nullptr) {  // what is no file there, planGone_() refuses
             return false;
           }
           errno = 0;
@@ -498,19 +503,23 @@ namespace fast_fs_hash {
       if (there == There::OTHER) {
         return false;
       }
-      // One gone before leaves its folder to be removed all the same, where that is there
-      if (there == There::FILE || (there == There::NOTHING && way.open(folderOf_(path)) >= 0)) {
+      if (there != There::FOLDER) {  // one gone before leaves its folder to be removed all the same
         this->gone_.push_back(std::move(path));
       }
       return true;
     }
 
-    /** Whether the repository holds `entry`'s blob, as its head tells. */
+    /** Whether the repository holds `entry`'s blob, as its head tells; the call fails where it should and does not. */
     bool readable_(const GitNewEntry & entry) const {
+      const uint8_t * const oid = entry.oid.data();
       GitObject sized;
       GitObjectStore & store = *this->opened_.store;
-      return store.readSize(entry.oid.data(), sized) &&
-        (sized.type != 0 ? sized.type : store.typeOf(entry.oid.data())) == GIT_OBJECT_BLOB;
+      const uint8_t type = !store.readSize(oid, sized) ? 0 : sized.type != 0 ? sized.type : store.typeOf(oid);
+      if (type != GIT_OBJECT_BLOB) [[unlikely]] {
+        store.lost(oid, type != 0);
+        return false;
+      }
+      return true;
     }
 
     /** Whether git writes `entry`'s blob as it is, by its attributes: core.eol and core.autocrlf are takesConfig_()'s.
@@ -519,9 +528,7 @@ namespace fast_fs_hash {
       if (entry.mode == GIT_MODE_LINK) {
         return true;
       }
-      if (
-        !attributes.resolve(watch_child_path(this->settings_.spelled, entry.name)) || attributes.attributesUnknown()
-      ) {
+      if (!attributes.resolve(watch_child_path(this->settings_.spelled, entry.name))) {
         return false;
       }
       const auto off = [&](size_t i) {
@@ -549,14 +556,15 @@ namespace fast_fs_hash {
       return git_write_failed_(this->answer_, what, watch_child_path(this->settings_.top, name));
     }
 
-    /** Unlinks what goes, then each folder that leaves empty, the deepest first. */
-    bool remove_() {
+    /** Unlinks what goes, then each folder that leaves empty, the deepest first; what the system refuses stays, as
+     *  git's, no longer in the index. */
+    void remove_() {
       GitFolderWay way(this->settings_.top);
       std::vector<std::string> folders;
       for (const std::string & name : this->gone_) {
         const int folder = way.open(folderOf_(name));
-        if (folder < 0 || (::unlinkat(folder, leafOf_(name), 0) != 0 && errno != ENOENT)) [[unlikely]] {
-          return this->failed_("unlink", name);
+        if (::unlinkat(folder, leafOf_(name), 0) != 0 && errno != ENOENT) [[unlikely]] {
+          continue;  // where its folder is gone or behind a link too
         }
         for (std::string_view above = folderOf_(name); !above.empty(); above = folderOf_(above)) {
           folders.emplace_back(above);
@@ -567,10 +575,9 @@ namespace fast_fs_hash {
       folders.erase(twice.begin(), twice.end());
       for (const std::string & name : folders) {
         if (const int above = way.open(folderOf_(name)); above >= 0) {
-          ::unlinkat(above, leafOf_(name), AT_REMOVEDIR);  // refused of one that holds something: it stays, as git's
+          ::unlinkat(above, leafOf_(name), AT_REMOVEDIR);  // refused of one that holds something
         }
       }
-      return true;
     }
 
     /** Writes what is not kept, in the index's order, and takes the stat of each. */
@@ -593,7 +600,7 @@ namespace fast_fs_hash {
       }
       const char * const leaf = leafOf_(entry.name);
       const int folder = way.open(folderOf_(entry.name), true);
-      if (folder < 0 || (act == Act::REPLACE && ::unlinkat(folder, leaf, 0) != 0 && errno != ENOENT)) [[unlikely]] {
+      if (folder < 0 || (act == Act::REPLACE && ::unlinkat(folder, leaf, 0) != 0)) [[unlikely]] {
         return this->failed_("replace", entry.name);
       }
       struct stat s{};

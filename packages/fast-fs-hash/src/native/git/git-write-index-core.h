@@ -59,9 +59,9 @@ namespace fast_fs_hash {
       }
     }
 
-    /** False where another holds it, or the system refuses the file. */
+    /** False where another holds it, or the system refuses the file, as in a folder that is not there. */
     bool take() {
-      this->file_ = FfshFile::create_new(this->lock_.c_str());
+      this->file_ = FfshFile::create_new(this->lock_.c_str(), 0666, false);  // git makes no folder for one
       this->held_ = static_cast<bool>(this->file_);
       return this->held_ || git_write_failed_(this->answer_, "create", this->lock_);
     }
@@ -151,8 +151,15 @@ namespace fast_fs_hash {
 
     const std::vector<GitNewEntry> & entries() const noexcept { return this->entries_; }
 
+    /** What takeTree() took: but for ALL, the refusal is told. */
+    enum class Taken : uint8_t {
+      ALL,
+      NO_TREE,  // the id is of none
+      UNREAD,  // a tree of it does not read here
+    };
+
     /** Takes the files and submodules of the tree `id` is, or leads to as a commit or a tag. */
-    bool takeTree(const std::string & id) {
+    Taken takeTree(const std::string & id) {
       struct Open {
         GitObject tree;
         const uint8_t * at;
@@ -163,7 +170,8 @@ namespace fast_fs_hash {
       uint8_t oid[GIT_OID_MAX];
       GitObject tree;
       if (!this->opened_.id(id, oid) || !store.readTree(oid, tree, oid, true, false)) {
-        return this->refuse_("no tree of the repository", id);
+        this->refuse_("no tree of the repository", id);
+        return Taken::NO_TREE;
       }
       std::vector<Open> open;
       std::string name;
@@ -182,7 +190,8 @@ namespace fast_fs_hash {
         }
         GitTreeEntry entry;
         if (!git_next_tree_entry_(folder.at, end, oidSize, entry)) [[unlikely]] {
-          return this->refuse_("a tree git does not read", id);
+          this->refuse_("a tree git does not read", id);
+          return Taken::UNREAD;
         }
         name += entry.name;
         if (entry.mode != GIT_MODE_FOLDER) {
@@ -193,11 +202,12 @@ namespace fast_fs_hash {
         name += '/';
         GitObject below;
         if (store.deeper(open.size()) || !store.readParsed(entry.oid, below)) [[unlikely]] {
-          return this->refuse_("a folder whose tree does not read", name);
+          this->refuse_("a folder whose tree does not read", name);
+          return Taken::UNREAD;
         }
         enter(std::move(below));
       }
-      return true;
+      return Taken::ALL;
     }
 
     /** Takes `listed`: for each entry its mode, one an index has, a space, its id, a tab, its name and a NUL. */
@@ -396,7 +406,7 @@ namespace fast_fs_hash {
       return false;
     }
     GitIndexWriter writer(repository, opened, answer, "writeIndex");
-    if (isTree ? writer.takeTree(from) : writer.takeListed(from)) {
+    if (isTree ? writer.takeTree(from) == GitIndexWriter::Taken::ALL : writer.takeListed(from)) {
       writer.write(path);
     }
     return true;
