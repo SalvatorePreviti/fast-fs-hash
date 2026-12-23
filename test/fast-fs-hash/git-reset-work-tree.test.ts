@@ -94,8 +94,9 @@ const onDisk = (root: string, below = ""): string[] =>
           : [`${path} ${(stat.mode & 0o7777).toString(8)} ${readFileSync(at, "latin1")}`];
     });
 
-/** Each entry of the index of `root`, its mode, id, flags and name; and in `stale` each whose file git would read
- *  again, by a stat that is not the one recorded: none of a submodule, whose stat git does not ask. */
+/** Each entry of the index of `root`, its mode, id, flags and name, and of a submodule whether a stat is recorded; in
+ *  `stale` each whose file git would read again, by a stat that is not the one recorded: none of a submodule, whose
+ *  stat git does not ask. */
 function indexed(root: string): { entries: string[]; stale: string[] } {
   const index = readFileSync(indexOf(root));
   const oidBytes = /objectformat = sha256/i.test(readFileSync(join(root, ".git", "config"), "utf8")) ? 32 : 20;
@@ -124,7 +125,8 @@ function indexed(root: string): { entries: string[]; stale: string[] } {
     if (mode !== "160000" && !own?.every((value, i) => Number(BigInt.asUintN(32, value)) === recorded[i])) {
       stale.push(name);
     }
-    entries.push([mode, index.toString("hex", at + 40, flags), index.readUInt16BE(flags) >> 12, name].join(" "));
+    const marks = [index.readUInt16BE(flags) >> 12, ...(mode === "160000" ? [recorded.some(Boolean)] : [])];
+    entries.push([mode, index.toString("hex", at + 40, flags), ...marks, name].join(" "));
     at += (end - at + 8) & ~7;
   }
   return { entries, stale };
@@ -446,31 +448,29 @@ const AS_GIT: Case[] = [
     },
   ],
   [
-    "submodules not wanted: empty, gone, one that holds a file or a repository, a file in its place",
+    "submodules not wanted: empty, gone, one that holds a file or a repository",
     {
       a: "a",
       "d/empty": { module: 2 },
       "e/gone": { module: 2 },
       held: { module: 2 },
       own: { module: 2 },
-      file: { module: 2 },
     },
     { a: "b" },
     (root) => {
-      drop(root, "e/gone", "file");
+      drop(root, "e/gone");
       cpSync(join(root, ".git"), join(root, "own/.git"), { recursive: true });
       drop(root, "own/.git/index"); // of stats that are another copy's
-      put(root, { "held/u": "u", file: "mine" });
+      put(root, { "held/u": "u" });
     },
   ],
   [
-    "submodules at another commit, as they are, gone or a file now, and one whose folder gets files",
+    "submodules at another commit, as they are or gone, and one whose folder gets files",
     {
       own: { module: 2 },
       same: { module: 2 },
       gone: { module: 2 },
       other: { module: 2 },
-      file: { module: 2 },
       s: { module: 2 },
     },
     {
@@ -781,6 +781,29 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       (root) => put(root, { ".gitattributes": "n eol=crlf" }),
     ],
     ["a submodule that becomes a file", "submodule s", { ...A, s: { module: 2 } }, { ...A, s: "s" }],
+    ["a folder holding one that becomes a file", "in the way d/s", { ...A, "d/s": { module: 2 } }, { ...AN, d: "d" }],
+    ...(
+      [
+        ["not wanted", "s", {}],
+        ["wanted as it is", "s", { s: { module: 2 } }],
+        ["wanted at another commit", "s", { s: { module: 3 } }],
+        ["with a file in it wanted", "s", { "s/f": "f" }],
+        ["with one in it wanted", "s", { "s/t": { module: 2 } }],
+        ["with its folder wanted as a file", "d/s", { d: "d" }],
+        ["with its folder wanted as one", "d/s", { d: { module: 2 } }],
+      ] as const
+    ).flatMap(([what, at, wanted]) =>
+      (["file", "link"] as const).map((kind): Refused => [
+        `a user's ${kind} where a submodule is listed, ${what}`,
+        `in the way ${at}`,
+        { ...A, [at]: { module: 2 } },
+        { ...AN, ...wanted },
+        (root, outside) => {
+          drop(root, at);
+          put(root, { [at]: kind === "file" ? "mine" : { link: outside } });
+        },
+      ]),
+    ),
     [
       "a submodule wanted where an untracked file is",
       "in the way s",
