@@ -69,8 +69,8 @@ namespace fast_fs_hash {
     }
 
     /** The config as `start` reads it now: the record kept, where this reader would have read the same and it was
-     * looked at since `since` or holds, else a new one, kept in its place. `moved`: one known to hold no more; `apart`:
-     *  `start` brings what is this reader's alone. */
+     * looked at since `since` or holds, else a new one, kept in its place unless a read of it broke (GitReads::broke).
+     * `moved`: one known to hold no more; `apart`: `start` brings what is this reader's alone. */
     std::shared_ptr<const GitConfigRecord> current(
       GitConfigStart start,
       const std::shared_ptr<const GitSystemFiles> & system,
@@ -109,7 +109,7 @@ namespace fast_fs_hash {
       );
       const int64_t bytes = read->bytes();
       this->held->fetch_add(bytes, std::memory_order_relaxed);
-      const bool own = apart || read->entries.own;
+      const bool own = apart || read->entries.own || system->broke || read->reads.broke();
       std::shared_ptr<const GitConfigRecord> made(read.release(), [bytes, told = this->held](GitConfigRecord * gone) {
         told->fetch_sub(bytes, std::memory_order_relaxed);
         delete gone;

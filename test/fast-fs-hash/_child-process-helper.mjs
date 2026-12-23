@@ -205,13 +205,50 @@ if (args.mode === "git-calls") {
   console.log(JSON.stringify(answers, text));
 }
 
-// With no descriptor left, prints isIgnored of a/b/f, a/f and a/, and config of the repository's own files and of
-// GIT_CONFIG's by new objects; then, with them back, isIgnored of a/b/f and, by a new object, a/f, and both configs.
-if (args.mode === "ignored-no-descriptor") {
-  const { closeSync, openSync } = await import("node:fs");
-  const ignored = (repository, name) => repository.isIgnoredSync([`${args.dir}/${name}`]);
-  const repository = new GitRepository({ root: args.dir, revalidate: false });
-  ignored(repository, "top"); // the config and the top's rules read
+// Prints as JSON what repositories on args.dir tell with no descriptor left, then with them back: four that keep what
+// they read, asked before for all, for the place alone or for nothing; then ones that check, HEAD moved since.
+if (args.mode === "no-descriptor") {
+  const { closeSync, openSync, utimesSync } = await import("node:fs");
+  const names = (list) => list?.toString().split("\0").slice(0, -1) ?? null;
+  const asks = [
+    (repository) => repository.isIgnoredSync([`${args.dir}/a/b/f`])[0],
+    (repository) => repository.isIgnoredSync([`${args.dir}/a/`])[0],
+    (repository) => repository.isIgnoredSync([`${args.dir}/plain/f`])[0],
+    (repository) => repository.configSync()?.find(([key]) => key === "core.bare")?.[1] ?? null,
+    (repository) => repository.configSync({ local: true })?.find(([key]) => key === "core.bare")?.[1] ?? null,
+    (repository) => repository.infoSync()?.top ?? null,
+    (repository) => repository.statusSync([`${args.dir}/changed`]).find((status) => status !== "unknown") ?? null,
+    (repository) => repository.attributeSync([`${args.dir}/same`], "mark")[0],
+    (repository) => repository.blobIdsSync([`${args.dir}/same`])[0],
+    (repository) => names(repository.trackedSync()),
+    (repository) => names(repository.untrackedSync()),
+    (repository) => names(repository.changesSync()),
+    (repository) => names(repository.searchSync("needle")),
+    (repository) => repository.refsSync(["main"])?.[0]?.name ?? null,
+    (repository) => repository.refListSync()?.map((ref) => ref.name) ?? null,
+    (repository) => repository.worktreesSync()?.length ?? null,
+    (repository) => repository.resolveSync(["HEAD:same"])?.[0] ?? null,
+    (repository) => repository.readSync(["HEAD:same"])?.[0]?.data.toString() ?? null,
+    (repository) => names(repository.treeSync("HEAD"))?.length ?? null,
+    (repository) => repository.logSync()?.length ?? null,
+  ];
+  const env = process.env;
+  // Another HOME is another state; without GIT_CONFIG_NOSYSTEM git's program is read for where its system files are
+  const placed = { ...env, HOME: `${args.dir}/none`, GIT_CONFIG_NOSYSTEM: undefined };
+  const repositories = [
+    { revalidate: false },
+    { revalidate: false, env: placed },
+    { revalidate: false, env: { ...env, HOME: `${args.dir}/gone` } },
+    { revalidate: false, env: { ...env, HOME: `${args.dir}/nowhere` } },
+    {},
+    { env: placed },
+    { env: { ...env, GIT_CONFIG: ".git/config" } },
+  ].map((options) => new GitRepository({ root: args.dir, ...options }));
+  const answers = () => repositories.map((repository) => asks.map((ask) => ask(repository)));
+  repositories[0].isIgnoredSync([`${args.dir}/top`]); // the place, the config and the top's rules
+  repositories[1].infoSync();
+  repositories[2].infoSync();
+  utimesSync(`${args.dir}/.git/HEAD`, 1e9, 1e9);
   const fds = [];
   try {
     for (;;) {
@@ -220,16 +257,9 @@ if (args.mode === "ignored-no-descriptor") {
   } catch {
     // EMFILE: every descriptor taken
   }
-  const configs = () => [
-    new GitRepository({ root: args.dir }).configSync({ local: true }),
-    new GitRepository({ root: args.dir, env: { ...process.env, GIT_CONFIG: ".git/config" } }).configSync(),
-  ];
-  const answers = [...["a/b/f", "a/f", "a/"].map((name) => ignored(repository, name)), ...configs()];
+  const none = answers();
   fds.forEach((fd) => closeSync(fd));
-  answers.push(ignored(repository, "a/b/f"));
-  answers.push(ignored(new GitRepository({ root: args.dir }), "a/f"));
-  answers.push(...configs().map((list) => list?.some(([key]) => key === "core.bare")));
-  console.log(JSON.stringify(answers));
+  console.log(JSON.stringify([none, answers()]));
 }
 
 // A watcher past its OS limit: files written at once, another after a flush(); prints what each brought, as JSON (its

@@ -180,9 +180,10 @@ namespace fast_fs_hash {
       std::string lines;
       std::string path = folder + "/info/commit-graphs/commit-graph-chain";
       GitFileStamp stamp;
-      const bool read = git_read_file_(path, lines, false, &stamp);
-      this->files_.emplace_back(std::move(path), stamp);
-      if (!read) {
+      const GitFileRead read = git_read_(path, lines, false, &stamp);
+      // One not read for want of descriptors is noted as not there: the next call then finds it changed
+      this->files_.emplace_back(std::move(path), read == GitFileRead::BROKE ? GitFileStamp() : stamp);
+      if (read != GitFileRead::READ) {
         return false;
       }
       std::string below;  // the ids of the layers read, as each one above lists them
@@ -209,7 +210,8 @@ namespace fast_fs_hash {
 #else
       struct stat st{};
       Layer layer{.path = path, .map = FileMap(path, &st), .first = this->count_};
-      this->files_.emplace_back(path, git_stamp_of_(st));
+      const bool unmapped = layer.map.size() == 0 && st.st_size > 0;
+      this->files_.emplace_back(path, unmapped ? GitFileStamp() : git_stamp_of_(st));
 #endif
       const uint8_t * const bytes = layer.map.data();
       const size_t size = layer.map.size();

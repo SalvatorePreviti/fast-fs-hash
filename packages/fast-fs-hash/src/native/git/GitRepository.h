@@ -305,8 +305,8 @@ namespace fast_fs_hash {
         [](const GitPlace &) {
           return true;
         },
-        [this](const GitPlace *) {
-          return this->find_();
+        [this](const GitPlace *, bool & broke) {
+          return this->find_(broke);
         }
       );
       if (place == nullptr || place->reads.large()) {
@@ -318,8 +318,11 @@ namespace fast_fs_hash {
         [&place](const GitSettings & held) {
           return held.place == place || held.place->same(*place);
         },
-        [&](const GitSettings * moved) {
-          return this->read_(place, files, since, moved == nullptr ? nullptr : moved->record.get());
+        [&](const GitSettings * moved, bool & broke) {
+          std::shared_ptr<const GitSettings> read =
+            this->read_(place, files, since, moved == nullptr ? nullptr : moved->record.get());
+          broke = read->reads.broke();
+          return read;
         },
         place.get()
       );
@@ -356,7 +359,8 @@ namespace fast_fs_hash {
          this->openWhole(GitConfigFiles::ALL, command, since) != nullptr);
     }
 
-    /** git's system files, of the git on PATH: those first published since clear(), for every call begun since. */
+    /** git's system files, of the git on PATH: those first published since clear(), for every call begun since; for
+     *  this call alone where git's program failed to be read. */
     std::shared_ptr<const GitSystemFiles> system() {
       uint64_t look = 0;
       {
@@ -368,8 +372,8 @@ namespace fast_fs_hash {
       }
       auto files = std::make_shared<const GitSystemFiles>(git_system_files_(this->env));
       const std::scoped_lock lock(this->mutex_);
-      if (look < this->system_.ticket) {
-        return files;  // begun before a clear()
+      if (files->broke || look < this->system_.ticket) {
+        return files;  // to be looked for again, or begun before a clear()
       }
       if (this->system_.part == nullptr) {
         this->system_.part = std::move(files);
@@ -546,9 +550,9 @@ namespace fast_fs_hash {
       uint64_t ticket = 0;  // of the last look at the part, or of the clear() that emptied it: GitReadOrder
     };
 
-    /** What `slot` holds: as it is where its last look is `since` or newer, else while it `fits` and its reads hold, a
-     *  look too where this call takes one unchecked. Else what `read` (given the part that fits but moved) gives off
-     * the lock, from `source` if any, published by GitReadOrder's rule, or the newer read found then, where taken. */
+    /** What `slot` holds: as it is where its last look is `since` or newer, else while it `fits` and its reads hold.
+     *  Else what `read` (given the part that fits but moved) gives off the lock, from `source` if any, published by
+     *  GitReadOrder's rule, or the newer read found then; one that `broke` (GitReads::broke) is this call's alone. */
     template <typename Part, typename Fits, typename Read>
     std::shared_ptr<const Part> current_(
       Slot<Part> & slot, uint64_t since, const Fits & fits, const Read & read, const GitPlace * source = nullptr
@@ -573,7 +577,11 @@ namespace fast_fs_hash {
         }
         return seen.part;
       }
-      std::shared_ptr<const Part> part = read(fitting ? seen.part.get() : nullptr);
+      bool broke = false;
+      std::shared_ptr<const Part> part = read(fitting ? seen.part.get() : nullptr, broke);
+      if (broke) [[unlikely]] {
+        return part;
+      }
       const bool kept = part != nullptr && kept_(part);
       std::shared_ptr<const Part> dropped;  // released past the lock
       const std::scoped_lock lock(this->mutex_);
@@ -720,9 +728,12 @@ namespace fast_fs_hash {
         return stand().top;
       };
       if (known || this->env.refStorage || this->env.commonDir) [[unlikely]] {
-        start.refs = [this, &at, since, inTop] {
+        start.refs = [this, &at, &reads, since, inTop] {
           const std::shared_ptr<const GitSettings> format =
             this->read_(at, GitConfigFiles::FORMAT, since, nullptr, false, inTop);
+          if (format->reads.broke()) [[unlikely]] {
+            reads.setBroke();
+          }
           return !format->parsed() || format->refsFolder().empty()
             ? GitConfigStart::Refs()
             : GitConfigStart::Refs{format->refHomes(), format->reftable, format->config.sha256};
@@ -736,6 +747,9 @@ namespace fast_fs_hash {
       std::shared_ptr<GitSharedConfig> shared;
       if (files == GitConfigFiles::ALL) {
         system = this->system();
+        if (system->broke) [[unlikely]] {
+          reads.setBroke();
+        }
         shared = GitSharedConfig::of(
           GitSharedConfig::dirsOf(place.gitDir, place.commonDir, place.linked, place.real), this->env
         );
@@ -1025,19 +1039,26 @@ namespace fast_fs_hash {
       return git_path_from_(place.root, path);
     }
 
-    std::shared_ptr<const GitPlace> find_() {
+    /** Where git finds a repository; null: nowhere, or, `broke` set, where a read that failed for the moment tells. */
+    std::shared_ptr<const GitPlace> find_(bool & broke) {
+      auto held = std::make_shared<GitPlace>();
+      const bool found = this->findIn_(*held);
+      broke = held->reads.broke();
+      return found ? held : nullptr;
+    }
+
+    /** find_()'s into `place`; false where git finds none. */
+    bool findIn_(GitPlace & place) {
       for (const std::optional<std::string> * path :
            {&this->env.gitDir, &this->env.commonDir, &this->env.workTree, &this->env.objects}) {
         if (*path && (*path)->empty()) {
-          return nullptr;  // set to nothing: git fails
+          return false;  // set to nothing: git fails
         }
       }
-      auto held = std::make_shared<GitPlace>();
-      GitPlace & place = *held;
       GitFileStamp root;
       place.root = place.reads.folder(this->asked, &root);
       if (place.root.empty()) {
-        return nullptr;
+        return false;
       }
       if (this->env.gitDir) {
         const std::string path = inRoot_(place, *this->env.gitDir);
@@ -1045,7 +1066,7 @@ namespace fast_fs_hash {
         place.found = entry;
         std::optional<GitDirs> dirs = entry.present ? this->at_(named_(path, entry, place), place) : std::nullopt;
         if (!dirs) {
-          return nullptr;
+          return false;
         }
         static_cast<GitDirs &>(place) = std::move(*dirs);
         place.top = place.root;
@@ -1053,7 +1074,7 @@ namespace fast_fs_hash {
           place.real = place.root;
         }
       } else if (!this->discover_(place, root)) {
-        return nullptr;
+        return false;
       }
       // Where git reads a relative GIT_COMMON_DIR's format: the folder asked under GIT_DIR, else the folder it goes to
       // once found (setup.c), the git directory found as a bare one or the folder of the .git
@@ -1066,7 +1087,7 @@ namespace fast_fs_hash {
         place.top = topAt_(inRoot_(place, *this->env.workTree), place.reads, place.gone);
         place.named = true;
         if (place.top.empty()) {
-          return nullptr;
+          return false;
         }
       }
       if (commonMoves) [[unlikely]] {
@@ -1082,7 +1103,7 @@ namespace fast_fs_hash {
         place.ledCommonDir =
           this->env.commonDir ? git_entry_stamp_(place.commonDir) : place.reads.entry(place.commonDir);
       }
-      return held;
+      return true;
     }
 
     /** A relative GIT_COMMON_DIR as git reads it at each step: whether it names a repository from the folder asked
@@ -1180,7 +1201,11 @@ namespace fast_fs_hash {
       const GitConfigStart start{.folder = this->filesMove_() ? place.root : std::string()};
       return git_safe_repository_(
         this->env, folder, known, dotGit, entry, place.gitDir, place.treeless, place.root, [&] {
-          return GitSafeConfig(this->env, *this->system(), this->xdgGit, start, place.reads);
+          const std::shared_ptr<const GitSystemFiles> system = this->system();
+          if (system->broke) [[unlikely]] {
+            place.reads.setBroke();
+          }
+          return GitSafeConfig(this->env, *system, this->xdgGit, start, place.reads);
         }
       );
     }

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
+import { gitIs } from "./_git-version";
 import { askGitSync } from "./_run-git";
 
 const cases = new GitCases("git-cases-ignore");
@@ -226,22 +227,48 @@ describe("GitRepository.isIgnored", () => {
   });
 
   it.skipIf(isWindows)(
-    "tells nothing of a file that fails to be read, a .gitignore or the config, nor of what it decides",
+    "tells nothing wrong while no descriptor is left, and all again once they are back, keeping none of a failed read",
     () => {
-      const dir = cases.kept(() => {
-        const dir = cases.init();
-        cases.puts(dir, { "a/.gitignore": "f\n", "a/f": "", "a/b/f": "", top: "" });
-        return dir;
-      });
+      const files = { ".gitattributes": "* mark\n", "a/.gitignore": "f\n", changed: "1\n", same: "needle\n" };
+      const dir = cases.repo(files);
+      cases.puts(dir, { "a/f": "", "a/b/f": "", "plain/f": "", top: "", changed: "22\n" });
+      const id = cases.git(dir, "rev-parse", "HEAD:same").toString().trim();
       const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
-      const args = [process.execPath, helper, JSON.stringify({ mode: "ignored-no-descriptor", dir })];
+      const args = [process.execPath, helper, JSON.stringify({ mode: "no-descriptor", dir })];
       const r = spawnSync("sh", ["-c", 'ulimit -n 64 && exec "$0" "$1" "$2"', ...args], {
         encoding: "utf8",
         env: cases.env,
         timeout: 20_000,
       });
 
-      expect(JSON.parse(r.stdout)).toEqual([[null], [null], [null], null, null, [true], [true], true, true]);
+      const tracked = [".gitattributes", "a/.gitignore", "changed", "same"];
+      const right = [
+        true,
+        false,
+        false,
+        "false",
+        "false",
+        dir,
+        "modified",
+        "set",
+        id,
+        tracked,
+        ["plain/f", "top"],
+        [" M changed", "?? plain/", "?? top"],
+        ["same"],
+        "refs/heads/main",
+        ["refs/heads/main"],
+        1,
+        id,
+        "needle\n",
+        tracked.length,
+        1,
+      ];
+      const [none, after] = JSON.parse(r.stdout) as [unknown[][], unknown[][]];
+      expect(after).toEqual(Array.from({ length: 7 }, () => right));
+      expect(none.map((answers) => answers.map((answer, i) => answer ?? right[i]))).toEqual(after);
+      expect(none[0]![2]).toBe(false); // of a folder with no rules of its own, asked by one that knew the rest
+      expect(none.map(([ignored]) => ignored)).toEqual(Array.from({ length: 7 }, () => null));
     },
   );
 
@@ -264,9 +291,12 @@ describe("GitRepository.isIgnored", () => {
       env: cases.env,
       timeout: 20_000,
     });
-    const said = askGitSync(dir, ["check-ignore", "--no-index", ...names], { env: cases.env });
     expect([own.signal, own.stdout && JSON.parse(own.stdout)]).toEqual([null, [false, true, false, true]]);
-    expect(said.out.toString()).toBe(`${names[1]}\n${names[3]}\n`);
+    // Before 2.41 git tries every place for every star too (its release notes: wildmatch), and does not end
+    if (gitIs(41)) {
+      const said = askGitSync(dir, ["check-ignore", "--no-index", ...names], { env: cases.env });
+      expect(said.out.toString()).toBe(`${names[1]}\n${names[3]}\n`);
+    }
   });
 
   it("finds no rule in a file of UTF-16, with a mark or in big-endian order", async () => {
