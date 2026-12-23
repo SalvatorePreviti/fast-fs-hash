@@ -2,7 +2,7 @@ import { cpSync, existsSync, rmSync, utimesSync } from "node:fs";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { BOTH_FORMATS, GitCases, INDEX } from "./_git-cases";
+import { BOTH_FORMATS, diffArgs, GitCases, INDEX } from "./_git-cases";
 
 const cases = new GitCases("git-cases-diff");
 
@@ -255,6 +255,24 @@ describe.each(BOTH_FORMATS)("GitRepository.diff, %s", (_name, init) => {
     const below = cases.repository(`${dir}/d`).diffSync({ from, to, folders })?.toString("latin1");
     expect(below).toBe(await cases.expectDiff(dir, { from, to, folders }));
   });
+});
+
+it("asks git anew for other arguments, another environment or another input, and nothing while a fixture is built", async () => {
+  const dir = cases.keptRepo({ a: "1\n" });
+  const say = async (args: readonly string[], env = cases.env, input?: string) =>
+    String(await cases.ask(dir, args, env, input)).trim();
+  const [ident, hash] = [
+    ["var", "GIT_AUTHOR_IDENT"],
+    ["hash-object", "--stdin"],
+  ] as const;
+  expect(await say(ident)).toBe("a <a@b.c> 1700000000 +0000");
+  expect(await say(ident, { ...cases.env, GIT_AUTHOR_NAME: "b" })).toBe("b <a@b.c> 1700000000 +0000");
+  expect(await say(["diff", "--name-only", "HEAD"])).toBe("");
+  expect(await say(["ls-tree", "--name-only", "HEAD"])).toBe("a");
+  expect(await say(hash, cases.env, "1\n")).toBe("d00491fd7e5bb6fa28c517a0bb32b8b506539d4d");
+  expect(await say(hash, cases.env, "2\n")).toBe("0cfbf08886fca9a91cb753ec8734c84fcbe52c9f");
+  expect(() => cases.kept(() => cases.diff(dir, {}))).toThrow("A kept fixture's build calls GitCases.diff");
+  expect(() => cases.kept(() => diffArgs({}))).toThrow("A kept fixture's build calls diffArgs");
 });
 
 it("gives the counts and the hunks of one question each as git does alone, a driver's algorithm on its own file", async () => {
