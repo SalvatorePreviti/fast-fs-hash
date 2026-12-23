@@ -54,6 +54,9 @@ namespace fast_fs_hash {
 
     /** Ends the wait with what FileLocks::take answers. Out of its queue by then, and maybe gone after this call. */
     virtual void settle(int64_t result) = 0;
+
+    /** Whether it blocks its thread, which frees no lock meanwhile. */
+    virtual bool blocks() const noexcept { return false; }
   };
 
   /** A wait whose promise resolves on its own thread. Never queued on the pool. */
@@ -93,6 +96,8 @@ namespace fast_fs_hash {
       this->settled = true;
       this->ended.notify_one();
     }
+
+    bool blocks() const noexcept override { return true; }
   };
 
   class FileLocks : NonCopyable {
@@ -166,7 +171,7 @@ namespace fast_fs_hash {
       auto & self = instance_();
       const std::scoped_lock guard(self.mutex_);
       File & f = *self.paths_[waiter->path]->file;
-      f.entries[slot].queue.push_back(waiter);
+      self.enqueue_(f, slot, waiter);
       self.pump_(f, slot);
     }
 
@@ -189,16 +194,8 @@ namespace fast_fs_hash {
       auto & self = instance_();
       std::unique_lock guard(self.mutex_);
       File & f = *self.paths_[path]->file;
-      if (self.isOwn_(f, slot, env)) {
-        return 0;
-      }
       FileLockBlock wait(env, path, ++self.lastWait_, shared);
-      // Before the thread's own promises: one granted while it blocks would never be freed
-      auto & queue = f.entries[slot].queue;
-      const auto own = std::find_if(queue.begin(), queue.end(), [env](const auto * w) {
-        return w->owner == env;
-      });
-      queue.insert(own, &wait);
+      self.enqueue_(f, slot, &wait);
       self.pump_(f, slot);
       const auto end = Clock::now() + std::chrono::microseconds(static_cast<int64_t>(ms * 1000));
       for (;;) {
@@ -383,6 +380,22 @@ namespace fast_fs_hash {
       front->settle(this->hold_(f, slot, e, front->shared, front->owner));
     }
 
+    /** Queues `waiter` in `f`, where it begins or moves to. One that blocks its thread goes before that thread's own
+     *  promises, which would never free the lock meanwhile, and is settled with 0 where the thread has it already. */
+    void enqueue_(File & f, uint64_t slot, FileLockWaiter * waiter) {
+      if (!waiter->blocks()) {
+        f.entries[slot].queue.push_back(waiter);
+      } else if (this->isOwn_(f, slot, waiter->owner)) {
+        waiter->settle(0);
+      } else {
+        auto & queue = f.entries[slot].queue;
+        const auto own = std::find_if(queue.begin(), queue.end(), [waiter](const auto * w) {
+          return w->owner == waiter->owner;
+        });
+        queue.insert(own, waiter);
+      }
+    }
+
     /** Takes the wait `id` out of its queue: null when it is settled. Its file may have changed since it began. */
     FileLockWaiter * unqueue_(uint64_t slot, uint64_t id) {
       for (File * f : this->files_) {
@@ -411,7 +424,7 @@ namespace fast_fs_hash {
       this->pumpIn_(f, slot, moved);
       for (FileLockWaiter * waiter : moved) {
         File & to = *this->paths_[waiter->path]->file;
-        to.entries[slot].queue.push_back(waiter);
+        this->enqueue_(to, slot, waiter);
         this->pump_(to, slot);
       }
     }
