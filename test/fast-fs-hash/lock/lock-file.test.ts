@@ -438,20 +438,27 @@ describe.skipIf(NONE)("LockFile", () => {
 
     it("leaves nothing when its code is cut and the thread lives on: no wait, nor a lock granted meanwhile", async () => {
       const [key, next] = [newKey(), newKey()];
-      const cut = (): void => {
-        const call = { lockSync: () => locks.lockSync(key) };
-        expect(() => runInNewContext("lockSync()", call, { timeout: 5 })).toThrow(/timed out/);
+      /** Whether a wait for the key was cut: false when it had the lock first, freed again then. */
+      const cut = (): boolean => {
+        try {
+          runInNewContext("take()", { take: () => locks.lockSync(key).release() }, { timeout: 5 });
+          return false;
+        } catch (error) {
+          expect(String(error)).toMatch(/timed out/);
+          return true;
+        }
       };
       const held = [other.tryLock(key), other.tryLock(next)];
-      cut();
+      expect(cut()).toBe(true);
       held[0]?.release();
       expect(locks.lockSync(next, { timeoutMs: 5 }).state).toBe("busy");
       expect([held[1]?.state, look(key)]).toEqual(["held", FREE]);
       held[1]?.release();
 
-      const thread = worker({ hold: key, maxHeldMs: 20 });
-      expect(await message(thread)).toBe("held");
-      cut();
+      do {
+        // The holder's end is to come between the cut and lockSync's next look for one: a slow cut comes after it
+        expect(await message(worker({ hold: key, maxHeldMs: 20 }))).toBe("held");
+      } while (!cut());
       const lock = await locks.lock(key, { timeoutMs: 1000 });
       expect(lock.state).toBe("held");
       lock.release();
