@@ -1289,7 +1289,8 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(target, "f.txt"), "1");
       mkdirSync(join(a, "x"), { recursive: true });
       symlinkSync(target, join(a, "x", "link"));
-      const batches = await startCollect(opts({ paths: [a, join(a, "x", "link")] }));
+      // poll scans at a flush() alone: one of its own, on the pool, may see the folder gone between two calls here
+      const batches = await startCollect(opts({ paths: [a, join(a, "x", "link")], pollIntervalMs: 60_000 }));
       const w = watchers[watchers.length - 1];
       const step = stepper(batches, base);
 
@@ -1610,11 +1611,12 @@ for (const backend of WATCH_BACKENDS) {
         const outerFile = outer === undefined ? [] : [join(base, outer, "x.txt")];
         [...listed, ...outerFile].forEach((f) => writeFileSync(f, "1"));
         const batches = await startCollect(
-          opts(
-            mode === "files"
+          opts({
+            ...(mode === "files"
               ? { files: [...listed, ...outerFile] }
-              : { paths: [root, ...outerFile.map((f) => dirname(f))], ignore },
-          ),
+              : { paths: [root, ...outerFile.map((f) => dirname(f))], ignore }),
+            pollIntervalMs: 60_000, // poll scans at a flush() alone: one of its own may see the folder away
+          }),
         );
         const w = watchers[watchers.length - 1];
         const away = join(base, "away");

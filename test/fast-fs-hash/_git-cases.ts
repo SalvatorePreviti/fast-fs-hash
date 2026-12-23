@@ -166,10 +166,6 @@ export class GitCases {
       XDG_CONFIG_HOME: `${dir}/home/xdg`,
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_ATTR_NOSYSTEM: "1",
-      GIT_AUTHOR_NAME: "a",
-      GIT_AUTHOR_EMAIL: "a@b.c",
-      GIT_COMMITTER_NAME: "a",
-      GIT_COMMITTER_EMAIL: "a@b.c",
       GIT_AUTHOR_DATE: "1700000000 +0000",
       GIT_COMMITTER_DATE: "1700000000 +0000",
     };
@@ -624,7 +620,8 @@ export class GitCases {
   }
 
   /** {@link expectDiff} of `options` with each of `forms`: one git answers for those that differ in their format alone,
-   *  and each has its own where that one fails, a patch always. */
+   *  and each has its own where that one fails. A patch and the hunks always do: after a count git begins them by the
+   *  algorithm of the last file's driver. */
   public async expectForms(
     dir: string,
     options: GitDiffOptions,
@@ -633,7 +630,8 @@ export class GitCases {
   ): Promise<(string | null)[]> {
     const rows = forms.map((form) => {
       const { format = "raw", ...others } = { ...options, ...form };
-      return { format, others, key: `${JSON.stringify(others)}${format === "patch" ? " patch" : ""}` };
+      const isPatch = format === "patch" || format === "hunks";
+      return { format, others, key: `${JSON.stringify(others)}${isPatch ? ` ${format}` : ""}` };
     });
     const joint = new Map<string, Promise<string | null>>();
     for (const { others, key } of rows) {

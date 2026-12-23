@@ -2207,9 +2207,13 @@ for (const backend of WATCH_BACKENDS) {
       },
     );
 
-    it.skipIf(WINDOWS).each(["up", "up/link/own"])(
-      "applies the changed rules of a repository below a link watched no more, under the root still watched: %s",
-      async (kept) => {
+    it.skipIf(WINDOWS).each([
+      { kept: "up", read: "at a flush()" },
+      { kept: "up", read: "by its event" }, // FSEvents tells of a repository's own files
+      { kept: "up/link/own", read: "at a flush()" },
+    ])(
+      "applies the changed rules of a repository below a link watched no more, read $read, under the root still watched: $kept",
+      async ({ kept, read }) => {
         const dir = freshDir(); // in no repository
         files(dir, { "in/.git/": "", "in/pkg/own/.git/info/exclude": "", "in/pkg/own/a.txt": "1", "up/f": "1" });
         const link = join(dir, "up", "link");
@@ -2223,9 +2227,14 @@ for (const backend of WATCH_BACKENDS) {
         batches.length = 0;
 
         files(dir, { "in/pkg/own/.git/info/exclude": "a.txt\n" });
+        const after = read === "by its event" ? ["update up/f"] : [];
+        if (after.length !== 0) {
+          files(dir, { "up/f": "22" });
+          await waitFor(() => has(batches, join(dir, "up", "f"), "update")); // told after the event before it
+        }
         await watchers[0].flush();
 
-        expect(relEvents(batches, dir)).toEqual(["delete up/link/own/a.txt"]);
+        expect(relEvents(batches, dir)).toEqual(["delete up/link/own/a.txt", ...after]);
       },
     );
 

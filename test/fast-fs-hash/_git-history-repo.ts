@@ -37,11 +37,7 @@ export class Git {
       XDG_CONFIG_HOME: join(root, "xdg"),
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",
-      GIT_AUTHOR_NAME: "t",
-      GIT_AUTHOR_EMAIL: "t@t",
       GIT_AUTHOR_DATE: "1700000000 +0000",
-      GIT_COMMITTER_NAME: "t",
-      GIT_COMMITTER_EMAIL: "t@t",
       GIT_COMMITTER_DATE: "1700000000 +0000",
     };
     rmSync(root, { recursive: true, force: true });
