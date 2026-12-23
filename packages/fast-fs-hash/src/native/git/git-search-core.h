@@ -255,12 +255,11 @@ namespace fast_fs_hash {
       if (indexed && this->options_.untracked) {
         return false;  // git refuses the two together
       }
-      const std::shared_ptr<const GitSettings> settings = indexed
-        ? this->repository_.openWhole(GitConfigFiles::ALL, GIT_DECIDES_FILES)
-        : this->repository_.openTree(GitConfigFiles::ALL, GIT_DECIDES_CHANGES);
+      const std::shared_ptr<const GitSettings> settings =
+        this->repository_.openTree(GitConfigFiles::ALL, GIT_DECIDES_CHANGES);
       if (
-        settings == nullptr || (!indexed && !settings->hasTree()) ||
-        !this->objects_.open(this->repository_, settings) || !this->objects_.readIndex(this->repository_, std::string())
+        settings == nullptr || !this->objects_.open(this->repository_, settings) ||
+        !this->objects_.readIndex(this->repository_, std::string())  // no answer with no work tree
       ) {
         return false;
       }
@@ -325,9 +324,7 @@ namespace fast_fs_hash {
         }
         for (std::string_view left = this->untracked_; !left.empty();) {
           const std::string_view name = left.substr(0, left.find('\0'));
-          if (!name.ends_with('/')) {  // a repository in this one
-            this->files_.push_back({.name = name, .entry = nullptr});
-          }
+          this->files_.push_back({.name = name, .entry = nullptr});  // a repository in this one is no file
           left.remove_prefix(name.size() + 1);
         }
       }

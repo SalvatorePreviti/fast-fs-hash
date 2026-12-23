@@ -302,7 +302,7 @@ describe("GitRepository.search", () => {
   it("asks what folders and pathspecs name, of the untracked files too", async () => {
     const dir = cases.kept(() => {
       const made = aged({ "a/f.ts": "needle", "a/g.md": "needle", "b/f.ts": "needle", "f.ts": "needle" });
-      cases.puts(made, { "a/new.ts": "needle", "c/new.ts": "needle" });
+      cases.puts(made, { "a/new.md": "needle", "a/new.ts": "needle", "c/new.ts": "needle" });
       return made;
     });
     expect(await expectSearch(dir, "needle", { pathspecs: ["*.ts", ":!b"] })).toEqual(["a/f.ts", "f.ts"]);
@@ -316,6 +316,7 @@ describe("GitRepository.search", () => {
     expect(namesIn(await repository.search("needle", { folders: ["a"], untracked: true }))).toEqual([
       "a/f.ts",
       "a/g.md",
+      "a/new.md",
       "a/new.ts",
     ]);
     expect(namesIn(await repository.search("needle", { folders: [] }))).toEqual([]);
@@ -363,14 +364,16 @@ describe("GitRepository.search", () => {
   });
 
   it("has no answer where only git can tell, or git refuses", async () => {
-    const dir = cases.kept(() => aged({ f: "needle \u{e9}" }));
+    const dir = aged({ f: "needle \u{e9}" });
     using repository = cases.repository(dir);
     expect(await repository.search("\u{c9}", { ignoreCase: true })).toBeNull();
     expect(gitSays(dir, ["needle"], { index: true, untracked: true })).toBeNull();
     expect(await repository.search("needle", { index: true, untracked: true })).toBeNull();
-    using none = cases.repository(`${dir}/.git`);
-    expect(gitSays(`${dir}/.git`, ["needle"], {})).toBeNull();
-    expect(await none.search("needle")).toBeNull();
+    cases.git(dir, "config", "core.bare", "true");
+    expect(gitSays(dir, ["needle"], {})).toBeNull();
+    using bare = cases.repository(dir);
+    expect(await bare.search("needle")).toBeNull();
+    expect(await bare.search("needle", { index: true })).toBeNull();
   });
 
   it("refuses texts of a wrong type, or none", async () => {

@@ -837,7 +837,7 @@ export class GitRepository {
    * `null` where only git can tell: with `ignoreCase`, for a text that is not ASCII, whose case git folds by its
    * locale (an ASCII one matches by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign for a `k` too);
    * where `submodule.recurse` has git search a submodule asked for; without `binary`, for a file whose `diff`
-   * attribute cannot be told; for `index` with `untracked`, which git refuses; with no work tree, but for `index`;
+   * attribute cannot be told; for `index` with `untracked`, which git refuses; with no work tree;
    * where an object to read is missing; and where {@link tracked}, or with `untracked` {@link untracked}, has no
    * answer. A pathspec by `attr:` has none here.
    * @throws TypeError when `texts` is no string, nor an array of one or more; when both `folders` and `pathspecs` are
