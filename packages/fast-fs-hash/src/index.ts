@@ -52,6 +52,7 @@ export {
   writeFileAtomic,
   writeFileAtomicIfChanged,
 } from "./io/files";
+export { FileValueCache } from "./io/FileValueCache";
 export {
   findProjectRoot,
   findProjectRootSync,
@@ -86,6 +87,7 @@ export type {
   DirStatsCounts,
   DirStatsOptions,
   DirStatsSizedOptions,
+  FileValueCacheOptions,
   FindNearestFileOptions,
   IXxHash128Functions,
   Lz4ReadAndCompressResult,
