@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { tmpRoot } from "./_tmp-root";
@@ -14,7 +14,7 @@ export const MOUNTS =
 /** An empty volume, mounted on one folder at a time. */
 export class TestVolume {
   readonly #folder: string;
-  readonly #image: string;
+  readonly #image: string; // never mounted: each mount is of a copy
 
   /** `name`: of its own folder of temporary files, no other test's. */
   public constructor(name: string) {
@@ -38,22 +38,16 @@ export class TestVolume {
   /** Mounts it, empty, on the folder `at`; the unmount it returns. */
   public mount(at: string): () => void {
     if (darwin) {
+      // Emptied once mounted, a volume would show a watcher of `at` the files of the mount before, then their deletes
+      const copy = join(this.#folder, "mounted.dmg");
+      copyFileSync(this.#image, copy);
       const how = ["-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", at];
-      execFileSync("hdiutil", ["attach", ...how, this.#image]);
+      execFileSync("hdiutil", ["attach", ...how, copy]);
     } else {
       execFileSync("mount", ["-t", "tmpfs", "tmpfs", at]);
     }
-    const unmount = () => {
+    return () => {
       execFileSync(darwin ? "hdiutil" : "umount", darwin ? ["detach", "-quiet", "-force", at] : [at]);
     };
-    try {
-      for (const name of readdirSync(at)) {
-        rmSync(join(at, name), { recursive: true, force: true }); // the image's files from the row before
-      }
-    } catch (error) {
-      unmount();
-      throw error;
-    }
-    return unmount;
   }
 }
