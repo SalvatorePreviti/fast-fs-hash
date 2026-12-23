@@ -21,6 +21,7 @@ import type {
   NativeGitTree,
   NativeGitUntrackedArgs,
   NativeGitWriteFailure,
+  NativeGitWriteIndex,
   NativeGitWriteObjects,
 } from "../core/init-native";
 import { binding } from "../core/init-native";
@@ -41,6 +42,7 @@ import type {
   GitLogOptions,
   GitLogRecord,
   GitLogRecordsOptions,
+  GitNewIndexEntry,
   GitNewObject,
   GitObject,
   GitRef,
@@ -110,6 +112,8 @@ const {
   gitWorktreesSync,
   gitWriteObjects,
   gitWriteObjectsSync,
+  gitWriteIndex,
+  gitWriteIndexSync,
 } = binding;
 
 /** GitFileStatus by the native status code. */
@@ -227,17 +231,23 @@ function objectsOf(parts: readonly Buffer[] | null): (GitObject | null | undefin
 const OBJECT_TYPES = ["", "commit", "tree", "blob", "tag"];
 const NEW_OBJECT_MAX = 2 ** 30;
 
-/** The ids of `count` objects written; throws what kept them from being so. */
-function writtenOf(answer: string | NativeGitWriteFailure | null, count: number): string[] | null {
-  if (answer === null) {
-    return null;
-  }
-  if (typeof answer === "string") {
-    const digits = answer.length / count;
-    return Array.from({ length: count }, (_, i) => answer.slice(i * digits, (i + 1) * digits));
+/** The answer of a write; throws what kept it from being done. */
+function wrote(answer: string | NativeGitWriteFailure | null): string | null {
+  if (answer === null || typeof answer === "string") {
+    return answer;
   }
   const [code, message] = answer;
   throw code === "" ? new TypeError(message) : Object.assign(new Error(message), { code });
+}
+
+/** The ids of `count` objects written; throws what kept them from being so. */
+function writtenOf(answer: string | NativeGitWriteFailure | null, count: number): string[] | null {
+  const ids = wrote(answer);
+  if (ids === null) {
+    return null;
+  }
+  const digits = ids.length / count;
+  return Array.from({ length: count }, (_, i) => ids.slice(i * digits, (i + 1) * digits));
 }
 
 function aheadBehindOf(bytes: Buffer | null): GitAheadBehind | null {
@@ -1255,6 +1265,39 @@ export class GitRepository {
   }
 
   /**
+   * Writes the index of a repository that has none, as `git read-tree` and `git update-index --refresh` leave it: of
+   * all in `from`, the id of a tree (or of a commit or a tag leading to one), or of the entries it lists, in any order.
+   * With each file on disk whose content is its entry's goes its stat, so that git finds it unchanged without a
+   * refresh; one that differs or is gone is told as such. `null` where git finds no work tree or only git can read the
+   * repository: then nothing is written.
+   *
+   * Never over an index that is there: to write another, remove the index first. It is made as git makes it, as
+   * `index.lock`, then renamed. The objects come first: an entry's blob must be in the repository (a submodule's commit
+   * need not). No ref, object or file of the work tree changes.
+   *
+   * For now it is for a repository the caller has just made, such as a test's fixture: `core.sharedRepository` and a
+   * sparse checkout are not followed, and a file only a filter's program can tell (`filter.<name>.clean`, but for Git
+   * LFS's) has no stat until git refreshes the index.
+   * @throws TypeError, before anything is written, where `from` is no tree of the repository, or for an entry git
+   *  refuses: a path twice, one through another entry's or into `.git`, another mode, or a blob that is not there.
+   * @throws Error with the `code` `"EEXIST"` where there is an index, or a lock of one; with the system's where the
+   *  file cannot be written.
+   *
+   * @example
+   * ```ts
+   * repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id }]);
+   * ```
+   */
+  public async writeIndex(from: string | readonly GitNewIndexEntry[]): Promise<true | null> {
+    return wrote(await gitWriteIndex(...this.#newIndexArgs(from))) === null ? null : true;
+  }
+
+  /** {@link writeIndex} on the JS thread. */
+  public writeIndexSync(from: string | readonly GitNewIndexEntry[]): true | null {
+    return wrote(gitWriteIndexSync(...this.#newIndexArgs(from))) === null ? null : true;
+  }
+
+  /**
    * The entries of the tree `revision` is or leads to, byte for byte as `git ls-tree --full-tree -z` prints them:
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
    * tree, an object is missing, a tree lies deeper than `core.maxTreeDepth` (2048 by default) allows, or a
@@ -1490,6 +1533,23 @@ export class GitRepository {
       throw new TypeError(`writeObjects: objects[${gone}]: the buffer of data is detached`);
     }
     return [this.#native, types, bodies];
+  }
+
+  #newIndexArgs(from: string | readonly GitNewIndexEntry[]): NativeGitWriteIndex {
+    if (typeof from === "string") {
+      return [this.#native, from, null];
+    }
+    let listed = "";
+    for (const { path, mode, id } of from) {
+      if (typeof path !== "string" || typeof id !== "string" || path.includes("\0") || /[\0\t]/.test(id)) {
+        throw new TypeError("writeIndex: path and id of an entry must be strings without a NUL, the id without a tab");
+      }
+      if (mode !== 0o100644 && mode !== 0o100755 && mode !== 0o120000 && mode !== 0o160000) {
+        throw new TypeError(`writeIndex: a mode that is none of 100644, 100755, 120000 and 160000: '${path}'`);
+      }
+      listed += `${(mode as number).toString(8)} ${id}\t${path}\0`;
+    }
+    return [this.#native, null, listed];
   }
 
   #revisionsArgs(revisions: readonly string[]): NativeGitRevisions {

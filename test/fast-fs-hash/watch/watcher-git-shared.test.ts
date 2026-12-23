@@ -23,7 +23,7 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { binding } from "../../../packages/fast-fs-hash/src/core/init-native";
 import { replayAskGit } from "../_replayed-git";
-import { WATCH_BACKENDS } from "./_backends";
+import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 import { buildRepo, git, GIT_ENV } from "./_git-repo";
 import { collect, FAST, freshDir, seenIn, sleep, useWatchFolders, WINDOWS } from "./_watcher-kit";
 
@@ -733,4 +733,46 @@ describe("the memory a Watcher tells JS of", () => {
       await expect.poll(async () => Math.abs((await external()) - one), { timeout: 10_000 }).toBeLessThan(LINES * 20);
     },
   );
+
+  it.each(
+    // kqueue reads each .gitignore from its folder's descriptor, a copy of its own
+    WATCH_BACKENDS.filter((backend) => (backend === "default" ? DEFAULT_BACKEND : backend) !== "kqueue").flatMap(
+      (backend) => [["itself", backend] as const, ["a link to it", backend] as const].slice(0, WINDOWS ? 1 : 2),
+    ),
+  )("is one copy where the watcher looks between the top's folder going and %s coming (%s)", async (what, backend) => {
+    const dir = repo();
+    const moved = `${dir}-moved`;
+    put(`${dir}/sub/.gitignore`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
+    await sleep(100); // as above
+    const before = await external();
+    const w = await watching({ paths: [dir], backend });
+    const one = await external();
+    const root = what === "itself" ? dir : moved;
+    const repository = keeping(root);
+    const ask = () => expect(repository.isIgnoredSync([`${root}/sub/name7`])).toEqual([true]);
+    if (root === dir) {
+      ask();
+    }
+    renameSync(dir, moved);
+    await w.flush(); // tells sub/.gitignore gone
+    if (root === dir) {
+      renameSync(moved, dir);
+    } else {
+      ask();
+      symlinkSync(moved, dir);
+    }
+    await w.flush(); // tells it new, though it is as it was
+    expect(w.isIgnored(`${dir}/sub/name7`)).toBe(true);
+    await sleep(600); // a root check tells JS of the work tree the root leads to now
+    near(await external(), one, "one copy with the repository's");
+    repository.dispose();
+    rmSync(`${dir}/sub`, { recursive: true });
+    await w.flush();
+    await expect
+      .poll(async () => Math.abs((await external()) - before), {
+        timeout: 10_000,
+        message: "given back with the folder",
+      })
+      .toBeLessThan(LINES * 20);
+  });
 });

@@ -253,7 +253,9 @@ type NativeGitHistoryPair = [...NativeGitHistoryArgs, left: string, right: strin
 export type NativeGitRevisions = [...NativeGitHistoryArgs, revisions: readonly string[]];
 /** `types`: git's numbers of them, 1 a commit, 2 a tree, 3 a blob, 4 a tag; `bodies`: a body for each. */
 export type NativeGitWriteObjects = [...NativeGitHistoryArgs, types: number[], bodies: Uint8Array[]];
-/** `code`: of the system's error, empty for objects refused. */
+/** One of the two; `tree`: the id of one; `listed`: of each entry its mode, a space, its id, a tab, its path, a NUL. */
+export type NativeGitWriteIndex = [...NativeGitHistoryArgs, tree: string | null, listed: string | null];
+/** `code`: of the system's error, empty for what was refused before a write. */
 export type NativeGitWriteFailure = [code: string, message: string];
 export type NativeGitTree = [
   ...NativeGitHistoryArgs,
@@ -718,6 +720,9 @@ export interface BindingExportNative {
   /** The ids one after the other, or why they were not all written. */
   gitWriteObjects(this: void, ...args: NativeGitWriteObjects): Promise<string | NativeGitWriteFailure | null>;
   gitWriteObjectsSync(this: void, ...args: NativeGitWriteObjects): string | NativeGitWriteFailure | null;
+  /** An empty string, or why it was not written. */
+  gitWriteIndex(this: void, ...args: NativeGitWriteIndex): Promise<string | NativeGitWriteFailure | null>;
+  gitWriteIndexSync(this: void, ...args: NativeGitWriteIndex): string | NativeGitWriteFailure | null;
   gitTree(this: void, ...args: NativeGitTree): Promise<Buffer | null>;
   gitTreeSync(this: void, ...args: NativeGitTree): Buffer | null;
   /** An id a line. */

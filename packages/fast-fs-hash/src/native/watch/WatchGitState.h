@@ -127,7 +127,7 @@ namespace fast_fs_hash {
       }
       uint8_t moved = 0;
       const GitFileStamp indexStamp = git_stamp_(this->gitDir + "/index", false);
-      if (!this->indexStamp.holds(indexStamp)) [[unlikely]] {
+      if (!this->indexStamp.holds(indexStamp) || this->indexStamp.ctime != indexStamp.ctime) [[unlikely]] {
         this->indexStamp = indexStamp;
         XXH128_hash_t index{};
         if (indexStamp.present && !git_index_digest_(this->gitDir + "/index", this->oidSize, index)) [[unlikely]] {

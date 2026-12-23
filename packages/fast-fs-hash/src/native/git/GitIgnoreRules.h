@@ -179,7 +179,11 @@ namespace fast_fs_hash {
     std::shared_ptr<const GitFolderFiles> get(std::string_view below, bool pruned) {
       const std::scoped_lock lock(this->mutex_);
       const auto it = this->records_.find(below);
-      return it != this->records_.end() ? it->second[pruned ? 1 : 0] : nullptr;
+      if (it == this->records_.end()) {
+        return nullptr;
+      }
+      const Slot & slot = it->second[pruned ? 1 : 0];
+      return slot.files != nullptr ? slot.files : slot.told.lock();
     }
 
     /** Publishes `files` of the folder `below` the top in place of what was, unless a change was told since their
@@ -199,7 +203,7 @@ namespace fast_fs_hash {
       if (added) {
         this->count_(keyBytes_(it->first));
       }
-      dropped = std::exchange(it->second[pruned ? 1 : 0], std::move(files));
+      dropped = std::exchange(it->second[pruned ? 1 : 0].files, std::move(files));
     }
 
     /** Moves at each changed() and clear(): what a reader took before may not hold. */
@@ -208,16 +212,26 @@ namespace fast_fs_hash {
     /** changes() as the last clear() left it: a reader forgets what it took before. */
     uint64_t cleared() const noexcept { return this->cleared_.load(std::memory_order_relaxed); }
 
-    /** An ignore file on the tree changed, a watcher tells: every reader asks the disk again for what it keeps,
-     * whatever it calls the folder. `below`: the folder below the top (empty: the top) as the watcher spells it, whose
-     * record its next read does not take. */
+    /** An ignore file on the tree changed, a watcher tells: every reader asks the disk again for what it keeps. The
+     *  record of `below` (under the top, empty: the top) is known from here on only while a reader keeps it: a folder
+     *  moved away and back is told as new, its record as good as before. */
     void changed(std::string_view below) {
-      Pair dropped;  // released past the lock
+      std::array<std::shared_ptr<const GitFolderFiles>, 2> dropped;  // released past the lock
       const std::scoped_lock lock(this->mutex_);
       if (const auto it = this->records_.find(below); it != this->records_.end()) {
-        dropped = std::move(it->second);
-        this->count_(-keyBytes_(it->first));
-        this->records_.erase(it);
+        bool kept = false;
+        for (size_t i = 0; i < dropped.size(); ++i) {
+          Slot & slot = it->second[i];
+          if (slot.files != nullptr) {
+            slot.told = slot.files;
+            dropped[i] = std::move(slot.files);
+          }
+          kept = kept || slot.told.use_count() > (dropped[i] != nullptr ? 1 : 0);
+        }
+        if (!kept) {
+          this->count_(-keyBytes_(it->first));
+          this->records_.erase(it);
+        }
       }
       this->changes_.store(this->changes() + 1, std::memory_order_release);
     }
@@ -240,7 +254,11 @@ namespace fast_fs_hash {
 
    private:
     static constexpr size_t KEPT_MAX = size_t{1} << 15;  // as GitIgnoreRules'
-    using Pair = std::array<std::shared_ptr<const GitFolderFiles>, 2>;  // by pruned
+    struct Slot {
+      std::shared_ptr<const GitFolderFiles> files;  // null: none published since changed()
+      std::weak_ptr<const GitFolderFiles> told;  // the one changed() let go of
+    };
+    using Pair = std::array<Slot, 2>;  // by pruned
     /** About a key's bytes, with its node and bucket. */
     static int64_t keyBytes_(const std::string & key) noexcept {
       return static_cast<int64_t>(sizeof(std::pair<const std::string, Pair>) + (3 * sizeof(void *)) + key.capacity());
