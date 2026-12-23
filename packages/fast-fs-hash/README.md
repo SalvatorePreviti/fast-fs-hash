@@ -685,6 +685,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `tree(revision, options?)`     | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
 | `tree(rev, { recursive })`     | `git ls-tree --full-tree -r [-t] -z`                 | every file below; with `trees: true` (`-t`) folders too |
 | `mergeBases(left, right)`      | `git merge-base --all`                               | the ids of the best common ancestors                    |
+| `mergeTree(ours, theirs)`      | `git merge-tree --write-tree`                        | `{ tree, conflicts }`: [a merge](#git-merge)            |
 | `isAncestor(a, b)`             | `git merge-base --is-ancestor`                       | whether `b` descends from `a`, or is it                 |
 | `aheadBehind(left, right)`     | `git rev-list --left-right --count <left>...<right>` | `{ ahead, behind }`                                     |
 | `log(options?)`                | `git log --format=%H`                                | the commits' ids                                        |
@@ -1127,6 +1128,27 @@ times differ from those `--numstat` and any other `context` tell; `runs` leave t
 for the changed lines alone. The answer is `null` where the patch is, but for a heading only git finds: that hunk's
 `heading` is `null` then, and so is `text`, and all else is told.
 
+#### Git merge
+
+`mergeTree()` merges two commits as `git merge-tree --write-tree` does, touching no ref, index or file, and gives the id
+of the tree the merge makes and the paths in conflict, each from the top of the tree whatever `root` is:
+
+```ts
+const merged = await repository.mergeTree("main", "feature");
+// { tree: "8d0e…", conflicts: ["src/a.ts"] }, no conflicts for a clean merge
+```
+
+- The sides are any names of commits, or ids. `base` is a commit or tree to merge from in place of their merge base
+  (`--merge-base`), and then the sides may be trees too.
+- A text in conflict is in the tree with git's markers, labelled with the names you gave. `favor: "theirs"`
+  (`-X theirs`) takes the lines of `theirs` there; a file deleted on one side and changed on the other stays a conflict.
+- Nothing is written: **the id may name no object of the repository**. It tells whether the merge gives a tree you know,
+  such as the target's own.
+- `null` is for git to do: several merge bases or none, a rename the answer hangs on, a file added in a folder the other
+  side deleted, a symlink, submodule or binary file changed on both sides, a file against a folder, a `merge` driver,
+  `merge.default`, `merge.renormalize`, conflicts under another `merge.conflictStyle`, and trees of old git with modes
+  such as `100664` where the merge takes a folder whole.
+
 #### Git objects written
 
 `writeObjects()` writes blobs, trees, commits and tags into the repository without a git process, and gives their ids in
@@ -1183,11 +1205,12 @@ if (repository.resetWorkTreeSync(commit) === null) {
   tree, the answer is `null`; git would delete it.
 - Line ends, `ident` and encodings are git's, by the attributes and the config.
 - The index keeps its version; a split one is written as one file, which git splits again where it is told to.
-- Of a submodule, only its folder is made, and removed where empty: what it holds is never changed.
-- `null`, with nothing changed, for a file whose filter the config has, submodules under `submodule.recurse` or that
-  become a file, a sparse checkout, a `post-index-change` hook, `core.ignoreStat`, replaced objects, names that may be
-  one file on disk (on macOS any that is not ASCII); where an object is gone that a partial clone may fetch; where
-  `root` is below the work tree's top; and always on Windows.
+- Of a submodule, only its folder is made, and removed where empty: what it holds is never changed. A file or a link
+  put in its place gives `null`.
+- `null`, with nothing changed, for a file whose filter the config has, submodules under `submodule.recurse` or
+  that become a file, as a folder holding one, a sparse checkout, a `post-index-change` hook, `core.ignoreStat`,
+  replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an object is gone that a
+  partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
 - [`onNull`](#git-why-null) tells which of these it was.
 - An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`, an object the tree
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an

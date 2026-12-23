@@ -17,13 +17,13 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { GitRepository } from "fast-fs-hash";
-import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, it, vi } from "vite-plus/test";
 
-import { KeptFixtures, madeIn, rowsOf } from "./_kept";
+import { KeptFixtures, madeIn, rowsOf, surroundings } from "./_kept";
 import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
 const ROOT = tmpRoot("kept");
@@ -393,6 +393,48 @@ it("refuses a fixture whose build writes to the folder of the test file's own ro
   } finally {
     rmSync(own, { recursive: true, force: true });
   }
+});
+
+it("builds a fixture anew after half a day where git dates a linked work tree in it, and no other", () => {
+  const files = { linked: ".git/worktrees/w/gitdir", plain: "gitdir" };
+  const run = (name: string, path: string) =>
+    new KeptFixtures(FILE, STORE).take(name, false, () => {
+      const file = join(madeIn(""), path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "");
+      return file;
+    });
+  const now = Date.now();
+  const first = Object.entries(files).map(([name, path]) => run(name, path));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const after = [11, 13].map((hours) => {
+      vi.setSystemTime(now + hours * 3_600_000);
+      return Object.entries(files).map(([name, path], i) => run(name, path) === first[i]);
+    });
+    expect(after).toEqual([
+      [true, true],
+      [false, true],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shares a fixture among checkouts: none is known by the path of one, and one that names it is refused", () => {
+  const checkout = resolve(import.meta.dirname, "../..");
+  expect(process.env["GIT_CONFIG_GLOBAL"]).toContain(checkout);
+  expect(surroundings()).not.toContain(checkout);
+  const run = new KeptFixtures(FILE, STORE);
+  expect(() => run.take("in", false, () => writeFileSync(join(madeIn(""), "file"), `path = ${checkout}/x`))).toThrow(
+    "names this checkout",
+  );
+  expect(() => run.take("url", false, () => writeFileSync(join(madeIn(""), "file"), `file://${checkout}`))).toThrow(
+    "names this checkout",
+  );
+  // its path in another's, as /work in /worktrees
+  const others = `/elsewhere${checkout}/x ${checkout}trees/x ${checkout}.git`;
+  expect(run.take("others", false, () => (writeFileSync(join(madeIn(""), "file"), others), 1))).toBe(1);
 });
 
 it("refuses a fixture that names a folder only this process has", () => {

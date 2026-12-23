@@ -213,7 +213,7 @@ namespace fast_fs_hash {
 
     /** What is at a path. */
     enum class There : uint8_t {
-      NOTHING,  // or behind something the index lists, which goes
+      NOTHING,  // or behind a file or a link
       FILE,  // or a link
       FOLDER,
       OTHER,  // what only git is to decide on
@@ -300,8 +300,8 @@ namespace fast_fs_hash {
       return apart || git_why_("repository of files in the work tree");
     }
 
-    /** Whether each name wanted, of a file or a link, is one a file system can hold, and no two of them, nor one and
-     *  one the index lists, may be one file there: git writes one over the other. */
+    /** Whether each name wanted, of a file, a link or a submodule, is one a file system can hold, and no two of them,
+     * nor one and one the index lists, may be one file there: git writes one over the other. */
     bool takesNames_() {
       std::string_view last;
       return std::ranges::all_of(this->entries_(), [&](const GitNewEntry & entry) {
@@ -548,13 +548,31 @@ namespace fast_fs_hash {
       }
     }
 
+    /** Whether the file or link at `name` goes: the index lists one there, or has it in conflict. Of a submodule, one
+     *  side of a conflict too, only the folder goes, so what else is in its place stays. */
+    bool goes_(std::string_view name) const {
+      if (const GitIndexTable::Entry * const only = this->index_().at(name, 0); only != nullptr) {
+        return only->mode != GIT_MODE_GITLINK;
+      }
+      bool goes = false;
+      for (const uint8_t side : {1, 2, 3}) {
+        if (const GitIndexTable::Entry * const each = this->index_().at(name, side); each != nullptr) {
+          if (each->mode == GIT_MODE_GITLINK) {
+            return false;
+          }
+          goes = true;
+        }
+      }
+      return goes;
+    }
+
     /** Whether `name` can be written with nothing lost but what the index lists, by `act`. */
     bool planWrite_(GitFolderWay & way, const GitNewEntry & entry, Act & act) const {
       bool behind = false;
       const There there = this->there_(way, entry.name, behind);
       act = there == There::FILE ? Act::REPLACE : Act::WRITE;
-      const bool taken = there == There::NOTHING ? !behind || this->index_().lists(way.at())
-        : there == There::FILE                   ? this->index_().lists(entry.name)
+      const bool taken = there == There::NOTHING ? !behind || this->goes_(way.at())
+        : there == There::FILE                   ? this->goes_(entry.name)
                                                  : this->listedAll_(way, entry.name);
       return taken || git_why_("in the way ", behind ? way.at() : entry.name);
     }
@@ -591,7 +609,7 @@ namespace fast_fs_hash {
           std::string at = below + each->d_name;
           if (kind == GitEntryKind::FOLDER) {
             open.push_back(std::move(at));
-          } else if (!this->index_().lists(at)) {  // what is no file there, planGone_() refuses
+          } else if (!this->goes_(at)) {  // what is no file there, planGone_() refuses
             return git_why_("in the way ", at);
           }
           errno = 0;
@@ -603,17 +621,18 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Takes `name`, which the index lists and the tree does not have, for one to unlink where it is there: behind a
-     *  link it is another folder's, and a folder in its place is none of the index's. */
+    /** Takes `entry`, which the tree does not have, for one to unlink where it is there: behind a link it is another
+     *  folder's, and a folder in a file's place is none of the index's. A submodule's folder goes only where empty; a
+     *  file or a link in its place is in no object, so that is for git. */
     bool planGone_(GitFolderWay & way, const GitIndexTable::Entry & entry) {
       const std::string_view name = entry.text();
       std::string path(name);
       bool behind = false;
       const There there = this->there_(way, path, behind);
-      if (there == There::OTHER) {
+      const bool module = entry.mode == GIT_MODE_GITLINK || (entry.stage != 0 && !this->goes_(name));
+      if (there == There::OTHER || (module && there == There::FILE)) {
         return git_why_("in the way ", name);
       }
-      const bool module = entry.mode == GIT_MODE_GITLINK;
       // One gone before leaves its folder to be removed all the same
       if (there == There::NOTHING || (there == There::FOLDER) == module) {
         this->gone_.push_back({.name = std::move(path), .module = module});
