@@ -60,6 +60,31 @@ describe.each(["get", "getSync"] as const)("FileValueCache.%s", (method) => {
     expect(read.mock.calls).toEqual([[file]]);
   });
 
+  it("takes the caller's Stats in place of its own", async () => {
+    const file = fileOf("one");
+    const stats = statSync(file);
+    const cache = new FileValueCache<string>();
+    const read = reader();
+    later();
+    expect(await cache[method](file, read, stats)).toBe("one");
+    expect(await ask(cache, file, read)).toBe("one"); // the same stamp as its own
+    rmSync(file);
+    expect(await cache[method](file, read, stats)).toBe("one");
+    expect(read).toHaveBeenCalledTimes(1);
+    writeFileSync(file, "three");
+    expect(await cache[method](file, read, statSync(file))).toBe("three");
+  });
+
+  it("does not keep a value under the Stats of a folder", async () => {
+    const file = fileOf("one");
+    const cache = new FileValueCache<string>();
+    const read = reader();
+    later();
+    await cache[method](file, read, statSync(ROOT));
+    await cache[method](file, read, statSync(ROOT));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps undefined as any value", async () => {
     const file = fileOf("one");
     const cache = new FileValueCache<undefined>();
@@ -106,7 +131,9 @@ describe.each(["get", "getSync"] as const)("FileValueCache.%s", (method) => {
     onTestFinished(() => void vi.restoreAllMocks());
     await ask(cache, file, read);
     await ask(cache, file, read);
-    expect(read).toHaveBeenCalledTimes(2);
+    await cache[method](file, read, statSync(file));
+    await cache[method](file, read, statSync(file));
+    expect(read).toHaveBeenCalledTimes(4);
   });
 
   it("waits longer to trust a whole-second time", async () => {
@@ -178,11 +205,17 @@ describe.each(["get", "getSync"] as const)("FileValueCache.%s", (method) => {
 });
 
 describe("FileValueCache.get, several at once", () => {
-  it("computes once for calls made together, of a file just written too", async () => {
+  it.each([
+    ["their own stat", [false, false, false]],
+    ["the caller's", [true, true, true]],
+    ["the caller's for the first alone", [true, false, false]],
+    ["the caller's for the last alone", [false, false, true]],
+  ])("computes once for calls made together, of a file just written too, by %s", async (_name, given) => {
     const file = fileOf("one");
+    const stats = statSync(file);
     const cache = new FileValueCache<string>();
     const read = reader();
-    expect(await Promise.all([cache.get(file, read), cache.get(file, read), cache.get(file, read)])).toEqual(
+    expect(await Promise.all(given.map((has) => cache.get(file, read, has ? stats : undefined)))).toEqual(
       Array.from({ length: 3 }, () => "one"),
     );
     expect(read).toHaveBeenCalledTimes(1);
