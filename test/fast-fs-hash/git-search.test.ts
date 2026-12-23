@@ -193,6 +193,21 @@ describe("GitRepository.search", () => {
     expect(namesIn(await repository.search("needle"))).toEqual([]);
   });
 
+  it("reads the file of a blob no pack has, whichever comes first", async () => {
+    const files = { loose: "needle a", packed: "needle b" };
+    const dir = cases.looseRepo(files);
+    cases.gitIn(dir, `${cases.git(dir, "rev-parse", ":packed")}\n`, "pack-objects", "-q", ".git/objects/pack/pack");
+    cases.git(dir, "config", "core.trustCtime", "false");
+    age(dir, files);
+    for (const name of Object.keys(files)) {
+      writeFileSync(`${dir}/${name}`, "nothing!"); // as long, in place
+      utimesSync(`${dir}/${name}`, 1_600_000_000, 1_600_000_000);
+    }
+    using repository = cases.repository(dir);
+    expect(namesIn(await repository.search("needle"))).toEqual(["packed"]);
+    expect(namesIn(await repository.search("needle", { index: true }))).toEqual(["loose", "packed"]);
+  });
+
   it("reads from the disk a file git converts", async () => {
     const files = { "a.crlf": "one\r\nend\r\n", "b.rot": "abc needle", "c.id": "$Id$ needle", "d.txt": "one\n" };
     const dir = cases.kept(() => {

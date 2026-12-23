@@ -348,10 +348,8 @@ namespace fast_fs_hash {
         return true;
       }
       GitObjectStore & store = *this->objects_.store;
-      const GitIndexTable::Entry * const tracked = this->files_.front().entry;  // before the untracked ones
-      if (GitObject first; tracked != nullptr && store.plain()) {
-        store.readSize(tracked->oid, first);  // lists the packs
-        this->packs_ = store.packSet();
+      if (store.plain()) {
+        this->packs_ = store.listedPacks();
       }
       this->bases_ = store.bases();
       this->bases_->share();
@@ -387,8 +385,8 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** `file` searched in its entry's blob; false where that does not read, or is not as long as `st` tells the file
-     * is: git converted it. */
+    /** `file` searched in its entry's blob; false where that does not read; with `st` too where no pack has it, or
+     *  it is not as long as the file: git converted it. */
     bool searchBlob_(Reader & reader, File & file, const GitWorkStat * st) {
       const uint8_t * const oid = file.entry->oid;
       GitSizedObject blob;
@@ -407,6 +405,9 @@ namespace fast_fs_hash {
         }
       }
       if (!blob.bytes && (this->packs_ == nullptr || !reader.objects.read(*this->packs_, oid, blob))) {
+        if (st != nullptr) {
+          return false;  // the file costs no more to open than a loose object, nor waits for the store
+        }
         const std::scoped_lock lock(this->storeLock_);  // a loose one, a large one, one replaced
         if (!this->objects_.store->read(oid, blob)) {
           return false;

@@ -1576,6 +1576,12 @@ namespace fast_fs_hash {
      * be kept with them (GitPackSet::kept()). */
     const std::shared_ptr<const GitPackSet> & packSet() const noexcept { return this->packs_; }
 
+    /** packSet(), listed where it was not. */
+    const std::shared_ptr<const GitPackSet> & listedPacks() {
+      this->needPacks_();
+      return this->packs_;
+    }
+
     /** Of packSet()'s packs. */
     const std::shared_ptr<GitPackBases> & bases() const noexcept { return this->reader_.bases(); }
 
