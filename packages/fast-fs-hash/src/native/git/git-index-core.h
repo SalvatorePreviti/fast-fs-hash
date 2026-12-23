@@ -114,7 +114,9 @@ namespace fast_fs_hash {
         const std::scoped_lock lock(this->mutex_);
         kept = this->index_;
       }
-      if (kept != nullptr && kept->stamp.holds(git_stamp_(path, false))) {
+      // By its ctime too, which no writer sets: one written with the time of the one before (writeIndex) is another
+      const GitFileStamp now = kept != nullptr ? git_stamp_(path, false) : GitFileStamp();
+      if (kept != nullptr && kept->stamp.holds(now) && kept->stamp.ctime == now.ctime) {
         if (kept->path != path) [[unlikely]] {
           // Read by a caller naming it otherwise: a damage report names it as this one does
           git_spelled_(std::make_shared<const GitSpelling>(GitSpelling{.asked = {path}, .real = {kept->path}}));
@@ -124,7 +126,7 @@ namespace fast_fs_hash {
       auto file = std::make_shared<const GitIndexFile>(path);
       std::shared_ptr<const GitIndexFile> dropped;  // released past the lock
       const std::scoped_lock lock(this->mutex_);
-      const uint64_t seen = std::exchange(this->seen_, git_stamp_key_(0, file->stamp));
+      const uint64_t seen = std::exchange(this->seen_, git_stamp_key_(file->stamp.ctime, file->stamp));
       dropped = std::exchange(this->index_, seen == this->seen_ && file->bytes.size() != 0 ? file : nullptr);
       if (this->index_ == file) {
         file->keep(held);

@@ -470,6 +470,16 @@ export interface GitNewObject {
   readonly data: Uint8Array;
 }
 
+/** An entry for {@link GitRepository.writeIndex}. */
+export interface GitNewIndexEntry {
+  /** From the work tree's top, `/`-separated. */
+  readonly path: string;
+  /** Git's mode: `0o100644`, `0o100755` (executable), `0o120000` (a symlink) or `0o160000` (a submodule). */
+  readonly mode: number;
+  /** The whole id of its blob, of a submodule its commit's. */
+  readonly id: string;
+}
+
 /** Options for {@link GitRepository.tree}. */
 export interface GitTreeOptions {
   /** The files and submodules of every folder below, in place of the folders. Default `false`. */

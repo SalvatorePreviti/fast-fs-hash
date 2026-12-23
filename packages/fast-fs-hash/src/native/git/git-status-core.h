@@ -322,7 +322,7 @@ namespace fast_fs_hash {
   inline int git_lstat_apple_(const char * path, struct stat & st, std::string & found, uint32_t & names) {
     struct attrlist asked{};
     asked.bitmapcount = ATTR_BIT_MAP_COUNT;
-    asked.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME |
+    asked.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME |
       ATTR_CMN_OWNERID | ATTR_CMN_GRPID | ATTR_CMN_ACCESSMASK | ATTR_CMN_FILEID;
     asked.dirattr = ATTR_DIR_ENTRYCOUNT;
     asked.fileattr = ATTR_FILE_DATALENGTH;
@@ -330,6 +330,7 @@ namespace fast_fs_hash {
       uint32_t length;
       attribute_set_t returned;
       attrreference_t name;
+      dev_t dev;
       struct timespec mtime;
       struct timespec ctime;
       uint32_t uid;
@@ -353,6 +354,7 @@ namespace fast_fs_hash {
       return -1;
     }
     st.st_mode = static_cast<mode_t>(told.mode);
+    st.st_dev = told.dev;
     st.st_mtimespec = told.mtime;
     st.st_ctimespec = told.ctime;
     st.st_uid = told.uid;
@@ -384,6 +386,7 @@ namespace fast_fs_hash {
     st.mtimeNsec = static_cast<uint32_t>(mtime.tv_nsec);
     st.ctimeSec = static_cast<uint32_t>(ctime.tv_sec);
     st.ctimeNsec = static_cast<uint32_t>(ctime.tv_nsec);
+    st.dev = static_cast<uint32_t>(s.st_dev);
     st.ino = static_cast<uint32_t>(s.st_ino);
     st.uid = static_cast<uint32_t>(s.st_uid);
     st.gid = static_cast<uint32_t>(s.st_gid);
