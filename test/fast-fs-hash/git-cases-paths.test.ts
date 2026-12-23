@@ -383,7 +383,7 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
     const macro = cases.next(every, (dir) => {
       cases.puts(dir, { ".gitattributes": "* k=file\n[attr]m k=macro\n", ".git/info/attributes": "* m\n" });
     });
-    expect(await cases.expectPlaced(macro, [macro])).toEqual({ [macro]: [false, "macro", "unknown"] });
+    expect(await cases.expectPlaced(macro, [macro])).toEqual({ [macro]: [false, "macro", "untracked"] });
     const added = cases.next(macro, (dir) => {
       cases.git(dir, "add", ".gitattributes");
       cases.puts(dir, { ".git/info/attributes": "a k=1\n", ".gitignore": "*\n" });
@@ -466,7 +466,7 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
       "was/": "tracked",
       new: "untracked",
       "new/": "unknown",
-      "empty/": "unknown",
+      "empty/": "absent",
       "gone/": "absent", // a file of the index gone: `/` names no file
     };
     const paths = Object.entries(states).map(([name, state]) => [`${dir}/${name}`, [false, "unspecified", state]]);
@@ -491,7 +491,7 @@ describe("status of a path neither on disk nor in the index", () => {
     expect(repository.attributeSync(paths, "k")).toEqual([...nul.map(() => null), "1"]);
   });
 
-  it('is "absent" where git status lists nothing, ls-files matches nothing and nothing is there; "unknown" below a submodule or where the disk cannot be read', async () => {
+  it('is "absent" where git status lists nothing, ls-files matches nothing and no file is there; "unknown" below a submodule or where the disk cannot be read', async () => {
     const made = cases.kept(() => {
       const dir = cases.repo({ ".gitignore": "*.log\nign/\n", f: "f", "d/a": "a", del: "d", "gonedir/a": "a" });
       cases.puts(dir, { "sub/k": "k" });
@@ -522,7 +522,7 @@ describe("status of a path neither on disk nor in the index", () => {
       "nested/x": "absent", // a repository the index has no gitlink of
       "empty/x": "absent",
       "sub/x": "unknown", // the submodule's own index may hold it
-      empty: "unknown", // a folder: on disk
+      empty: "absent", // a folder git finds no file in
       del: "deleted",
       gonedir: "tracked",
       "gonedir/a": "deleted",

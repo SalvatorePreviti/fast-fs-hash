@@ -864,15 +864,16 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   });
 
   it.each([
-    ["GIT_ATTR_SOURCE", "env GIT_ATTR_SOURCE", { GIT_ATTR_SOURCE: "HEAD" }],
+    ["GIT_ATTR_SOURCE", "env GIT_ATTR_SOURCE", () => ({ GIT_ATTR_SOURCE: "HEAD" })],
     [
-      "no git to tell the system's config",
+      "a git that does not tell the system's config",
       "config of the system",
-      { PATH: "", GIT_CONFIG_NOSYSTEM: undefined, GIT_ATTR_NOSYSTEM: "1" },
+      (outside: string) => ({ PATH: join(outside, "script"), GIT_CONFIG_NOSYSTEM: undefined, GIT_ATTR_NOSYSTEM: "1" }),
     ],
   ])("answers null, nothing changed: %s", (_name, why, own) => {
     const repository = make(init, A, AN);
-    expectRefused(repository, repository.tree, why, { ...env, ...own });
+    put(repository.outside, { "script/git": { run: "#!/bin/sh\nexit 1\n" } });
+    expectRefused(repository, repository.tree, why, { ...env, ...own(repository.outside) });
   });
 
   it("looks for the hook in a core.hooksPath below the home", () => {
