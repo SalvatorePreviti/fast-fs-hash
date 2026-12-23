@@ -444,8 +444,13 @@ export function refusePath(options: object | undefined, key: string): void {
   }
 }
 
-/** `options.root`, else the working directory. */
-export function rootOf(options: { readonly root?: string | undefined } | undefined): string {
+/** `options.root`, else the working directory, but not where `options` has one that is none of `known`: a wrong name
+ *  for `root`. */
+export function rootOf(options: { readonly root?: string | undefined } | undefined, known: readonly string[]): string {
   refusePath(options, "root");
+  const other = options?.root === undefined && Object.keys(options ?? {}).find((name) => !known.includes(name));
+  if (other) {
+    throw new TypeError(`no root given, and no such option: ${other}`);
+  }
   return toAbsPosix(options?.root ?? ".");
 }

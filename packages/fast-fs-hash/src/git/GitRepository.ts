@@ -472,6 +472,8 @@ function diffFormat(options: GitDiffOptions | undefined): number {
 }
 
 const NATIVE_WORK_TREE = 0;
+
+const REPOSITORY_OPTIONS: readonly string[] = ["root", "env", "revalidate", "filters"];
 const NATIVE_INDEX = 1;
 const NATIVE_REVISION = 2;
 const NATIVE_INDEX_AND_WORK_TREE = 3;
@@ -606,9 +608,10 @@ export class GitRepository {
   #env: NativeGitRepositoryEnv;
   #native: NativeGitRepository;
 
-  /** @throws TypeError when a path is given in place of the options. */
+  /** @throws TypeError when a path is given in place of the options, or one with no `root` has an option there is not
+   *  (`path`), which would silently stand for the working directory. */
   public constructor(options?: GitRepositoryOptions) {
-    this.root = rootOf(options);
+    this.root = rootOf(options, REPOSITORY_OPTIONS);
     this.#variables = options?.env;
     this.#revalidate = options?.revalidate ?? true;
     this.#filters = options?.filters === true;
