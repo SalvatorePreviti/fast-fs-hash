@@ -71,6 +71,7 @@ const ANSWERED: Readonly<Record<string, Merge>> = {
   "a folder deleted by both": [{ f: "1", "d/g": TEXT }, { f: "1", a: "2" }, { f: "3" }],
   "a mode changed by one, the text by the other": [{ f: TEXT }, { f: [EXEC, TEXT] }, { f: OURS }],
   "a mode changed by one with its text, the text by the other": [{ f: TEXT }, { f: OURS }, { f: [EXEC, THEIRS] }],
+  "a mode changed by one, the bytes of a binary by the other": [{ f: "a\0" }, { f: [EXEC, "a\0"] }, { f: "b\0" }],
   "a mode changed by both, and their texts": [{ f: TEXT }, { f: [EXEC, OURS] }, { f: [EXEC, THEIRS] }],
   "a mode changed by one, one text on both": [{ f: TEXT }, { f: [EXEC, OURS] }, { f: OURS }],
   "a file we deleted and they changed": [
