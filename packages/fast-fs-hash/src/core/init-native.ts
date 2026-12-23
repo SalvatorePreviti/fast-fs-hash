@@ -252,6 +252,8 @@ export type NativeGitDiffArgs = [
   moved: boolean,
   /** Of gitDiff alone. */
   binary: boolean,
+  srcPrefix: string,
+  dstPrefix: string,
 ];
 
 /** One gitShortId call's. */
