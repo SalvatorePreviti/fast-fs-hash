@@ -162,7 +162,7 @@ namespace fast_fs_hash {
           return false;
         }
       }
-      this->push_(Kind::BOTH, this->ours_.text.size(), this->theirs_.text.size(), JOINED + 1);  // no conflict follows
+      this->push_(Kind::BOTH, this->ours_.text.size(), this->theirs_.text.size());
       return true;
     }
 
