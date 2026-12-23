@@ -366,6 +366,66 @@ const AS_GIT: Case[] = [
       configure(root, "core.autocrlf", "input");
     },
   ],
+  [
+    "files git converts: ident, line ends, encodings, a macro",
+    { a: "a\n", "d/f": "f\n", ".gitattributes": "a eol=crlf\n" },
+    {
+      a: "$Id$ a\n",
+      auto: "a\nb\n",
+      mixed: "a\r\nb\n",
+      utf16: "\xe9\n",
+      marked: "$Id$\n",
+      none: "",
+      "d/f": "f\ng\n",
+      "d/.gitattributes": "f crlfs",
+      ".gitattributes": [
+        "[attr]crlfs text eol=crlf",
+        "a ident",
+        "auto text=auto eol=crlf",
+        "mixed text=auto eol=crlf",
+        "utf16 working-tree-encoding=utf-16le",
+        "marked working-tree-encoding=UTF-16LE-BOM text eol=crlf ident",
+        "none working-tree-encoding=utf-16",
+        "",
+      ].join("\n"),
+    },
+  ],
+  [
+    "a file that git converts as it stands, and one it makes a program",
+    { a: "a\n", "run.sh": "#!\n", ".gitattributes": "* eol=crlf\n" },
+    { a: "a\n", "run.sh": { run: "#!\n" }, ".gitattributes": "* eol=crlf\n" },
+  ],
+  [
+    "CRLF by info/attributes",
+    { a: "a\n" },
+    { a: "b\n", n: "n\n" },
+    (root) => put(root, { ".git/info/attributes": "n eol=crlf\n" }),
+  ],
+  [
+    "core.autocrlf true after an input",
+    { a: "a\n" },
+    { a: "b\n", crlf: "a\r\nb\n", binary: "\0\n" },
+    (root) => {
+      configure(root, "core.autocrlf", "input");
+      configure(root, "core.autocrlf", "true");
+    },
+  ],
+  [
+    "core.eol crlf, for text alone",
+    { a: "a\n" },
+    { a: "b\n", n: "n\n", ".gitattributes": "n text\n" },
+    (root) => configure(root, "core.eol", "crlf"),
+  ],
+  [
+    "core.autocrlf input, over a core.eol of crlf",
+    { a: "a\n" },
+    { a: "b\n", n: "n\n", ".gitattributes": "n text\n" },
+    (root) => {
+      configure(root, "core.eol", "crlf");
+      configure(root, "core.autocrlf", "input");
+    },
+  ],
+  ["a filter no config has", { a: "a\n" }, { a: "b\n", n: "n\n", ".gitattributes": "* filter=x\n" }],
   ["core.splitIndex", ALL, { a: "b\n" }, (root) => configure(root, "core.splitIndex", "true")],
   [
     "core.fsmonitor, a program that names no file changed",
@@ -622,42 +682,28 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       ANF,
       (root) => put(root, { "n/.git": "gitdir: x" }),
     ],
-    ["a file git filters", "attribute filter n", A, { ...AN, ".gitattributes": "n filter=x" }],
-    ["a file git gives an id", "attribute ident n", A, { ...AN, ".gitattributes": "n ident" }],
     [
-      "a file git encodes",
-      "attribute working-tree-encoding n",
+      "a file git filters",
+      "attribute filter n",
       A,
-      { a: "b", n: "ab", ".gitattributes": "n working-tree-encoding=utf-16le" },
+      { ...AN, ".gitattributes": "n filter=x" },
+      config("filter.x.smudge", "none-to-start"),
     ],
-    ["a file git gives CRLF", "attribute eol d/f", A, { ...AN, "d/f": "f", "d/.gitattributes": "f eol=crlf" }],
-    ["the same by a macro", "attribute eol n", A, { ...AN, ".gitattributes": "[attr]crlfs text eol=crlf\nn crlfs" }],
     [
-      "the same by an untracked .gitattributes",
+      "an untracked file in the way of one git converts",
+      "in the way n",
+      A,
+      { ...AN, ".gitattributes": "n eol=crlf ident" },
+      (root) => put(root, { n: "mine\r\n" }),
+    ],
+    [
+      "a file git gives CRLF by an untracked .gitattributes",
       "attribute file .gitattributes",
       A,
       AN,
       (root) => put(root, { ".gitattributes": "n eol=crlf" }),
     ],
-    [
-      "the same by info/attributes",
-      "attribute eol n",
-      A,
-      AN,
-      (root) => put(root, { ".git/info/attributes": "n eol=crlf" }),
-    ],
-    ["core.autocrlf", "config core.autocrlf", A, AN, config("core.autocrlf", "true")],
-    [
-      "core.autocrlf after an input",
-      "config core.autocrlf",
-      A,
-      AN,
-      (root) => {
-        configure(root, "core.autocrlf", "input");
-        configure(root, "core.autocrlf", "true");
-      },
-    ],
-    ["core.eol", "config core.eol", A, AN, config("core.eol", "crlf")],
+    ["a core.autocrlf git refuses", "config of a value git refuses", A, AN, config("core.autocrlf", "maybe")],
     ["a boolean git refuses", "config of a value git refuses", A, AN, config("core.fileMode", "maybe")],
     [
       "a config git cannot read",
@@ -1172,9 +1218,65 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expect(untouched(root)).toEqual(before);
   });
 
-  it("leaves what git does where a packed blob is damaged: the files before it, and the old index", () => {
-    const ours = staged(...TO_DAMAGE, (made) => damage(made, true));
-    const gits = nextOf(built(init, ...TO_DAMAGE), (made) => {
+  it("writes what git does of texts its own add would change", () => {
+    const foreign = "$Id: x y$\n$Id: x$\n$Id: a\n$\n";
+    const held = "$$Id$ $Ida$Id:b$ $Id$Id$\n";
+    const wanted = {
+      foreign,
+      held,
+      "foreign.auto": foreign,
+      "held.auto": held,
+      "held.lf": held,
+      nul: "$Id: a\0 b c$ $Id\0$Id$ $Id: a \0b$\n",
+      mixed: "a\r\nb\n",
+      lf: "a\n",
+      input: "a\n",
+      old: "a\n",
+      latin: "\u{20ac}\n", // no ISO-8859-1 holds it: git writes it as it is
+      utf16: "\xe9\n",
+      utf32: "\xe9\n",
+      be: "\xe9\n",
+      ".gitattributes": [
+        "* ident text eol=crlf",
+        "*.auto text=auto",
+        "*.lf text=auto eol=lf",
+        "lf eol=lf",
+        "input text=input !eol",
+        "old !text crlf=input !eol",
+        "latin working-tree-encoding=ISO-8859-1",
+        "utf16 working-tree-encoding=UTF-16",
+        "utf32 working-tree-encoding=UTF-32",
+        "be working-tree-encoding=UTF-16BE-BOM",
+        "",
+      ].join("\n"),
+    };
+    const change = config("core.autocrlf", "true");
+    const ours = make(init, { a: "a" }, wanted, change);
+    expect(open(ours.root).resetWorkTreeSync(ours.tree)).toBe(true);
+    const gits = nextOf(built(init, { a: "a" }, wanted), ({ root, tree }) => {
+      change(root);
+      git(root, ...RESET, tree);
+      return onDisk(root);
+    });
+    expect(onDisk(ours.root)).toEqual(gits);
+    expect(gits.join()).toContain("$Id: x y$\r\n");
+  });
+
+  // git reads past the end of a file it holds whole for this one, and may die of it (convert.c, a memchr of -1 bytes)
+  it("gives the id in place of an empty one, in a file git holds whole", () => {
+    const { root, tree } = make(init, { a: "a" }, { a: "$Id:$ a\n", ".gitattributes": "a ident text=auto\n" });
+    expect(open(root).resetWorkTreeSync(tree)).toBe(true);
+    expect(readFileSync(join(root, "a"), "utf8")).toBe(`$Id: ${idIn(root, "a")} $ a\n`);
+  });
+
+  it("leaves what git does where a packed blob to convert is damaged: the files before it, and the old index", () => {
+    const converted = { ".gitattributes": "m eol=crlf\n" };
+    const trees = [
+      { ...TO_DAMAGE[0], ...converted },
+      { ...TO_DAMAGE[1], ...converted },
+    ] as const;
+    const ours = staged(...trees, (made) => damage(made, true));
+    const gits = nextOf(built(init, ...trees), (made) => {
       damage(made, true);
       return { code: askGitSync(made.root, [...RESET, made.tree], { env }).code, disk: onDisk(made.root) };
     });
@@ -1183,8 +1285,9 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     expect(readFileSync(join(ours.root, ".git", "index")).equals(index)).toBe(true);
     expect(existsSync(join(ours.root, ".git", "index.lock"))).toBe(false);
     expect(gits.code).toBe(128);
-    expect(onDisk(ours.root)).toEqual(["a 644 b", "m 644 m", "z 644 z"]);
-    expect(gits.disk).toEqual(["a 644 b", "m 644 ", "z 644 z"]); // it opens the new file first
+    const attributes = ".gitattributes 644 m eol=crlf\n";
+    expect(onDisk(ours.root)).toEqual([attributes, "a 644 b", "m 644 m", "z 644 z"]);
+    expect(gits.disk).toEqual([attributes, "a 644 b", "m 644 ", "z 644 z"]); // it opens the new file first
   });
 
   // A root writes in any folder

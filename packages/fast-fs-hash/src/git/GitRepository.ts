@@ -1449,13 +1449,12 @@ export class GitRepository {
    * or in `.git` but the index: nothing is written through a link. Where such a file is in the way of one of the
    * tree's, the answer is `null`, though git would delete it.
    *
-   * `null` is for git to do: nothing was changed. It is the answer wherever git does more than write each blob as it
-   * is: a filter, `ident`, `eol` or `working-tree-encoding` attribute on a file to write, `core.autocrlf` true,
-   * `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`, `index.maxPathLen`, a
-   * sparse checkout, a hook `post-index-change`, a submodule, a replaced object, one gone that a partial clone may
-   * fetch, a file marked or in conflict in the index, a split index or one of another version, a repository inside a
-   * folder to write in, and names git refuses or that may be one file on disk (on macOS any name that is not ASCII);
-   * where `root` is below the work tree's top, or not the top the config names; and on Windows.
+   * `null` is for git to do: nothing was changed. It is the answer for a file to write whose `filter` attribute names
+   * one the config has, `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`,
+   * `index.maxPathLen`, a sparse checkout, a hook `post-index-change`, a submodule, a replaced object, one gone that
+   * a partial clone may fetch, a file marked or in conflict in the index, a split index or one of another version, a
+   * repository inside a folder to write in, and names git refuses or that may be one file on disk (on macOS any name
+   * that is not ASCII); where `root` is below the work tree's top, or not the top the config names; and on Windows.
    *
    * A file the tree does not have that the system will not delete stays, untracked, and the call goes on, as git's.
    *

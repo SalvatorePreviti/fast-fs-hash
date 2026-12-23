@@ -52,7 +52,8 @@ for (const backend of WATCH_BACKENDS) {
       const member = join(dir, "x", "link", "f.txt");
       const memberFolder = join(dir, "x", "link", "d");
       const batches = await startCollect(
-        opts({ files: [join(dir, "m.txt"), member, memberFolder], directories: true }),
+        // poll scans at a flush() alone: one of its own may see the folder gone between the two renames
+        opts({ files: [join(dir, "m.txt"), member, memberFolder], directories: true, pollIntervalMs: 60_000 }),
       );
       const w = watchers[watchers.length - 1];
       const step = () => batches.splice(0).flatMap((b) => b.events.map((e) => `${e.type} ${e.path}`));

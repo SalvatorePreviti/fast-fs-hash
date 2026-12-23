@@ -22,13 +22,13 @@
 #  include "git/git-index-core.h"
 #  include "git/git-objects-core.h"
 #  include "git/git-repository-core.h"
+#  include "git/git-smudge-core.h"
 #  include "git/git-status-core.h"
 #  include "git/git-write-index-core.h"
 #  include "io/FfshFile.h"
 #  include "io/path-spelling.h"
 
 #  include <algorithm>
-#  include <array>
 #  include <cerrno>
 #  include <cstddef>
 #  include <cstdint>
@@ -220,12 +220,9 @@ namespace fast_fs_hash {
     static constexpr size_t NAME_BYTES_MAX = 255;  // of one name, on every file system git writes to
     static constexpr ptrdiff_t FOLDERS_MAX = 100;  // on one way, a descriptor each
 
-    /** The attributes by which git writes other bytes than the blob's. */
-    static constexpr std::array<std::string_view, 4> CONVERTS{"filter", "ident", "working-tree-encoding", "eol"};
-
     const std::vector<GitNewEntry> & entries_() const noexcept { return this->wanted_.entries(); }
 
-    /** Whether nothing in the config makes git write other bytes, modes or indexes than those of the plain case. */
+    /** Whether nothing in the config makes git write other modes or indexes than those of the plain case. */
     bool takesConfig_() const {
       const GitConfig & config = this->settings_.config;
       const char * const fault = !this->settings_.systemKnown ? "config of the system"
@@ -239,18 +236,13 @@ namespace fast_fs_hash {
         return git_why_(fault);
       }
       std::optional<std::string> hooks;
-      bool crlf = false;  // the last core.autocrlf: "input" converts what git adds alone
       for (const auto & [key, value] : this->settings_.entries.list) {
         const bool said = key == "core.sharedrepository" || key == "core.ignorestat";
         if (
           key == "index.maxpathlen" || (said && value != "umask" && git_config_truth_(value).value_or(true)) ||
-          key.starts_with("hook.") || (key == "core.eol" && value != "lf" && value != "native") ||
-          git_filter_refused_(key, value)
+          key.starts_with("hook.") || git_filter_refused_(key, value)
         ) {
           return git_why_("config ", key);
-        }
-        if (key == "core.autocrlf") {
-          crlf = !(value && git_config_is_word_(*value, "input")) && git_config_truth_(value).value_or(true);
         }
         if (key == "core.hookspath") {
           const size_t start = value && value->starts_with(GIT_OPTIONAL_PATH) ? GIT_OPTIONAL_PATH.size() : 0;
@@ -260,9 +252,6 @@ namespace fast_fs_hash {
           }
           hooks = value->substr(0, start) + path;
         }
-      }
-      if (crlf) {
-        return git_why_("config core.autocrlf");
       }
       // git runs one as it writes an index
       GitReads reads;
@@ -354,7 +343,7 @@ namespace fast_fs_hash {
       if (!this->index_().plain()) {
         return git_why_("index ", this->index_().beyond());
       }
-      GitIndexObjects objects(this->opened_);
+      GitIndexObjects & objects = this->objects_.emplace(this->opened_);
       GitFilterPrograms programs(this->repository_, this->settings_, true);
       GitEntryJudge judge(
         this->repository_,
@@ -369,20 +358,19 @@ namespace fast_fs_hash {
         GitEntryJudge::As::INDEX
       );
       // As git checks a file out: by the attributes of the tree it writes, those on disk only where it has none
-      GitAttributeValues attributes(
+      this->conversions_.emplace(
         this->repository_,
         this->settings_,
         this->settings_.spelled,
-        [&](const std::string & name, std::string & text) {
+        [this](const std::string & name, std::string & text) {
           const GitNewEntry * const found = this->wanted_.at(name);
           GitIndexTable::Entry entry{};
           if (found != nullptr) {
             entry.mode = found->mode;
             entry.oid = found->oid.data();
           }
-          return objects.copy(found == nullptr ? nullptr : &entry, name, text);
+          return this->objects_->copy(found == nullptr ? nullptr : &entry, name, text);
         },
-        {CONVERTS.begin(), CONVERTS.end()},
         false
       );
       GitFolderWay way(this->settings_.top, [this](int folder, const std::string & path) {
@@ -426,12 +414,11 @@ namespace fast_fs_hash {
             is != GIT_STATUS_CLEAN && is != GIT_STATUS_MODIFIED && is != GIT_STATUS_RETYPED && is != GIT_STATUS_DELETED
           ) {
             // a filter's program alone may tell it: then that is why
-            const bool filtered = entry.mode != GIT_MODE_LINK &&
-              attributes.resolve(watch_child_path(this->settings_.spelled, entry.name)) && set_(attributes.state(0));
+            const bool filtered = entry.mode != GIT_MODE_LINK && filtered_(this->conversion_(entry));
             return git_why_(filtered ? "attribute filter " : "file ", entry.name);
           }
         }
-        if (!this->planWrite_(way, entry, act) || !this->readable_(entry) || !this->asIs_(attributes, entry)) {
+        if (!this->planWrite_(way, entry, act) || !this->readable_(entry) || !this->converts_(entry)) {
           return false;
         }
         this->acts_.push_back(act);
@@ -600,28 +587,32 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Whether git writes `entry`'s blob as it is, by its attributes: core.eol and core.autocrlf are takesConfig_()'s.
-     */
-    bool asIs_(GitAttributeValues & attributes, const GitNewEntry & entry) const {
+    /** Takes how git makes the file of `entry`, the next of acts_, of its blob; false where only git can. */
+    bool converts_(const GitNewEntry & entry) {
       if (entry.mode == GIT_MODE_LINK) {
         return true;
       }
-      if (!attributes.resolve(watch_child_path(this->settings_.spelled, entry.name))) {
+      const GitConversion how = this->conversion_(entry);
+      if (filtered_(how)) {
+        return git_why_("attribute filter ", entry.name);
+      }
+      if (!how.told) {
         return git_why_("attribute of ", entry.name);
       }
-      for (size_t i = 0; i < CONVERTS.size(); ++i) {
-        const std::string_view state = attributes.state(i);
-        if (set_(state) && (CONVERTS[i] != "eol" || state != "lf")) {
-          return git_why_("attribute ", std::string(CONVERTS[i]) + ' ' + entry.name);
-        }
+      if (how.smudges()) {
+        this->converted_.emplace(this->acts_.size(), how);
       }
       return true;
     }
 
-    /** Whether an attribute is given, a value or none. */
-    static bool set_(std::string_view state) noexcept {
-      return state.data() != nullptr && state.data() != GIT_ATTRIBUTE_UNSET.data() &&
-        state.data() != GIT_ATTRIBUTE_UNSPECIFIED.data();
+    /** How git makes the file of `entry` of its blob. */
+    GitConversion conversion_(const GitNewEntry & entry) {
+      return this->conversions_->of(watch_child_path(this->settings_.spelled, entry.name));
+    }
+
+    /** Whether a filter has a say in it. */
+    static bool filtered_(const GitConversion & how) noexcept {
+      return how.driven || how.pointer || how.filter != nullptr;
     }
 
     static GitWorkStat statOf_(const GitIndexEntry & entry) noexcept {
@@ -670,23 +661,34 @@ namespace fast_fs_hash {
     bool write_() {
       GitFolderWay way(this->settings_.top);
       for (size_t i = 0; i < this->acts_.size(); ++i) {
-        const GitNewEntry & entry = this->entries_()[i];
-        if (this->acts_[i] != Act::KEEP && !this->writeOne_(way, entry, this->acts_[i], this->stats_[i])) {
+        if (this->acts_[i] != Act::KEEP && !this->writeOne_(way, i)) {
           return false;
         }
       }
       return true;
     }
 
-    bool writeOne_(GitFolderWay & way, const GitNewEntry & entry, Act act, GitWorkStat & st) {
+    /** Writes the file of the entry `i`, its bytes whole before the file it replaces goes. */
+    bool writeOne_(GitFolderWay & way, size_t i) {
+      const GitNewEntry & entry = this->entries_()[i];
       GitObject blob;
-      if (!this->opened_.store->read(entry.oid.data(), blob)) [[unlikely]] {  // before the file it replaces goes
+      if (!this->opened_.store->read(entry.oid.data(), blob)) [[unlikely]] {
         errno = EIO;
         return this->failed_("read the blob of", entry.name);
       }
+      std::string_view text = blob.text();
+      std::string made;
+      if (const auto how = this->converted_.find(i); how != this->converted_.end()) {
+        std::string id;
+        git_append_hex_(id, entry.oid.data(), this->opened_.oidSize);
+        if (!git_smudge_(how->second, id, text, made)) [[unlikely]] {
+          errno = ENOMEM;
+          return this->failed_("convert", entry.name);
+        }
+      }
       const char * const leaf = leafOf_(entry.name);
       const int folder = way.open(folderOf_(entry.name), true);
-      if (folder < 0 || (act == Act::REPLACE && ::unlinkat(folder, leaf, 0) != 0)) [[unlikely]] {
+      if (folder < 0 || (this->acts_[i] == Act::REPLACE && ::unlinkat(folder, leaf, 0) != 0)) [[unlikely]] {
         return this->failed_("replace", entry.name);
       }
       struct stat s{};
@@ -701,11 +703,14 @@ namespace fast_fs_hash {
         if (!file) [[unlikely]] {
           return this->failed_("create", entry.name);
         }
-        if (!file.write_all(blob.bytes.get(), blob.size) || ::fstat(file.fd, &s) != 0 || !file.close()) [[unlikely]] {
+        if (
+          !file.write_all(reinterpret_cast<const uint8_t *>(text.data()), text.size()) || ::fstat(file.fd, &s) != 0 ||
+          !file.close()
+        ) [[unlikely]] {
           return this->failed_("write", entry.name);
         }
       }
-      git_work_stat_(s, st);
+      git_work_stat_(s, this->stats_[i]);
       return true;
     }
 
@@ -723,6 +728,9 @@ namespace fast_fs_hash {
     std::vector<Act> acts_;  // of each entry
     std::vector<GitWorkStat> stats_;  // of each entry's file
     std::vector<std::string> gone_;  // the paths to unlink
+    std::optional<GitIndexObjects> objects_;  // conversions_ reads them
+    std::optional<GitConversions> conversions_;  // of the tree wanted; converted_'s hold its strings
+    std::unordered_map<size_t, GitConversion> converted_;  // by entry, each git writes other bytes for than its blob's
   };
 
 #endif
