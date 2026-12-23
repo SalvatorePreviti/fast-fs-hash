@@ -37,7 +37,7 @@ namespace fast_fs_hash {
       // which keeps the table within 16 MiB
       const size_t step = std::max(BLOCK, (from.size() / BLOCKS_MAX) + 1);
       const size_t blocks = from.size() < BLOCK ? 0 : ((from.size() - BLOCK) / step) + 1;
-      const int bits = std::bit_width(blocks | 1) + 1;
+      const int bits = std::bit_width(std::max(blocks, size_t{1}) - 1) + 1;  // two places a block at least
       std::vector<uint32_t> table(size_t{1} << bits);  // a block's number and 1
       for (size_t i = blocks; i-- > 0;) {
         table[hash_(from.data() + (i * step), bits)] = static_cast<uint32_t>(i + 1);

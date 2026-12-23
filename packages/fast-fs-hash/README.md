@@ -1063,7 +1063,7 @@ is replaced, and past the memory there is.
 #### Git differences as records
 
 `diffRecords()` tells what the patch shows with nothing to parse: a record a file, with its hunks. It takes the options
-of `diff()` but `format`, and `text: true` for the patch too, made in the same pass, which the records then point into.
+of `diff()` but `format` and `binary`, and `text: true` for the patch too, made in the same pass, which the records then point into.
 
 ```ts
 const changed = await repository.diffRecords({ from: "main", renames: true, text: true });

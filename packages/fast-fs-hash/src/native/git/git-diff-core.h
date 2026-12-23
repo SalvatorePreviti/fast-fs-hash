@@ -840,8 +840,10 @@ namespace fast_fs_hash {
       if (fromContent == Content::UNKNOWN || toContent == Content::UNKNOWN) {
         return false;
       }
-      // git --binary reads both sides of a pair of two ids before it judges them (fill_metainfo)
-      const bool whole = this->data_ && std::memcmp(record.from, record.to, this->objects_.oidSize) != 0;
+      // git --binary reads both sides of a pair of two ids before it judges them (fill_metainfo), as is each half of a
+      // T: a side and no file
+      const bool whole =
+        this->data_ && (record.status == 'T' || std::memcmp(record.from, record.to, this->objects_.oidSize) != 0);
       // a source's content is known to all renamed from it
       const bool fromKnown = whole || this->changes_.list[old].fromKnown;
       const Judged fromJudged = this->judge_(record, false, fromContent, fromKnown, item.from.size);

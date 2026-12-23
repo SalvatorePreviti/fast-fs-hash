@@ -52,13 +52,30 @@ function decoded(lines: string): Buffer {
   return Buffer.from(bytes);
 }
 
+/** The bytes each hunk of a patch tells whole, and of a delta how many it makes: the second number of its start. */
+const madeBy = (patch: string): (Buffer | number)[] =>
+  [...patch.matchAll(HUNK)].map(([, kind, size, lines]) => {
+    const data = inflateSync(decoded(lines!));
+    expect(data).toHaveLength(Number(size));
+    if (kind === "literal") {
+      return data;
+    }
+    let at = data.findIndex((byte) => byte < 0x80) + 1;
+    let made = 0;
+    for (let shift = 0; shift === 0 || data[at - 1]! >= 0x80; shift += 7) {
+      made += (data[at++]! & 0x7f) * 2 ** shift;
+    }
+    return made;
+  });
+
 /** Each hunk of a patch, `literal` or `delta`. */
 const kindsOf = (patch: string): string[] => [...patch.matchAll(HUNK)].map((hunk) => hunk[1]!);
 
 /** The patch with no data: what git and this library have alike. */
 const bare = (patch: string): string => patch.replace(HUNK, "<data>\n");
 
-/** Expects git's text but for the data, that each hunk inflates to the size it tells, and gives the patch. */
+/** Expects git's text but for the data, and that each hunk makes as many bytes as git's, those where both tell them
+ *  whole; gives the patch. */
 async function patchOf(dir: string, options: GitDiffOptions = {}): Promise<string> {
   const asked: GitDiffOptions = { ...options, format: "patch", binary: true };
   const repository = cases.repository(dir);
@@ -69,9 +86,16 @@ async function patchOf(dir: string, options: GitDiffOptions = {}): Promise<strin
   const git = await cases.ask(dir, args);
   expect(git).not.toBeNull();
   const text = ours!.toString("latin1");
-  expect(bare(text)).toBe(bare(git!.toString("latin1")));
-  for (const [, , size, lines] of text.matchAll(HUNK)) {
-    expect(inflateSync(decoded(lines!))).toHaveLength(Number(size));
+  const gits = git!.toString("latin1");
+  expect(bare(text)).toBe(bare(gits));
+  const theirs = madeBy(gits);
+  for (const [i, made] of madeBy(text).entries()) {
+    const other = theirs[i]!;
+    if (typeof made === "object" && typeof other === "object") {
+      expect(made.equals(other), `the bytes of hunk ${i}`).toBe(true);
+    }
+    const sizes = [made, other].map((side) => (typeof side === "object" ? side.length : side));
+    expect(sizes[0], `the size of hunk ${i}`).toBe(sizes[1]);
   }
   return text;
 }
@@ -312,6 +336,29 @@ describe("what a binary patch takes for binary", () => {
         answers.push(ours !== null);
       }
       expect(answers[0]).toBe(true);
+    },
+  );
+
+  // Git runs each half of such a change against no file, so that no size and no start decides either
+  it.each([
+    ["the diff attribute", "target", "-diff"],
+    ["core.bigFileThreshold", "a".repeat(3000), "!diff"],
+    ["its start", Buffer.alloc((16 << 20) + 1), "!diff"],
+  ] as const)(
+    "a file and a link of one content, each with its data where told binary by %s",
+    async (_, same, attribute) => {
+      const dir = cases.init();
+      cases.git(dir, "config", "core.bigFileThreshold", "1000");
+      writeFileSync(`${dir}/.git/info/attributes`, `* ${attribute}\n`);
+      const [file, target] = treesIn(cases, dir, { a: same }, { a: link(same) });
+      for (const [from, to] of [
+        [file!, target!],
+        [target!, file!],
+      ] as const) {
+        expect(await patchOf(dir, { from, to })).toContain(
+          same === "a".repeat(3000) ? "\n@@ " : "\nliteral " + same.length,
+        );
+      }
     },
   );
 
