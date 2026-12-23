@@ -45,6 +45,11 @@ if (!isMainThread && parentPort && workerData) {
     }
     parentPort.postMessage(read);
     setTimeout(() => {}, 2147483647);
+  } else if (workerData.mode === "git-reset") {
+    // Resets a work tree by a filter that ends only with this thread.
+    await new GitRepository({ root: workerData.root, env: workerData.env, filters: true }).resetWorkTree(
+      workerData.tree,
+    );
   } else if (workerData.mode === "git-work-tree") {
     // Reads the work tree of a repository the parent keeps too, then holds it until terminated.
     const repository = new GitRepository({ root: workerData.root, env: workerData.env });

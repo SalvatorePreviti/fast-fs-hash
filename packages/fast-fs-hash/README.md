@@ -752,7 +752,7 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 ```
 
 The `env` option (default `process.env`, read at the construction and at `clear()`; what the programs of
-[git filters](#git-filters) get of it, at the first need of one, or the first `blobIds()` where the config names one) is the environment git would run with. `GIT_DIR`,
+[git filters](#git-filters) get of it, at the first need of one, or the first `blobIds()` or `resetWorkTree()` where the config names one) is the environment git would run with. `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REF_STORAGE_FORMAT` (`GIT_REFERENCE_BACKEND` before git 2.98, still read), `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_BASENAME_FACTOR`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
 repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`
@@ -890,7 +890,8 @@ cannot tell: for now, in every method but `writeIndex()`, `resetWorkTree()` and,
 
 #### Git filters
 
-A file under a `filter` attribute is what `filter.<name>.clean` or `filter.<name>.process` of git's config makes of it.
+A file under a `filter` attribute is what `filter.<name>.clean` or `filter.<name>.process` of git's config makes of it
+(to write one, `filter.<name>.smudge` or that `process`).
 **No such program is started unless you ask**, as a repository's own config can name any command:
 
 ```ts
@@ -908,14 +909,22 @@ in a repository you trust alone.
 after all. In a repository you do not trust, leave the answer unknown and do not ask git. Its ownership check does not
 help there: a repository you unpacked or copied is your own.
 
-With `filters: true`, `blobIds()` starts that program for each such file; `status()`, `changes()` and `diff()` start it as git 2.98 does, for a
-file whose size or time is not the index's (an older `git status` starts none where the size moved), once a
-call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one `process` serves all
-files of a call and ends with it. It is the only thing ever started: no smudge filter, diff driver, `textconv` or hook.
-A filter that fails leaves the file as it is on disk; one of `filter.<name>.required` leaves the question with no
-answer, as git ends there. `diff()` and `changes()` are `null` too where a `process` gives up
-(`status=abort`) and a file it had converted was compared by likeness for a rename, or is too long to be kept (64 MiB a
-call): git reads such a file again, as it is.
+With `filters: true`, `blobIds()` starts that program for each such file; `status()`, `changes()` and `diff()` start
+it as git 2.98 does, for a file whose size or time is not the index's (an older `git status` starts none where the
+size moved), once a call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one
+`process` serves all files of a call and ends with it.
+
+**`filters: true` starts smudge filters too**, not only those that tell whether a file changed: `resetWorkTree()`
+runs `filter.<name>.smudge` once for each file it writes, or one `process` for them all. One that fails leaves the
+file as the repository has it; where `filter.<name>.required` is set, or a `process` breaks git's protocol, the call
+ends there with an error of the code `"EIO"`, the files before it written.
+
+For those questions a filter that fails leaves the file as it is on disk; one of `filter.<name>.required` leaves the
+question with no answer, as git ends there. `diff()` and `changes()` are `null` too where a `process` gives up
+(`status=abort`) and a file it had converted was compared by likeness for a rename, or is too long to be kept (64 MiB
+a call): git reads such a file again, as it is.
+
+Nothing else is ever started: no diff driver, `textconv` or hook.
 
 A program that hangs hangs the call, as it does git; a `…Sync` method waits for it on the JS thread. Each call that waits
 for one keeps a thread of the native pool, of at most 32, from everything else this library does. A program still running
@@ -1224,15 +1233,21 @@ if (repository.resetWorkTreeSync(commit) === null) {
 - Of a submodule, only its folder is made, and removed where empty: what it holds is never changed. A file or a link
   put in its place gives `null`.
 - A file marked skip-worktree that is the tree's by the index is left as it is, as by git: a change of it stays.
-- `null`, with nothing changed, for a file whose filter the config has, submodules under `submodule.recurse` or that
-  become a file, as a folder holding one, a sparse checkout, a `post-index-change` hook, `core.ignoreStat`, a changed
-  file marked assume-unchanged or skip-worktree that would be replaced or deleted, replaced objects, names that may
-  be one file on disk (on macOS any that is not ASCII); where an object is gone that a partial clone may fetch; where
-  `root` is below the work tree's top; and always on Windows.
+- `null`, with nothing changed, for a file whose filter has a `smudge` or a `process` and `filters` is not `true` (or
+  a `clean` alone, where only that can tell whether the file changed), or is `required` and has neither, submodules
+  under `submodule.recurse` or that become a file, as a folder holding one, a sparse checkout, a `post-index-change`
+  hook, `core.ignoreStat`, a changed file marked assume-unchanged or skip-worktree that would be replaced or deleted,
+  replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an object is gone that
+  a partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
 - [`onNull`](#git-why-null) tells which of these it was.
 - An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`, an object the tree
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an
-  `Error` with its `code`: the files done so far stay, the index is the one of before, as git leaves them.
+  `Error` with its `code`: the files done so far stay, the index is the one of before, as git leaves them. So does,
+  with the code `"EIO"`, a filter that is `required` and fails, or any whose `process` breaks git's protocol: git fails
+  there too, so mend the filter first.
+- A process that ends meanwhile, by a signal or `process.exit()`, leaves `.git/index.lock`, as any writer killed:
+  delete it, or the next call throws `"EEXIST"`. A smudge filter's program can make that a long while. A worker thread
+  that ends leaves none.
 - A file the tree does not have that the system will not delete stays, untracked, and the call goes on, as git's does.
 - It is for a repository you have just made, with no other program changing the tree meanwhile.
 
