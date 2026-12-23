@@ -555,5 +555,22 @@ export interface FileValueCacheOptions {
    * Most files whose value is held; past it the one asked longest ago is dropped. Give more than one pass asks for:
    * a pass over more files than this finds none of them kept the next time. Default: 10,000.
    */
-  readonly maxFiles?: number;
+  readonly maxFiles?: number | undefined;
+
+  /**
+   * Where the values are kept between runs. The file is read once, by the constructor, and written by
+   * {@link FileValueCache.saveSync} alone. One that is missing, cut, damaged, or of another version is read as empty.
+   * Default: they are held in memory alone.
+   */
+  readonly disk?:
+    | {
+        /** The file, this cache's alone. */
+        readonly file: string;
+        /**
+         * What the values depend on beside their files, such as a hash of the code that computes them: those saved
+         * under another version are dropped. They must be what JSON gives back unchanged; `undefined` is not saved.
+         */
+        readonly version: string;
+      }
+    | undefined;
 }

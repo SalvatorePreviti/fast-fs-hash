@@ -1814,8 +1814,9 @@ if (await filesEqual("output.bin", "expected.bin")) {
 
 ## Values Kept per File
 
-`FileValueCache` keeps in memory a value derived from a file (a parse, an id, a line map) and computes it again only when
-the file's size, mtime, ctime or inode changes. A kept value costs one `stat`.
+`FileValueCache` keeps a value derived from a file (a parse, an id, a line map) and computes it again only when the
+file's size, mtime, ctime or inode changes. A kept value costs one `stat`. The values are held in memory, and between
+runs in a file when you name one.
 
 ```ts
 import { readFileSync } from "node:fs";
@@ -1839,8 +1840,31 @@ const same = configs.getSync("app.json", (path) => JSON.parse(readFileSync(path,
 - `compute` must read the file itself, and must not wait for a `get` that waits for it (a cycle of imports).
 - `maxFiles` (default 10,000) bounds what is held; the file asked longest ago is dropped first.
 
-Nothing is written to disk. To know between runs whether a set of files changed, use
-[`FileHashCache`](#filehashcache--binary-cache-invalidation).
+### Between runs
+
+```ts
+const imports = new FileValueCache<string[]>({
+  disk: { file: "node_modules/.cache/imports.json", version: "parser 3" },
+});
+
+const found = imports.getSync("/src/app.ts", (path) => importsOf(readFileSync(path, "utf8")));
+
+imports.saveSync();
+```
+
+- The constructor reads the file; only `saveSync` writes it, never the process's exit. It writes nothing when no value
+  was kept since.
+- Values saved under another `version` are dropped. Change it with whatever the values depend on beside their files.
+- Values are saved as JSON: they must be what JSON gives back unchanged. `undefined` is not saved.
+- A file that is missing, cut, damaged or of another version is read as empty, never an error. `saveSync` throws the
+  system's error when it cannot write.
+- The file is replaced whole by a rename. When two processes save, the last one's values stay.
+- All the values held are saved, those not asked for in this run too, so values of deleted files stay until `maxFiles`
+  drops them. Give `maxFiles` twice the count of the files a run asks for: at just the count, a new file drops one still
+  to be asked.
+- Files are kept by the path as given: use absolute paths when runs start in different folders.
+
+To know between runs whether a set of files changed, use [`FileHashCache`](#filehashcache--binary-cache-invalidation).
 
 ---
 

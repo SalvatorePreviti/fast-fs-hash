@@ -1,5 +1,15 @@
 /** `FileValueCache`: a value computed from a file once, and again when the file may have changed. */
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 import { FileValueCache } from "fast-fs-hash";
@@ -243,5 +253,180 @@ describe("FileValueCache.get, several at once", () => {
     expect(settled.map((each) => each.status)).toEqual(["rejected", "rejected"]);
     expect(failing).toHaveBeenCalledTimes(1);
     expect(await cache.get(file, reader())).toBe("one");
+  });
+});
+
+describe("FileValueCache kept on disk", () => {
+  /** A place for a cache file, alone in its folder. */
+  function place(): string {
+    const folder = path.join(ROOT, `disk-${++made}`);
+    mkdirSync(folder);
+    return path.join(folder, "values.json");
+  }
+
+  const open = <T = string>(file: string, version = "1", maxFiles?: number) =>
+    new FileValueCache<T>({ maxFiles, disk: { file, version } });
+
+  /** The values a run keeps in `disk` for `files`, each its text. */
+  function save(disk: string, files: readonly string[], version?: string): void {
+    const cache = open(disk, version);
+    for (const file of files) {
+      cache.getSync(file, reader());
+    }
+    cache.saveSync();
+  }
+
+  /** Those of `files` the next run finds no value for. */
+  function computed(disk: string, files: readonly string[], version?: string, maxFiles?: number): string[] {
+    const cache = open(disk, version, maxFiles);
+    const read = reader();
+    for (const file of files) {
+      expect(cache.getSync(file, read)).toBe(readFileSync(file, "utf8"));
+    }
+    return read.mock.calls.flat();
+  }
+
+  it.each(["get", "getSync"] as const)("%s gives the next run the value of an unchanged file alone", async (method) => {
+    const [same, edited] = [fileOf("same"), fileOf("one")];
+    const disk = place();
+    later();
+    const first = open<{ text: string } | null>(disk);
+    await first[method](same, (at) => ({ text: readFileSync(at, "utf8") }));
+    await first[method](edited, () => null);
+    first.saveSync();
+
+    const second = open<{ text: string } | null>(disk);
+    const compute = vi.fn(() => ({ text: "computed" }));
+    expect(await second[method](same, compute)).toEqual({ text: "same" });
+    expect(await second[method](edited, compute)).toBeNull();
+    expect(compute).not.toHaveBeenCalled();
+    writeFileSync(edited, "longer");
+    expect(await open<{ text: string } | null>(disk)[method](edited, compute)).toEqual({ text: "computed" });
+  });
+
+  it("drops the values of another version, on disk too once saved", () => {
+    const [a, b] = [fileOf("a"), fileOf("b")];
+    const disk = place();
+    later();
+    save(disk, [a, b], "1");
+    expect(computed(disk, [a, b], "2")).toEqual([a, b]);
+    save(disk, [a], "2");
+    expect(computed(disk, [a, b], "2")).toEqual([b]);
+    expect(computed(disk, [a, b], "1")).toEqual([a, b]);
+  });
+
+  it("does not save the value of a file changed too near its get to trust", () => {
+    const [young, old] = [fileOf("young"), fileOf("old")];
+    const disk = place();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(statSync(young).ctimeMs + 10_000);
+    onTestFinished(() => void vi.restoreAllMocks());
+    const cache = open(disk);
+    cache.getSync(old, reader());
+    clock.mockReturnValue(statSync(young).ctimeMs + 10);
+    cache.getSync(young, reader());
+    clock.mockReturnValue(statSync(young).ctimeMs + 10_000);
+    cache.saveSync();
+    expect(computed(disk, [young, old])).toEqual([young]);
+  });
+
+  it.each<[string, (saved: string) => string]>([
+    ["empty", () => ""],
+    ["cut", (saved) => saved.slice(0, -1)],
+    ["with zeros where its end was", (saved) => saved.slice(0, 40) + "\0".repeat(saved.length - 40)],
+    ["no list", () => "null"],
+    ["of rows that are none", (saved) => JSON.stringify([...(JSON.parse(saved) as unknown[]).slice(0, 2), [null]])],
+    ["of a newer format", (saved) => JSON.stringify([2, ...(JSON.parse(saved) as unknown[]).slice(1)])],
+  ])("reads a file %s as empty, and saves over it", (_name, damage) => {
+    const file = fileOf("one");
+    const disk = place();
+    later();
+    save(disk, [file]);
+    writeFileSync(disk, damage(readFileSync(disk, "utf8")));
+    expect(computed(disk, [file])).toEqual([file]);
+    save(disk, [file]);
+    expect(computed(disk, [file])).toEqual([]);
+  });
+
+  it("throws at the save alone when the file cannot be written, and can save later", () => {
+    const file = fileOf("one");
+    const disk = place();
+    mkdirSync(disk); // a folder in its place
+    later();
+    const cache = open(disk);
+    expect(cache.getSync(file, reader())).toBe("one");
+    expect(() => cache.saveSync()).toThrow(expect.objectContaining({ code: expect.any(String) }));
+    expect(readdirSync(path.dirname(disk))).toEqual(["values.json"]);
+    rmSync(disk, { recursive: true });
+    cache.saveSync();
+    expect(computed(disk, [file])).toEqual([]);
+  });
+
+  it("writes only when a value was kept since the file was read or saved", () => {
+    const file = fileOf("one");
+    const disk = place();
+    later();
+    save(disk, [file]);
+    const cache = open(disk);
+    cache.getSync(file, reader());
+    rmSync(disk);
+    cache.saveSync();
+    expect(existsSync(disk)).toBe(false);
+    cache.getSync(fileOf("two"), reader());
+    cache.saveSync();
+    expect(existsSync(disk)).toBe(true);
+    rmSync(disk);
+    cache.saveSync();
+    expect(existsSync(disk)).toBe(false);
+  });
+
+  it("keeps the values a run did not ask for, up to maxFiles, the longest unasked dropped first", () => {
+    const [a, b, c] = [fileOf("a"), fileOf("b"), fileOf("c")];
+    const disk = place();
+    later();
+    save(disk, [a, b]);
+    const cache = open(disk);
+    cache.getSync(a, reader());
+    cache.getSync(c, reader());
+    cache.saveSync();
+    expect(computed(disk, [a, b, c])).toEqual([]);
+    expect(computed(disk, [c, a, b], "1", 2)).toEqual([b]);
+  });
+
+  it("holds the last of two saves, whole", () => {
+    const [a, b] = [fileOf("a"), fileOf("b")];
+    const disk = place();
+    later();
+    const [first, second] = [open(disk), open(disk)];
+    first.getSync(a, reader());
+    second.getSync(b, reader());
+    first.saveSync();
+    second.saveSync();
+    expect(computed(disk, [a, b])).toEqual([a]);
+    expect(readdirSync(path.dirname(disk))).toEqual(["values.json"]);
+  });
+
+  it("does not save undefined, which JSON does not hold", () => {
+    const file = fileOf("one");
+    const disk = place();
+    later();
+    const cache = open<string | undefined>(disk);
+    cache.getSync(file, () => undefined);
+    cache.saveSync();
+    expect(computed(disk, [file])).toEqual([file]);
+  });
+
+  it("makes the folder of its file", () => {
+    const file = fileOf("one");
+    const disk = path.join(path.dirname(place()), "a", "b", "values.json");
+    later();
+    save(disk, [file]);
+    expect(computed(disk, [file])).toEqual([]);
+  });
+
+  it("saves nothing with no file given", () => {
+    const cache = new FileValueCache<string>({ disk: undefined });
+    later();
+    cache.getSync(fileOf("one"), reader());
+    expect(cache.saveSync()).toBeUndefined();
   });
 });
