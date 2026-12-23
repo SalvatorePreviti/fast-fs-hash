@@ -320,6 +320,21 @@ function numberOf<Key extends string>(
   return given;
 }
 
+/** `options.srcPrefix` or `options.dstPrefix`, `by` where it is left out: git's own ends at a NUL, and
+ *  at a slash in front git tells each file as added or deleted. */
+function patchPrefix(
+  method: DiffMethod,
+  options: GitDiffOptions | undefined,
+  key: "srcPrefix" | "dstPrefix",
+  by: string,
+) {
+  const given: unknown = options?.[key] ?? by;
+  if (typeof given !== "string" || given.includes("\0") || given.startsWith("/")) {
+    throw new TypeError(`${method}: ${key} must be a string with no NUL and no slash in front`);
+  }
+  return given;
+}
+
 /** `options.folders`, `options.pathspecs` or the list of `options.untracked`: a wrong type would silently stand for
  *  everything, or for nothing. */
 function namesOf<Key extends "folders" | "pathspecs" | "untracked">(
@@ -1116,12 +1131,12 @@ export class GitRepository {
    *
    * ```text
    * git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U<context>
-   *   --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --submodule=short --no-color --no-ext-diff
-   *   --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
+   *   --inter-hunk-context=0 --src-prefix=<srcPrefix> --dst-prefix=<dstPrefix> --submodule=short --no-color
+   *   --no-ext-diff --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
    * ```
    *
-   * Its names and lines are the bytes git has, UTF-8 or not. A binary file is one line, `Binary files a/<name> and
-   * b/<name> differ` (`/dev/null` for no file).
+   * Its names and lines are the bytes git has, UTF-8 or not. A binary file is one line, `Binary files
+   * <srcPrefix><name> and <dstPrefix><name> differ` (`/dev/null` for no file).
    *
    * With `binary` that command has `--binary`, and in place of the line stands the file's data, whole (`literal`) or as
    * a `delta` from the other side where that is smaller, the new side's first, then the old one's. It is a patch
@@ -1208,11 +1223,12 @@ export class GitRepository {
    * const unstaged = await repository.diff({ from: { index: true } });
    * const patch = await repository.diff({ from: "main", format: "patch", context: 1 });
    * const backup = await repository.diff({ format: "patch", binary: true });
+   * const inside = await repository.diff({ format: "patch", srcPrefix: "a/lib/", dstPrefix: "b/lib/" });
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` or `to` is no string,
    *  `{ index: true }` or null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no
-   *  number, `untracked` is neither a boolean nor an array of strings, `folders` or `pathspecs` is no such array, or
-   *  both are given.
+   *  number, `srcPrefix` or `dstPrefix` is no string, has a NUL or starts with `/`, `untracked` is neither a boolean
+   *  nor an array of strings, `folders` or `pathspecs` is no such array, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1257,8 +1273,9 @@ export class GitRepository {
    * const parts = whole?.files.map((file) => whole.text?.subarray(file.textStart, file.textEnd));
    * ```
    * @throws TypeError when a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
-   *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `untracked` is neither
-   *  a boolean nor an array of strings, `folders` or `pathspecs` is no such array, or both are given.
+   *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `srcPrefix` or
+   *  `dstPrefix` is no string, has a NUL or starts with `/`, `untracked` is neither a boolean nor an array of strings,
+   *  `folders` or `pathspecs` is no such array, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1432,13 +1449,13 @@ export class GitRepository {
    * or in `.git` but the index: nothing is written through a link. Where such a file is in the way of one of the
    * tree's, the answer is `null`, though git would delete it.
    *
-   * `null` is for git to do: nothing was changed. It is the answer for a `filter` attribute on a file to write,
-   * `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`, `index.maxPathLen`, a
-   * sparse checkout, a hook `post-index-change`, a submodule that becomes a file, any under `submodule.recurse`, a
-   * replaced object, one gone that a partial clone may fetch, a file marked or in conflict in the index, a split
-   * index or one of another version, a repository inside a folder to write in, and names git refuses or that may be
-   * one file on disk (on macOS any name that is not ASCII); where `root` is below the work tree's top, or not the top
-   * the config names; and on Windows.
+   * `null` is for git to do: nothing was changed. It is the answer for a file to write whose `filter` attribute names
+   * one the config has, `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`,
+   * `index.maxPathLen`, a sparse checkout, a hook `post-index-change`, a submodule that becomes a file, any under
+   * `submodule.recurse`, a replaced object, one gone that a partial clone may fetch, a file marked or in conflict in
+   * the index, a split index or one of another version, a repository inside a folder to write in, and names git
+   * refuses or that may be one file on disk (on macOS any name that is not ASCII); where `root` is below the work
+   * tree's top, or not the top the config names; and on Windows.
    *
    * A file the tree does not have that the system will not delete stays, untracked, and the call goes on, as git's.
    *
@@ -1760,6 +1777,8 @@ export class GitRepository {
       context,
       method === "diffRecords" && (options?.moved ?? false),
       method === "diff" && (options?.binary ?? false),
+      patchPrefix(method, options, "srcPrefix", "a/"),
+      patchPrefix(method, options, "dstPrefix", "b/"),
     ];
   }
 

@@ -1102,12 +1102,15 @@ const FLAGS: Readonly<Record<GitDiffFormat, readonly string[]>> = {
 };
 
 /** The command whose text the patch format has, up to its sides: 1e9 lines are git's whole file on every platform. */
-const patchArgs = ({ context = 3, renames }: GitDiffOptions): string[] =>
-  (
+const patchArgs = ({ context = 3, renames, srcPrefix = "a/", dstPrefix = "b/" }: GitDiffOptions): string[] => [
+  ...(
     `-c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U${Math.min(context, 1e9)} ` +
-    "--inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --submodule=short --no-color --no-ext-diff --no-textconv " +
+    "--inter-hunk-context=0 --submodule=short --no-color --no-ext-diff --no-textconv " +
     `--ignore-submodules=untracked ${renames ? "-M -l0" : "--no-renames"}`
-  ).split(" ");
+  ).split(" "),
+  `--src-prefix=${srcPrefix}`,
+  `--dst-prefix=${dstPrefix}`,
+];
 
 export function diffArgs(options: GitDiffOptions, flags = FLAGS[options.format ?? "raw"]): string[] {
   const { from = "HEAD", mergeBase, to, filter, renames, folders, pathspecs, format } = options;
