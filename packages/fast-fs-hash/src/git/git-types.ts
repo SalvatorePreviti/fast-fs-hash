@@ -165,8 +165,8 @@ export interface GitSearchOptions {
   untracked?: boolean | undefined;
   /** A commit, or an annotated tag of one (`"HEAD"`): its files, whatever the index and the disk have since, named
    *  from the top without the `HEAD:` git puts before each, as every other name here is. Their `diff` attributes are
-   *  those of the work tree, as git takes them. `null` where it names no commit (a tree's own id too), and beside
-   *  `index` or `untracked`, which git refuses. Default: none. */
+   *  those of the `.gitattributes` on the disk, as git takes them. `null` where it names no commit (a tree's own id
+   *  too), and beside `index` or `untracked`, which git refuses. Default: none. */
   revision?: string | undefined;
   /** `-w`: only as whole words, with no ASCII letter, digit or `_` right before or after. Default `false`. */
   words?: boolean | undefined;

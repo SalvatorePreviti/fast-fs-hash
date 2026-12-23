@@ -1,8 +1,6 @@
 /**
- * git-search-core.h — the files whose text holds one of some strings, as git grep -l -z -F names them, or the lines
- * that hold one, as git grep -n -z -I -F prints them, without a git process. A file its index entry still describes is
- * searched in its blob, in packs mapped already: opening it costs several times more. No answer, never a guess, where
- * only git can tell.
+ * git-search-core.h — what git grep -F -z names or prints, with -l or -n -I, without a git process. A file its index
+ * entry still describes is searched in its blob, in packs mapped already: opening it costs several times more.
  */
 
 #ifndef _FAST_FS_HASH_GIT_SEARCH_CORE_H
@@ -171,9 +169,16 @@ namespace fast_fs_hash {
       const auto twice =
         std::ranges::unique(found, {}, &File::name);  // git add between the index's read and the untracked files' list
       found.erase(twice.begin(), twice.end());
+      if (this->options_.lines) {
+        size_t size = 0;
+        for (const File * const file : found) {
+          size += this->rowsOf_(*file).size();
+        }
+        out.reserve(size);  // memory only where it is written, as each file's lines go
+      }
       for (const File * const file : found) {
         if (this->options_.lines) {
-          out += this->rowsOf_(*file);
+          out += std::exchange(this->rowsOf_(*file), std::string());
         } else {
           out.append(file->name).append(1, '\0');
         }
@@ -283,19 +288,21 @@ namespace fast_fs_hash {
       }
       const std::shared_ptr<const GitSettings> settings =
         this->repository_.openTree(GitConfigFiles::ALL, GIT_DECIDES_FILES | GitDecides::LINES | GitDecides::STATS);
-      if (
-        settings == nullptr || !this->objects_.open(this->repository_, settings) ||
-        !this->objects_.readIndex(this->repository_, std::string())  // no answer with no work tree
-      ) {
-        return false;
+      if (settings == nullptr || settings->top.empty() || !this->objects_.open(this->repository_, settings)) {
+        return false;  // no answer with no work tree
       }
-      GitIndexObjects objects(this->objects_);
-      const auto every = [](std::string_view /*folder*/) {
-        return true;
-      };
-      if (!(indexed ? objects.expand(this->objects_.index, every)
-                    : objects.expand(this->objects_.index, GitFoldersOnDisk{settings->top}))) {
-        return false;
+      if (!this->options_.revision) {  // git grep of a commit reads no index
+        if (!this->objects_.readIndex(this->repository_, std::string())) {
+          return false;
+        }
+        GitIndexObjects objects(this->objects_);
+        const auto every = [](std::string_view /*folder*/) {
+          return true;
+        };
+        if (!(indexed ? objects.expand(this->objects_.index, every)
+                      : objects.expand(this->objects_.index, GitFoldersOnDisk{settings->top}))) {
+          return false;
+        }
       }
       this->copies_.emplace(this->repository_, settings);
       this->programs_.emplace(this->repository_, *settings, false);
@@ -548,7 +555,7 @@ namespace fast_fs_hash {
           return;
         }
         const std::string_view whole = lines && !ends ? text.substr(0, text.rfind('\n') + 1) : text;
-        this->look_(reader, file, whole, line, begins, ends);
+        this->look_(reader, file, whole, line, begins || lines, ends);
         if (ends || (file.found == Found::YES && !lines) || this->stopped_()) {
           return;
         }
@@ -569,7 +576,8 @@ namespace fast_fs_hash {
       return !this->options_.binary && !file.text && GitLineDiff::isBinary(text, {});
     }
 
-    /** Looks for the texts in `text`, some of `file` after `line` of its lines: into its `found`, and its lines. */
+    /** Looks for the texts in `text`, some of `file` after `line` of its lines: into its `found`, and its lines.
+     *  `begins`: with the file's start, or one of its lines'; `ends`: with its end. */
     void look_(Reader & reader, File & file, std::string_view text, uint64_t line, bool begins, bool ends) {
       if (this->options_.allTexts) {
         bool all = true;
@@ -643,7 +651,11 @@ namespace fast_fs_hash {
           names.emplace_back(file.name);
         }
       }
-      const GitDiffOptions options{.side = this->options_.index ? GitDiffSide::INDEX : GitDiffSide::WORK_TREE};
+      const GitDiffOptions options{
+        .side = this->options_.revision ? GitDiffSide::REVISION
+          : this->options_.index        ? GitDiffSide::INDEX
+                                        : GitDiffSide::WORK_TREE,
+      };
       const std::vector<GitDiffDriver> drivers =
         git_diff_drivers_(this->repository_, this->objects_.settings, this->objects_, options, names);
       for (size_t i = 0; i < asked.size(); ++i) {

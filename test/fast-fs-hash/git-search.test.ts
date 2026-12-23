@@ -494,6 +494,7 @@ describe("GitRepository.search", () => {
     using bare = cases.repository(dir);
     expect(await bare.search("needle")).toBeNull();
     expect(await bare.search("needle", { index: true })).toBeNull();
+    expect(await bare.search("needle", { revision: "HEAD" })).toBeNull();
   });
 
   it("throws where an object the index names is gone or no blob, but in a partial clone, which may fetch it", async () => {
@@ -670,11 +671,19 @@ describe("GitRepository.search", () => {
         far: `one\n${"-\n".repeat(PIECE)}two`,
         farther: `two\n${"-\n".repeat(PIECE)}one\n${"-\n".repeat(PIECE)}`,
         lacks: `one\n${"-\n".repeat(PIECE)}one`,
+        opens: `one\n${"-\n".repeat((PIECE - 8) / 2)}two ${"-".repeat(50)}\nend\n`, // its line cut between two pieces
       });
       return made;
     });
     const all = { allTexts: true, untracked: true };
-    expect(await expectSearch(dir, ["one", "two"], all)).toEqual(["apart", "binary", "far", "farther", "together"]);
+    expect(await expectSearch(dir, ["one", "two"], all)).toEqual([
+      "apart",
+      "binary",
+      "far",
+      "farther",
+      "opens",
+      "together",
+    ]);
     expect(await expectSearch(dir, "one\ntwo", { allTexts: true, index: true })).toEqual([
       "apart",
       "binary",
@@ -684,21 +693,26 @@ describe("GitRepository.search", () => {
       "apart",
       "far",
       "farther",
+      "opens",
       "together",
       "within",
     ]);
     expect(await expectSearch(dir, ["one", "one"], { allTexts: true })).toHaveLength(5);
     expect(await expectSearch(dir, ["one", "zz"], all)).toEqual([]);
-    expect(await expectLines(dir, ["one", "two"], all)).toEqual([
-      "apart|1|one",
-      "apart|3|two",
-      "apart|4|one",
-      "far|1|one",
-      "far|262146|two",
-      "farther|1|two",
-      "farther|262146|one",
-      "together|1|two one",
-    ]);
+    for (const words of [false, true]) {
+      expect(await expectLines(dir, ["one", "two"], { ...all, words })).toEqual([
+        "apart|1|one",
+        "apart|3|two",
+        "apart|4|one",
+        "far|1|one",
+        "far|262146|two",
+        "farther|1|two",
+        "farther|262146|one",
+        "opens|1|one",
+        `opens|131070|two ${"-".repeat(50)}`,
+        "together|1|two one",
+      ]);
+    }
   });
 
   it.each(BOTH_FORMATS)(
@@ -756,6 +770,23 @@ describe("GitRepository.search", () => {
       expect(namesIn(await repository.search("needle", own))).toEqual(["app/[id]/a.ts", "app/[id]/b.md", "gone"]);
     },
   );
+
+  it("judges a commit's files by the attributes on the disk alone, and reads no index for it", async () => {
+    const attributes = "*.no -diff\n*.yes diff\n";
+    const dir = aged({ ".gitattributes": attributes, "a.no": "needle", "b.yes": "\0needle", "in/f": "needle" });
+    const own = { revision: "HEAD", binary: false };
+    expect(await expectSearch(dir, "needle", own)).toEqual(["b.yes", "in/f"]);
+    using below = cases.repository(`${dir}/in`);
+    expect(namesIn(await below.search("needle", own))).toEqual(["b.yes", "in/f"]);
+    rmSync(`${dir}/.gitattributes`);
+    expect(await expectSearch(dir, "needle", own)).toEqual(["a.no", "in/f"]);
+    expect(await expectSearch(dir, "needle", { binary: false })).toEqual(["b.yes", "in/f"]); // by the index's copy
+    writeFileSync(`${dir}/.git/index`, "damaged");
+    expect(await expectSearch(dir, "needle", own)).toEqual(["a.no", "in/f"]);
+    expect(await expectSearch(dir, "needle", { revision: "HEAD" })).toEqual(["a.no", "b.yes", "in/f"]);
+    using repository = cases.repository(dir);
+    await expect(repository.search("needle")).rejects.toThrow(expect.objectContaining({ code: "EDAMAGED" }));
+  });
 
   it("has no answer for a revision that is no commit's, nor beside the index or the untracked files", async () => {
     const dir = cases.kept(() => aged({ f: "needle" }));

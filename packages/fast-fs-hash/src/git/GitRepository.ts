@@ -881,10 +881,10 @@ export class GitRepository {
    * or with `untracked` {@link untracked}, has no answer. A pathspec by `attr:` has none here.
    * @throws TypeError when `texts` is no string, nor an array of one or more; when both `folders` and `pathspecs` are
    *   given. The reason of `signal`, once it aborts.
-   * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
-   *   {@link GitRepositoryDamagedError} lists): an object the index names that is gone or no blob too, but for the
-   *   empty blob, whose id gives its content. Without `binary`, a binary file is judged by its start alone: damage past
-   *   it is not told.
+   * @throws GitRepositoryDamagedError where the index, which it does not read for a `revision`, or the store of an
+   *   object it reads, is damaged (as {@link GitRepositoryDamagedError} lists): an object the index or the commit
+   *   names that is gone or no blob too, but for the empty blob, whose id gives its content. Without `binary`, a
+   *   binary file is judged by its start alone: damage past it is not told.
    */
   public async search(texts: string | readonly string[], options?: GitSearchOptions): Promise<Buffer | null> {
     return this.#search(texts, options, false);
