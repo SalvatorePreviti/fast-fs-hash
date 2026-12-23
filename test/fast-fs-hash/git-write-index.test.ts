@@ -74,8 +74,17 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
     ];
   };
 
-  const git = (...args: string[]) =>
-    readGit(root, args, { env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }).toString();
+  const env = {
+    ...process.env,
+    GIT_OPTIONAL_LOCKS: "0",
+    // A machine may name nobody
+    GIT_AUTHOR_NAME: "a",
+    GIT_AUTHOR_EMAIL: "a@b.c",
+    GIT_COMMITTER_NAME: "a",
+    GIT_COMMITTER_EMAIL: "a@b.c",
+  };
+
+  const git = (...args: string[]) => readGit(root, args, { env }).toString();
 
   /** What git says of the index as it is: none of these refreshes it on disk, and the first two trust it unread. */
   const said = () => ({

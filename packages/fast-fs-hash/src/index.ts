@@ -44,6 +44,7 @@ export {
   lz4DecompressAndWrite,
 } from "./lz4/lz4";
 export { filesEqual, writeFileAtomic, writeFileAtomicSync } from "./io/files";
+export { FileValueCache } from "./io/FileValueCache";
 export {
   findProjectRoot,
   findProjectRootSync,
@@ -78,6 +79,7 @@ export type {
   DirStatsCounts,
   DirStatsOptions,
   DirStatsSizedOptions,
+  FileValueCacheOptions,
   FindNearestFileOptions,
   IXxHash128Functions,
   Lz4ReadAndCompressResult,

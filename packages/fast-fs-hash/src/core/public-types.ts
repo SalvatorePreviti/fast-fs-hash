@@ -568,3 +568,12 @@ export interface WriteFileAtomicOptions {
    */
   flush?: boolean | undefined;
 }
+
+/** Options of {@link FileValueCache}. */
+export interface FileValueCacheOptions {
+  /**
+   * Most files whose value is held; past it the one asked longest ago is dropped. Give more than one pass asks for:
+   * a pass over more files than this finds none of them kept the next time. Default: 10,000.
+   */
+  readonly maxFiles?: number;
+}
