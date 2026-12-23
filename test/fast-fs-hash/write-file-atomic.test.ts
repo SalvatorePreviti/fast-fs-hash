@@ -4,20 +4,23 @@
  */
 import {
   chmodSync,
+  chownSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statfsSync,
   statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { WriteFileAtomicOptions } from "fast-fs-hash";
-import { writeFileAtomic, writeFileAtomicSync } from "fast-fs-hash";
+import { digestFile, writeFileAtomic, writeFileAtomicSync } from "fast-fs-hash";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vite-plus/test";
 
 import { tmpRoot } from "./_tmp-root";
@@ -32,6 +35,12 @@ const twins: [string, Write][] = [
   ["writeFileAtomic", writeFileAtomic],
   ["writeFileAtomicSync", async (file, data, options) => writeFileAtomicSync(file, data, options)],
 ];
+
+// Root gives a file to anyone, another user to a second group of its own alone
+const root = process.getuid?.() === 0;
+const otherGroup = root ? 1 : process.getgroups?.().find((id) => id !== process.getgid!());
+
+const onTmpfs = process.platform === "linux" && statfsSync(tmpdir()).type === 0x01021994;
 
 const modeOf = (file: string): number => statSync(file).mode & 0o7777;
 
@@ -69,12 +78,30 @@ describe.each(twins)("%s", (name, write) => {
     expect([wrote, statSync(file).mtimeMs > 1_000_000]).toEqual([true, true]);
   });
 
-  posixTest("keeps the mode the file had, as an executable script stays executable", async () => {
+  posixTest.each([0o755, 0o4755, 0o2755])("keeps the mode the file had: %o", async (mode) => {
     const file = path.join(dir, "script.sh");
     writeFileSync(file, "echo 1\n");
-    chmodSync(file, 0o755);
+    chownSync(file, -1, process.getgid!()); // its folder's group is another on macOS, which takes no set-group-ID then
+    chownSync(dir, -1, process.getgid!());
+    chmodSync(file, mode);
     await write(file, "echo 2\n");
-    expect([readFileSync(file, "utf8"), modeOf(file)]).toEqual(["echo 2\n", 0o755]);
+    expect([readFileSync(file, "utf8"), modeOf(file)]).toEqual(["echo 2\n", mode]);
+  });
+
+  test.skipIf(otherGroup === undefined)("a set-ID bit does not pass to another owner or group", async () => {
+    const file = path.join(dir, "script.sh");
+    chownSync(dir, -1, process.getgid!());
+    writeFileSync(file, "echo 1\n");
+    chownSync(file, root ? 1 : -1, otherGroup!);
+    chmodSync(file, 0o6750);
+    await write(file, "echo 2\n");
+    expect(modeOf(file)).toBe(0o750);
+  });
+
+  test("flush: false writes, replaces and leaves no temp file as well", async () => {
+    const file = path.join(dir, "cache.txt");
+    const wrote = [await write(file, "first", { flush: false }), await write(file, "2nd", { flush: false })];
+    expect([wrote, readFileSync(file, "utf8"), readdirSync(dir)]).toEqual([[true, true], "2nd", ["cache.txt"]]);
   });
 
   posixTest("a mode asked for is set exactly on a new file, on a changed one and on one of equal bytes", async () => {
@@ -88,6 +115,11 @@ describe.each(twins)("%s", (name, write) => {
 
   posixTest("a new file's mode is set on one not there yet alone, and `mode` wins over it", async () => {
     const file = path.join(dir, "new.txt");
+    const plain = path.join(dir, "plain.txt");
+    writeFileSync(plain, "a");
+    await write(file, "a");
+    expect(modeOf(file)).toBe(modeOf(plain));
+    rmSync(file);
     const modes: number[] = [];
     for (const data of ["a", "b", "b"]) {
       await write(file, data, { newMode: 0o666 });
@@ -138,10 +170,16 @@ describe.each(twins)("%s", (name, write) => {
     expect(readdirSync(path.join(dir, "folder"))).toEqual([]);
   });
 
-  test("writes a file whose name is near the 255-byte limit, in folders not there yet", async () => {
-    const file = path.join(dir, "a/b", "n".repeat(240));
-    await write(file, "long");
-    expect(readFileSync(file, "utf8")).toBe("long");
+  test("writes a file whose name is of 255 bytes, in folders not there yet", async () => {
+    const names = ["n".repeat(255), `n${"é".repeat(127)}`];
+    if (process.platform !== "win32") {
+      names.push(`${"n".repeat(250)}\\bcde`); // no separator there
+    }
+    for (const name of names) {
+      const file = path.join(dir, "a/b", name);
+      await write(file, "long");
+      expect(readFileSync(file, "utf8")).toBe("long");
+    }
   });
 
   test("takes every kind of bytes, a view its own part alone, and nothing at all", async () => {
@@ -157,6 +195,15 @@ describe.each(twins)("%s", (name, write) => {
       false,
       0,
     ]);
+  });
+
+  test("makeFolders: false refuses a missing parent folder and makes none, and writes into one there", async () => {
+    const missing = path.join(dir, "gone/file.txt");
+    const refused = { code: "ENOENT", syscall: "writeFileAtomic", path: missing };
+    await expect((async () => write(missing, "x", { makeFolders: false }))()).rejects.toMatchObject(refused);
+    const file = path.join(dir, "there.txt");
+    expect([await write(file, "x", { makeFolders: false }), readdirSync(dir)]).toEqual([true, ["there.txt"]]);
+    expect(await write(missing, "x", { makeFolders: true })).toBe(true);
   });
 
   test("a file that cannot be written throws the system's error and leaves no temp file", async () => {
@@ -197,6 +244,23 @@ describe("writeFileAtomic", () => {
     await Promise.all(values.map((v) => writeFileAtomic(file, v)));
     expect(values).toContain(readFileSync(file, "utf8"));
     expect(readdirSync(dir)).toEqual(["file.txt"]);
+  });
+
+  // On Linux's tmpfs a write has no disk to wait for
+  test.skipIf(onTmpfs)("a write that waits for the disk holds up no other call", async () => {
+    const small = path.join(ROOT, "small.txt");
+    writeFileSync(small, "a");
+    let overtook = false;
+    for (let round = 0; round < 10 && !overtook; ++round) {
+      let settled = 0;
+      const writes = Array.from({ length: 4 }, (_, i) =>
+        writeFileAtomic(path.join(ROOT, `many-${i}`), `${round}`).then(() => ++settled),
+      );
+      await digestFile(small);
+      overtook = settled < 3; // one after the other, all four end first
+      await Promise.all(writes);
+    }
+    expect(overtook).toBe(true);
   });
 
   test("writes the bytes its buffer held at the call", async () => {

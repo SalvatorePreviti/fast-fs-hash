@@ -592,7 +592,8 @@ export interface IXxHash128Functions {
 export interface WriteFileAtomicOptions {
   /**
    * The file's permissions, from `0` to `0o7777`, set exactly (the umask is not applied), on a file already there too.
-   * Default: the ones the file has; for a new file, `newMode`. Ignored on Windows.
+   * Default: the ones the file has, less its set-ID bits where its owner or group is not the writer's; for a new file,
+   * `newMode`. Ignored on Windows.
    */
   mode?: number | undefined;
 
@@ -613,13 +614,40 @@ export interface WriteFileAtomicOptions {
    * cut or a system crash may then leave it empty or cut, never a process that stops: for a cache. Default: `true`.
    */
   flush?: boolean | undefined;
+
+  /**
+   * Make the parent folders that are missing. `false` throws `ENOENT` instead, for a folder another process may have
+   * removed: it does not come back holding this file alone. Default: `true`.
+   */
+  makeFolders?: boolean | undefined;
 }
 
 /** Options of {@link FileValueCache}. */
 export interface FileValueCacheOptions {
   /**
    * Most files whose value is held; past it the one asked longest ago is dropped. Give more than one pass asks for:
-   * a pass over more files than this finds none of them kept the next time. Default: 10,000.
+   * a pass over more files than this finds none of them kept the next time. With `disk`, give twice what one run asks
+   * for: at just the count, one new file can make the whole pass compute again. Default: 10,000.
    */
-  readonly maxFiles?: number;
+  readonly maxFiles?: number | undefined;
+
+  /**
+   * Where the values are kept between runs. The file is read once, by the constructor, and written by
+   * {@link FileValueCache.saveSync} alone. One that is missing, cut, not JSON, of another format or version, or with a
+   * malformed row is read as empty. A letter altered inside a value is not noticed.
+   * Default: they are held in memory alone.
+   */
+  readonly disk?:
+    | {
+        /** The file, this cache's alone. A relative path is resolved once, by the constructor. */
+        readonly file: string;
+        /**
+         * What the values depend on beside their files, such as a hash of the code that computes them: those saved
+         * under another version are dropped. They must be what JSON gives back unchanged; `undefined` is not saved.
+         */
+        readonly version: string;
+        /** As {@link WriteFileAtomicOptions.makeFolders}, when the file is saved. Default: `true`. */
+        readonly makeFolders?: boolean | undefined;
+      }
+    | undefined;
 }

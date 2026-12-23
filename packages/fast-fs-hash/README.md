@@ -658,45 +658,61 @@ await repository.status(["/repo/src/a.ts", "/repo/notes.txt"]); // ["modified", 
 const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: "5f1c…", target: "refs/heads/main" }
 ```
 
-| Method                     | As                                                   | Answer                                                  |
-| -------------------------- | ---------------------------------------------------- | ------------------------------------------------------- |
-| `info()`                   | `git rev-parse`                                      | where the repository is, `bare`, its `objectFormat`     |
-| `status(paths, options?)`  | `git diff`, `git ls-files --others`                  | [a state](#git-status-of-named-files) per path          |
-| `attribute(paths, name)`   | `git check-attr`                                     | `"set"`, `"unset"`, `"unspecified"` or a value, each    |
-| `blobIds(paths)`           | `git hash-object`                                    | the id of each file's blob, or `null`                   |
-| `isIgnored(paths)`         | `git check-ignore --no-index`                        | a boolean per path, by git's rules alone                |
-| `tracked(options?)`        | `git ls-files -z`                                    | a `Buffer` of [names](#git-tracked-and-untracked-files) |
-| `untracked(options?)`      | `git ls-files -z --others --exclude-standard`        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
-| `changes(options?)`        | `git status --porcelain -z --no-renames`             | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
-| `config({ local }?)`       | `git config --list`                                  | `[key, value]` pairs in git's order                     |
-| `refs(names)`              | `git rev-parse`                                      | `{ name, oid, target }` or `null` per name              |
-| `refList({ prefix }?)`     | `git for-each-ref`                                   | the refs at and below `prefix`                          |
-| `worktrees()`              | `git worktree list --porcelain`                      | the main work tree, then the linked ones                |
-| `diff(options?)`           | `git diff --raw --no-abbrev -z --no-renames <from>`  | a `Buffer` of [changes](#git-differences-of-a-tree)     |
-| `diffRecords(options?)`    | `git diff -p`                                        | [files and their hunks](#git-differences-as-records)    |
-| `shortId(rev, options?)`   | `git rev-parse --short`                              | the first digits of the id `rev` names                  |
-| `resolve(revisions)`       | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
-| `read(revisions)`          | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
-| `writeObjects(objects)`    | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
-| `writeIndex(from)`         | `git read-tree`, `git update-index --refresh`        | `true`: [the index is written](#git-index-written)      |
-| `tree(revision, options?)` | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
-| `tree(rev, { recursive })` | `git ls-tree --full-tree -r [-t] -z`                 | every file below; with `trees: true` (`-t`) folders too |
-| `mergeBases(left, right)`  | `git merge-base --all`                               | the ids of the best common ancestors                    |
-| `isAncestor(a, b)`         | `git merge-base --is-ancestor`                       | whether `b` descends from `a`, or is it                 |
-| `aheadBehind(left, right)` | `git rev-list --left-right --count <left>...<right>` | `{ ahead, behind }`                                     |
-| `log(options?)`            | `git log --format=%H`                                | the commits' ids                                        |
-| `log({ maxParents: 0 })`   | `git log --format=%H --max-parents=0`                | those of the commits with no parent; 1: `--no-merges`   |
-| `log({ before })`          | `git log --format=%H --before=<date>`                | those committed by then, in ms since 1970               |
-| `log({ since })`           | `git log --format=%H --since=<date>`                 | those from then on, past no older one                   |
-| `log({ ancestryPath })`    | `git log --format=%H --ancestry-path`                | of a range, those that descend from a commit of `not`   |
-| `logRecords(options?)`     | `git log --name-status`                              | `{ id, files }` per commit, the files it changed        |
-| `mergedInto(revision)`     | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
+| Method                         | As                                                   | Answer                                                  |
+| ------------------------------ | ---------------------------------------------------- | ------------------------------------------------------- |
+| `info()`                       | `git rev-parse`                                      | where the repository is, `bare`, its `objectFormat`     |
+| `status(paths, options?)`      | `git diff`, `git ls-files --others`                  | [a state](#git-status-of-named-files) per path          |
+| `attribute(paths, name)`       | `git check-attr`                                     | `"set"`, `"unset"`, `"unspecified"` or a value, each    |
+| `blobIds(paths)`               | `git hash-object`                                    | the id of each file's blob, or `null`                   |
+| `isIgnored(paths)`             | `git check-ignore --no-index`                        | a boolean per path, by git's rules alone                |
+| `tracked(options?)`            | `git ls-files -z`                                    | a `Buffer` of [names](#git-tracked-and-untracked-files) |
+| `untracked(options?)`          | `git ls-files -z --others --exclude-standard`        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
+| `search(texts, options?)`      | `git grep -l -z -F`                                  | a `Buffer` of [names](#git-tracked-and-untracked-files) |
+| `searchLines(texts, options?)` | `git grep -n -z -I -F`                               | a `Buffer` of [lines](#git-tracked-and-untracked-files) |
+| `changes(options?)`            | `git status --porcelain -z --no-renames`             | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
+| `config({ local }?)`           | `git config --list`                                  | `[key, value]` pairs in git's order                     |
+| `refs(names)`                  | `git rev-parse`                                      | `{ name, oid, target }` or `null` per name              |
+| `refList({ prefix }?)`         | `git for-each-ref`                                   | the refs at and below `prefix`                          |
+| `worktrees()`                  | `git worktree list --porcelain`                      | the main work tree, then the linked ones                |
+| `diff(options?)`               | `git diff --raw --no-abbrev -z --no-renames <from>`  | a `Buffer` of [changes](#git-differences-of-a-tree)     |
+| `diffRecords(options?)`        | `git diff -p`                                        | [files and their hunks](#git-differences-as-records)    |
+| `shortId(rev, options?)`       | `git rev-parse --short`                              | the first digits of the id `rev` names                  |
+| `resolve(revisions)`           | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
+| `read(revisions)`              | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
+| `writeObjects(objects)`        | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
+| `writeIndex(from)`             | `git read-tree`, `git update-index --refresh`        | `true`: [the index is written](#git-index-written)      |
+| `tree(revision, options?)`     | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
+| `tree(rev, { recursive })`     | `git ls-tree --full-tree -r [-t] -z`                 | every file below; with `trees: true` (`-t`) folders too |
+| `mergeBases(left, right)`      | `git merge-base --all`                               | the ids of the best common ancestors                    |
+| `isAncestor(a, b)`             | `git merge-base --is-ancestor`                       | whether `b` descends from `a`, or is it                 |
+| `aheadBehind(left, right)`     | `git rev-list --left-right --count <left>...<right>` | `{ ahead, behind }`                                     |
+| `log(options?)`                | `git log --format=%H`                                | the commits' ids                                        |
+| `log({ maxParents: 0 })`       | `git log --format=%H --max-parents=0`                | those of the commits with no parent; 1: `--no-merges`   |
+| `log({ before })`              | `git log --format=%H --before=<date>`                | those committed by then, in ms since 1970               |
+| `log({ since })`               | `git log --format=%H --since=<date>`                 | those from then on, past no older one                   |
+| `log({ ancestryPath })`        | `git log --format=%H --ancestry-path`                | of a range, those that descend from a commit of `not`   |
+| `log({ boundary })`            | `git rev-list --boundary`                            | then their parents left out, each id after a `-`        |
+| `logRecords(options?)`         | `git log --name-status`                              | `{ id, boundary, files }` per commit, what it changed   |
+| `mergedInto(revision)`         | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
+| `refsContaining(revision)`     | `git for-each-ref --contains`                        | the refs whose commit is it or descends from it         |
+
+`log({ message })` takes a text. For an expression, as `git log -E --grep`, test what `read()` gives, `m` making `^` and
+`$` those of a line as in git, and `i` being its `-i`:
+
+```ts
+const ids = (await repository.log({ not: "origin/main" })) ?? [];
+const commits = (await repository.read(ids)) ?? [];
+const fixes = ids.filter((_, i) => {
+  const text = commits[i]?.data.toString() ?? "";
+  return /^fix(\(.+\))?:/im.test(text.slice(text.indexOf("\n\n") + 2)); // past the headers
+});
+```
 
 Objects asked the same `root` with the same environment share one state in the process, in any thread, each with its
 own `revalidate` and `filters`. That state lives as long as any of them: a long-lived process answering short requests
 holds one object per repository, as one made for each request may read everything again. The first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
-`isIgnored()`, `status()` and `untracked()` read. The index is checked at each call and its parse kept while it is
+`isIgnored()`, `status()`, `untracked()` and, with `untracked`, `search()` and `searchLines()` read. The index is checked at each call and its parse kept while it is
 unchanged; the refs, the objects and the attributes files are read at each call. Any number of
 calls may run at once. `clear()` forgets what was read from the disk, for every object sharing its state, the `git` found on its `PATH` and its system files too; the environment a filter's program gets is each object's own, and only this one's is read again.
 
@@ -715,7 +731,7 @@ tree's index and the ignore rules of its folders below the top: every `GitReposi
 directory and top), from any folder in it or any environment, shares them. So does a `Watcher` with its `gitignore`
 rules, until its `close()`, but for those its `kqueue` backend reads from a folder it holds open, which are its own.
 After a `clear()`, the ignore rules another object still holds stay counted until it lets them go: at its next
-`isIgnored()`, `status()` or `untracked()` call, which reads them again, or its `dispose()`.
+`isIgnored()`, `status()`, `untracked()`, `search(text, { untracked: true })` or `searchLines(text, { untracked: true })` call, which reads them again, or its `dispose()`.
 
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; what an object
 sharing its state read before this one was made is checked once (but where git keeps its system config, asked of git
@@ -759,7 +775,7 @@ two cases, there is no answer where
   holds `root`, or the folder of the `.git` it found), `GIT_REF_STORAGE_FORMAT` names no format git knows,
   `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
-- for `status`, `blobIds`, `isIgnored`, `untracked`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
+- for `status`, `blobIds`, `isIgnored`, `untracked`, `search`, `searchLines`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
   in a bare repository: there is no work tree. A repository kept apart from its files (`core.worktree`,
   `GIT_WORK_TREE`) has one;
 - a config file the method reads cannot be read or parsed, or has an include only git can follow. `isIgnored`
@@ -774,7 +790,7 @@ two cases, there is no answer where
   V8's longest string on 32 bits;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them).
-  `isIgnored`, `tracked`, `untracked`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
+  `isIgnored`, `tracked`, `untracked`, `search`, `searchLines`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
   does not rest on that key, but where an object is replaced: on `push.default` it does not, on `core.ignoreCase` it
   may. `diff` rests on the same keys whatever it compares, and on none of `changes`' own, such as `diff.renames`.
 
@@ -907,6 +923,24 @@ const left = await repository.untracked({ ignored: true, directory: true });
 | `excludeStandard` | `true`     | `untracked`: `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out                                                                                                                                                                                                                                                                                                           |
 | `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                                                                                                                                                                                                                                                                                                     |
 | `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                                                                                                                                                                                                                                                                                                         |
+
+`search` names the files whose text holds one of some strings, or each of them on any of its lines (`allTexts`): whole words (`words`), in any ASCII case (`ignoreCase`),
+without the binary files (`binary: false`), in the index's content (`index`) or with the untracked files (`untracked`), or in a commit (`revision: "HEAD"`, its files named without git's `HEAD:`),
+stopped by a `signal`. A file whose stat is the index's is searched in the blob a pack has, not opened:
+
+```ts
+const users = await repository.search(["useCallback", "useMemo"], { words: true, binary: false, pathspecs: ["*.ts"] });
+```
+
+`searchLines` gives the lines that hold one, of the files that are not binary, as `git grep -n -z -I -F` prints them:
+the name, a NUL, the line's number, a NUL, the line and a `\n`. It takes the options of `search` but `binary`:
+
+```ts
+const lines = await repository.searchLines("TODO", { words: true, untracked: true });
+for (const [, name, line, text] of lines?.toString().matchAll(/([^\0]*)\0(\d+)\0([^\n]*)\n/g) ?? []) {
+  console.log(`${name}:${line}: ${text}`);
+}
+```
 
 #### Git changes in the work tree
 
@@ -1095,7 +1129,7 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 
 #### Git pathspecs
 
-`tracked()`, `untracked()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
+`tracked()`, `untracked()`, `search()`, `searchLines()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
 work tree: a file, a folder (all below it) or a pattern, with any magic, long or short. Folders no pathspec
 leads to are not read but, with `ignored`, as git does, `untracked()` reads an ignored folder whose name starts as a
 pathspec does before its first wildcard, or the other way round.
@@ -1122,7 +1156,7 @@ const sources = await repository.diff({
 `folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
 where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), for `attr:` of a built-in
 attribute (`builtin_`), where the system's attributes cannot be read, or in the git directory of a repository with a
-work tree, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
+work tree, for any `attr:` in `search()` and `searchLines()`, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
 untracked files, are also `null` by one with an empty part (`:(top)a//b`) where the folder before that part is there,
 as git fails there. `GIT_LITERAL_PATHSPECS`,
 `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.
@@ -1815,8 +1849,10 @@ if (await filesEqual("output.bin", "expected.bin")) {
 
 ## Values Kept per File
 
-`FileValueCache` keeps in memory a value derived from a file (a parse, an id, a line map) and computes it again only when
-the file's size, mtime, ctime or inode changes. A kept value costs one `stat`.
+`FileValueCache` keeps a value derived from a file (a parse, an id, a line map) and computes it again only when the
+file's size, mtime, ctime or inode changes. A kept value costs one `stat`, or none when
+the caller gives the `Stats` it has just asked for as a third argument. The values are held in memory, and between runs
+in a file when you name one.
 
 ```ts
 import { readFileSync } from "node:fs";
@@ -1832,6 +1868,8 @@ const same = configs.getSync("app.json", (path) => JSON.parse(readFileSync(path,
 
 - Use one cache per kind of value: a path has one value, whichever `compute` made it.
 - Calls of `get` made at once share one `compute`. One made after the file changed starts its own.
+- The `Stats` given must be from `stat`, not `lstat`, and just asked for: with ones older than a change, the call may
+  give the value from before it, and where a link was led elsewhere and back since, later calls that other file's.
 - A `compute` that throws or rejects keeps nothing. A value whose file changed while it was computed is not given again
   (a link, or a folder above, led elsewhere and back meanwhile is not noticed).
 - A file changed within the last 50 ms (3 s on a volume with whole-second times), or whose time is ahead of the clock,
@@ -1840,8 +1878,37 @@ const same = configs.getSync("app.json", (path) => JSON.parse(readFileSync(path,
 - `compute` must read the file itself, and must not wait for a `get` that waits for it (a cycle of imports).
 - `maxFiles` (default 10,000) bounds what is held; the file asked longest ago is dropped first.
 
-Nothing is written to disk. To know between runs whether a set of files changed, use
-[`FileHashCache`](#filehashcache--binary-cache-invalidation).
+### Between runs
+
+```ts
+const imports = new FileValueCache<string[]>({
+  disk: { file: "node_modules/.cache/imports.json", version: "parser 3" },
+});
+
+const found = imports.getSync("/src/app.ts", (path) => importsOf(readFileSync(path, "utf8")));
+
+imports.saveSync();
+```
+
+- The constructor reads the file; only `saveSync` writes it, never the process's exit. It writes nothing when no value
+  was kept since.
+- Values saved under another `version` are dropped. Change it with whatever the values depend on beside their files.
+- Values are saved as JSON: they must be what JSON gives back unchanged. `undefined` is not saved.
+- A file that is missing, cut, not JSON, of another format or version, or with a malformed row is read as empty, never an
+  error. A letter altered inside a value is not noticed.
+- `saveSync` throws the system's error when it cannot write, and JSON's own for a value JSON refuses (a `BigInt`, a
+  cycle). The file then stays as it was, and the values stay held.
+- The file is replaced whole by a rename. When two processes save, the last one's values stay.
+- Its missing folders are made. `disk: { …, makeFolders: false }` makes `saveSync` throw `ENOENT` instead, for a folder
+  another process may have removed.
+- All the values held are saved, those not asked for in this run too, so values of deleted files stay until `maxFiles`
+  drops them. Give `maxFiles` twice the count of the files a run asks for: at just the count, one new file can make the
+  whole pass compute again.
+- The order the files were asked in is saved with a new value alone. After runs that kept nothing new, an older order
+  decides what `maxFiles` drops.
+- Files are kept by the path as given: use absolute paths when runs start in different folders.
+
+To know between runs whether a set of files changed, use [`FileHashCache`](#filehashcache--binary-cache-invalidation).
 
 ---
 
@@ -1870,6 +1937,7 @@ writeFileAtomicSync("settings.json", JSON.stringify(settings), { mode: 0o600 });
 | `mode`          | the file's own | Permissions, set exactly, on a file already there too. Ignored on Windows         |
 | `newMode`       | any new file's | Permissions of a new file alone, set exactly; unused where `mode` is given        |
 | `flush`         | `true`         | Order the bytes on the disk before the rename; `false` for a cache, see below     |
+| `makeFolders`   | `true`         | Make the missing parent folders; `false` throws `ENOENT` instead                  |
 
 A file that already holds the bytes keeps its **mtime**, which a watcher, a test runner and a reader's own reload key
 on; the call then costs one read and gives `false`. A `mode` that differs is still set. Pass `onlyIfChanged: false`
@@ -1878,13 +1946,17 @@ where the new mtime is the point, as for a stamp.
 **A failure throws** the system's error, with its `code` (`"EACCES"`, `"ENOSPC"`, …), `errno`, `syscall` and `path`,
 and leaves no temp file.
 
-The bytes go to a temp file **beside** the target (missing parent folders are created), are put in order on the disk
-before the rename, and the temp is renamed over the target.
+The bytes go to a temp file **beside** the target (missing parent folders are made, unless `makeFolders: false`), are
+put in order on the disk before the rename, and the temp is renamed over the target.
 
-- That is an order, not a wait for the disk: right after a power cut the file may still be the old one, whole.
+- The rename itself is not waited for: right after a power cut the file may still be the old one, whole. Its bytes are,
+  on Linux, FreeBSD and Windows; macOS only puts them in order.
 - The order costs several times the write of a small file. With `flush: false` there is none, for a cache or what can be
   made again: a process that stops still leaves the file whole, a power cut or a system crash may leave it empty or cut.
-- A crash in the middle may leave the temp file, `<name>.<8 hex digits>.tmp`, which nothing removes.
+- A file that already holds the bytes is not put in order: whoever wrote it did that, or did not.
+- A crash in the middle may leave the temp file, `<name>.<8 hex digits>.tmp` (a long name cut), which nothing removes.
+- A file's set-user-ID and set-group-ID bits are kept only while its owner and its group stay the same: the new file
+  belongs to who writes it.
 - On POSIX a link to a file is kept and its target replaced; a link to anything else, or to nothing, is replaced by the
   file. On Windows every link is replaced.
 

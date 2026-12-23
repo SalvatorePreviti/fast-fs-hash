@@ -303,7 +303,7 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
     expectDamaged(await rejected(repository.diff(options)), `${stem}.pack`, id);
   });
 
-  it("is thrown by writeIndex for a delta whose base's entry does not read, until a sound copy is there", () => {
+  it("is thrown by writeIndex and search for a delta whose base's entry does not read, until a sound copy is there", () => {
     const text = Array.from({ length: 200 }, (_line, i) => `line ${i} ${i * 7919}\n`).join("");
     const dir = cases.repo({ a: text, b: `${text}more\n` });
     cases.git(dir, "repack", "-adfq");
@@ -325,9 +325,23 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
     });
     const id = delta[0]!;
     const data = id === cases.git(dir, "rev-parse", "HEAD:a") ? text : `${text}more\n`;
-    rmSync(`${dir}/.git/index`);
     const repository = cases.repository(dir);
+    const folders = [id === cases.git(dir, "rev-parse", "HEAD:a") ? "a" : "b"];
+    const found = Buffer.from(`${folders[0]}\0`);
+    const search = (binary: boolean) => repository.searchSync("line 7 ", { index: true, binary, folders });
+    expectDamaged(
+      thrown(() => search(true)),
+      `${stem}.pack`,
+      id,
+    );
+    expectDamaged(
+      thrown(() => search(false)),
+      `${stem}.pack`,
+      id,
+    );
+    expect(repository.searchSync("line 7 ", { folders })).toEqual(found); // from the disk
     const write = () => repository.writeIndexSync([{ path: "a", mode: 0o100644, id }]);
+    rmSync(`${dir}/.git/index`);
     expectDamaged(thrown(write), `${stem}.pack`, id);
     mkdirSync(`${dir}/.git/objects/${id.slice(0, 2)}`, { recursive: true });
     writeFileSync(
@@ -335,6 +349,8 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
       deflateSync(Buffer.from(`blob ${Buffer.byteLength(data)}\0${data}`)),
     );
     expect(write()).toBe(true);
+    cases.git(dir, "read-tree", "HEAD");
+    expect([search(true), search(false)]).toEqual([found, found]);
   });
 
   it("names a damaged pack by the objects folder asked, though a link leads there", async () => {

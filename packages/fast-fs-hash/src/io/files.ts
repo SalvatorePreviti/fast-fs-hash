@@ -29,17 +29,19 @@ export const filesEqualSync: (pathA: string, pathB: string) => boolean = binding
  * file already holds these bytes, so it keeps its mtime (see `onlyIfChanged`).
  *
  * The bytes go to a temp file beside the target, are put in order on the disk before the rename, and the temp is
- * renamed over the target. That is an order, not a wait: right after a power cut the file may still be the old one.
- * It costs several times the write of a small file: `flush: false` leaves it out, for what can be made again.
- * Missing parent folders are created. A failure removes the temp file; a crash may leave one,
- * `<name>.<8 hex digits>.tmp`, which nothing removes.
+ * renamed over the target. The rename is not waited for: right after a power cut the file may still be the old one.
+ * The order costs several times the write of a small file: `flush: false` leaves it out, for what can be made again. A
+ * file that already holds the bytes is not put in order.
+ * Missing parent folders are made, or refused with `makeFolders: false`. A failure removes the temp file; a crash may
+ * leave one, `<name>.<8 hex digits>.tmp` (a long name cut), which nothing removes.
  *
  * A link to a file is kept and its target replaced; a link to anything else, or to nothing, is replaced by the file. On
  * Windows every link is replaced.
  *
  * @param path The file to write.
  * @param data Its whole content: text (written as UTF-8) or bytes, copied before this returns.
- * @param options The file's mode, one for a new file alone, whether equal bytes are written again, and the order.
+ * @param options The file's mode, one for a new file alone, whether equal bytes are written again, the order, and
+ * whether missing folders are made.
  * @returns Whether it wrote: `false` when the file already held these bytes. Rejects with the system's error (`code`,
  * `errno`, `syscall`, `path`) when the file could not be written.
  */
@@ -48,7 +50,15 @@ export function writeFileAtomic(
   data: string | ArrayBufferView | ArrayBuffer,
   options?: WriteFileAtomicOptions,
 ): Promise<boolean> {
-  return binding.writeFileAtomic(path, data, options?.mode, options?.newMode, options?.onlyIfChanged, options?.flush);
+  return binding.writeFileAtomic(
+    path,
+    data,
+    options?.mode,
+    options?.newMode,
+    options?.onlyIfChanged,
+    options?.flush,
+    options?.makeFolders,
+  );
 }
 
 /**
@@ -67,5 +77,6 @@ export function writeFileAtomicSync(
     options?.newMode,
     options?.onlyIfChanged,
     options?.flush,
+    options?.makeFolders,
   );
 }
