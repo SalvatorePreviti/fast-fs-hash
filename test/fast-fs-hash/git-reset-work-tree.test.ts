@@ -598,16 +598,6 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     }
   });
 
-  it("takes a name the index has in other letters only where each is a file of its own", () => {
-    const repository = make(init, { N: "1" }, { n: "2" });
-    if (process.platform === "darwin") {
-      expectRefused(repository, repository.tree);
-    } else {
-      expect(open(repository.root).resetWorkTreeSync(repository.tree)).toBe(true);
-      expect(said(repository.root)).toMatchObject({ disk: ["n 644 2"], stale: "" });
-    }
-  });
-
   it("takes names that differ by case or are not ASCII only where each is a file of its own", () => {
     const repository = make(init, A, A);
     const root = repository.root;
