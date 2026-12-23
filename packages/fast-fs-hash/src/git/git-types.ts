@@ -315,8 +315,8 @@ export interface GitWorktree {
  *    added;
  *  - `"patch"`: the text of `git diff -p`, with {@link GitDiffOptions.context} lines around each change, which
  *    `git apply` takes, with `--unidiff-zero` for a `context` of 0, but where a line of it is `Binary files <a> and
- *    <b> differ`. {@link GitRepository.diff} has the whole command: how the user's config has git show a patch changes
- *    nothing in it. */
+ *    <b> differ`: none is with {@link GitDiffOptions.binary}. {@link GitRepository.diff} has the whole command: how the
+ *    user's config has git show a patch changes nothing in it. */
 export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat" | "hunks" | "patch";
 
 /** Options for {@link GitRepository.diff}. */
@@ -349,6 +349,9 @@ export interface GitDiffOptions {
   /** `-U<n>`, for `"patch"` and {@link GitRepository.diffRecords} alone: how many unchanged lines are shown before and
    *  after each change, a fraction cut off; `Infinity`, the whole file, below 0, none. Default 3. */
   context?: number | undefined;
+  /** `--binary`, for `"patch"` alone: a binary file's change with its data, which `git apply` and `git apply -R` take
+   *  back; it is not byte for byte git's, see {@link GitRepository.diff}. Default `false`: one line tells it. */
+  binary?: boolean | undefined;
   /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`), of those listed
    *  where both are given, as git 2.36 and later. With a `*`, every change when one of them is there, else nothing.
    *  Default every change. */
@@ -367,8 +370,9 @@ export interface GitDiffOptions {
   pathspecs?: readonly string[] | undefined;
 }
 
-/** Options for {@link GitRepository.diffRecords}: those of {@link GitRepository.diff}, with no format. */
-export interface GitDiffRecordsOptions extends Omit<GitDiffOptions, "format"> {
+/** Options for {@link GitRepository.diffRecords}: those of {@link GitRepository.diff}, with no format and no
+ *  `binary`. */
+export interface GitDiffRecordsOptions extends Omit<GitDiffOptions, "format" | "binary"> {
   /** Give the patch's text too, that of `diff({ format: "patch" })`, which the records then point into. It is the
    *  most of the memory a large change takes. Default `false`. */
   text?: boolean | undefined;

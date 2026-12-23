@@ -7,12 +7,14 @@
 #define _FAST_FS_HASH_GIT_PATCH_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/git-binary-patch-core.h"
 #include "git/git-headings-core.h"
 #include "git/git-lines-core.h"
 #include "git/git-moved-core.h"
 #include "git/git-objects-core.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -101,7 +103,14 @@ namespace fast_fs_hash {
     std::string_view name;  // the other side's where it has no file
     uint32_t mode = 0;  // 0: no file
     std::string id;  // in hex, zeros for no file
-    std::string_view text;  // empty for a binary one
+    std::string_view text;  // empty for a binary one, but as DATA
+  };
+
+  /** What a patch shows of a changed content. */
+  enum class GitPatchAs : uint8_t {
+    LINES,
+    BINARY,  // that it changed
+    DATA,  // git --binary's hunks of it
   };
 
   /** The size a piece of a patch is mapped from. */
@@ -188,14 +197,14 @@ namespace fast_fs_hash {
   class GitPatchPrinter : NonCopyable {
    public:
     /** The change of `from` to `to` into `out` (null: no text), empty where git writes nothing of it, and what it tells
-     *  added to `facts` (null: none). `percent`: how alike a rename's sides are, else 0; `binary`: no line is shown;
-     *  `rule`: what finds the headings, null for git's default. False past a limit, and where only git can tell a
-     *  heading and there are no `facts` to say so in. */
+     *  added to `facts` (null: none). `percent`: how alike a rename's sides are, else 0; `rule`: what finds the
+     * headings, null for git's default. False past a limit, and where only git can tell a heading and there are no
+     * `facts` to say so in. */
     bool print(
       const GitPatchSide & from,
       const GitPatchSide & to,
       uint32_t percent,
-      bool binary,
+      GitPatchAs as,
       GitLineDiff & lines,
       uint32_t context,
       GitHeadingRule rule,
@@ -207,6 +216,8 @@ namespace fast_fs_hash {
       this->ranges_.clear();
       this->bodySize_ = 0;
       const bool differs = from.id != to.id;
+      const bool binary = as != GitPatchAs::LINES;
+      const bool data = as == GitPatchAs::DATA && differs && out != nullptr;
       if (!binary) {
         if (
           !lines.run(from.text, to.text, context == 0 ? GitLinesFor::HUNKS : GitLinesFor::CONTEXT) ||
@@ -225,7 +236,16 @@ namespace fast_fs_hash {
         return true;
       }
       this->tellHead_(from, to, percent, differs);
-      if (binary && differs) {
+      if (data) {
+        this->head_ += "GIT binary patch\n";
+        if (
+          !this->hunks_.make(from.text, to.text, this->data_[0]) ||
+          !this->hunks_.make(to.text, from.text, this->data_[1])
+        ) {
+          return false;
+        }
+        this->bodySize_ = this->data_[0].textSize() + this->data_[1].textSize();
+      } else if (binary && differs) {
         this->head_.append("Binary files ").append(this->labels_[0]).append(" and ").append(this->labels_[1]);
         this->head_ += " differ\n";
       } else if (!this->parts_.empty()) {
@@ -244,7 +264,11 @@ namespace fast_fs_hash {
       if (!out->bytes) {
         return false;
       }
-      this->fill_(reinterpret_cast<char *>(out->bytes.get()));
+      char * const body = this->fill_(reinterpret_cast<char *>(out->bytes.get()));
+      if (data) {
+        this->data_[1].write(this->data_[0].write(body));
+        this->data_ = {};
+      }
       return true;
     }
 
@@ -524,7 +548,8 @@ namespace fast_fs_hash {
       this->head_ += side.mode != 0 && side.name.find(' ') != std::string_view::npos ? "\t\n" : "\n";
     }
 
-    void fill_(char * out) const noexcept {
+    /** Writes the head and the parts at `out`, and gives their end. */
+    char * fill_(char * out) const noexcept {
       const auto put = [&out](const char * data, size_t size) {
         std::memcpy(out, data, size);
         out += size;
@@ -545,13 +570,16 @@ namespace fast_fs_hash {
           put(NO_LINE_END.data(), NO_LINE_END.size());
         }
       }
+      return out;
     }
 
     std::string head_;  // all before the first hunk
     std::string labels_[2];  // each side as the lines that name both have it
     std::string ranges_;  // the hunks' own lines, one after the other
     std::vector<Part> parts_;
-    uint64_t bodySize_ = 0;  // what parts_ take
+    uint64_t bodySize_ = 0;  // what parts_ take, or data_
+    GitBinaryHunks hunks_;
+    std::array<GitBinaryHunk, 2> data_;  // of the new side, then of the old one
   };
 
 }  // namespace fast_fs_hash
