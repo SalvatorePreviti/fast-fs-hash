@@ -1162,7 +1162,13 @@ namespace fast_fs_hash {
       if (this->closing_) {
         return;
       }
-      const uint64_t met = std::min(this->barrierMet_, this->barrierCalled_);  // the core's own keep the debounce
+      uint64_t met = 0;  // the last met barrier of a caller: the core's own, asked between two, keep the debounce
+      for (const auto & [seq, deferred] : this->barriers_) {
+        if (seq > this->barrierMet_) {
+          break;
+        }
+        met = seq;
+      }
       const bool barrierDue = met > this->barrierDelivered_;
       if (this->busy_ || (!barrierDue && (!this->debounceExpired_ || this->paused_))) {
         return;  // held: the settle (setHold), the barrier or the timer comes back
