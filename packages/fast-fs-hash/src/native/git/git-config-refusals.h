@@ -1,6 +1,7 @@
 /**
  * git-config-refusals.h — the config values git refuses, by what reads them: a command that does fails whole, whatever
- * it is asked. From the sources of git 2.56; a key or a value it does not refuse is in no row.
+ * it is asked. From the sources of git 2.56, those of merge.* from runs of 2.98; a key or a value it does not refuse is
+ * in no row.
  */
 
 #ifndef _FAST_FS_HASH_GIT_CONFIG_REFUSALS_H
@@ -43,6 +44,7 @@ namespace fast_fs_hash {
   inline constexpr uint16_t GIT_READS_LOG = 1 << 7;  // git_log_config
   inline constexpr uint16_t GIT_READS_WORKTREES = 1 << 8;  // git_worktree_config
   inline constexpr uint16_t GIT_READS_PROMISORS = 1 << 9;  // promisor-remote.c, before any list of changes
+  inline constexpr uint16_t GIT_READS_MERGE = 1 << 10;  // git merge-tree, beside those of the renames
   /** Those whose last value alone is read: git refuses no other. */
   inline constexpr uint16_t GIT_READS_LAST = GIT_READS_SETTINGS | GIT_READS_REVISION | GIT_READS_PATHS;
 
@@ -54,6 +56,7 @@ namespace fast_fs_hash {
   inline constexpr uint16_t GIT_REV_LIST = GIT_REV_PARSE | GIT_READS_PATHS;  // git merge-base and git ls-tree too
   inline constexpr uint16_t GIT_LOG =
     GIT_REV_LIST | GIT_READS_DRIVERS | GIT_READS_DIFF | GIT_READS_RENAMES | GIT_READS_LOG;
+  inline constexpr uint16_t GIT_MERGE_TREE = GIT_REV_LIST | GIT_READS_RENAMES | GIT_READS_PROMISORS | GIT_READS_MERGE;
 
   /** What of our answers a key's value decides, as bits: an answer is right whatever git refuses in the other keys. */
   enum class GitDecides : uint16_t {
@@ -110,6 +113,7 @@ namespace fast_fs_hash {
   };
 
   inline constexpr std::string_view GIT_DRIVER_PREFIX = "diff.*.";  // of any subsection
+  inline constexpr std::string_view GIT_MERGE_DRIVER_PREFIX = "merge.*.";
   inline constexpr std::string_view GIT_DIFF_COLORS = "diff.color.";  // the colours, and the driver of that name
   inline constexpr std::string_view GIT_DRIVER_FLAGS = "cachetextconv trustexitcode";
   inline constexpr std::string_view GIT_DRIVER_TEXTS = "command funcname xfuncname textconv wordregex algorithm";
@@ -228,6 +232,12 @@ namespace fast_fs_hash {
      "off none 1 first-parent separate c combined cc dense-combined r remerge m on"},
     {"mailmap.", "blob", GIT_READS_LOG, GitValueKind::TEXT},
     {"mailmap.", "file", GIT_READS_LOG, GitValueKind::PATH},
+    {"merge.", "renames", GIT_READS_MERGE, GitValueKind::BOOL_ANY, GIT_RENAME_WORDS},
+    {"merge.", "renormalize", GIT_READS_MERGE, GitValueKind::BOOL},
+    {"merge.", "renamelimit verbosity", GIT_READS_MERGE, GitValueKind::INT},
+    {"merge.", "conflictstyle", GIT_READS_MERGE, GitValueKind::WORD, "merge diff3 zdiff3"},
+    {"merge.", "default", GIT_READS_MERGE, GitValueKind::TEXT},
+    {GIT_MERGE_DRIVER_PREFIX, "name driver recursive", GIT_READS_MERGE, GitValueKind::TEXT},
     {"pack.",
      "usesparse usepathwalk readreverseindex usebitmapboundarytraversal",
      GIT_READS_SETTINGS,
@@ -344,6 +354,8 @@ namespace fast_fs_hash {
   inline std::span<const GitRefusedKey> git_refused_section_(std::string_view prefix) noexcept {
     if (prefix.starts_with("diff.") && prefix.size() > 5 && prefix != GIT_DIFF_COLORS) {
       prefix = GIT_DRIVER_PREFIX;
+    } else if (prefix.starts_with("merge.") && prefix.size() > 6) {
+      prefix = GIT_MERGE_DRIVER_PREFIX;
     } else if (prefix.starts_with("remote.")) {
       prefix = "remote.";
     } else if (prefix.starts_with(GIT_GREP_COLORS) && prefix != GIT_GREP_COLORS) {
