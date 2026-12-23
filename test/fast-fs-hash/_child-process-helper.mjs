@@ -1,6 +1,16 @@
 /** Child processes of the tests, each a `mode` described at its code. Plain .mjs, which fork() loads as it is. */
 
-import { appendFileSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  utimesSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { join, relative } from "node:path";
 
 import { cloneTree, digestFile, FileHashCache, GitRepository, LockFile, threadPoolTrim, watch } from "fast-fs-hash";
 
@@ -13,6 +23,19 @@ if (process.channel) {
   process.on("disconnect", () => process.exit(1));
   if (!process.connected) {
     process.exit(1); // closed while this module loaded
+  }
+}
+
+/** Every descriptor the process may still hold, opened, but for `left`; past the limit an open fails (EMFILE). */
+function takeDescriptors(left = 0) {
+  const fds = [];
+  try {
+    for (;;) {
+      fds.push(openSync("/dev/null", "r"));
+    }
+  } catch {
+    fds.splice(0, left).forEach((fd) => closeSync(fd));
+    return { count: fds.length, release: () => fds.forEach((fd) => closeSync(fd)) };
   }
 }
 
@@ -85,7 +108,7 @@ if (args.mode === "lock-file-parent") {
 // Takes one lock over and over (none unless `locked`), its pid in dir/marks while it holds it: takes, holder, the
 // holder's turn, takes in which another wrote there too. A holder found there is one line of dir/takeovers.
 if (args.mode === "lock-file-hammer") {
-  const { openSync, readSync, writeSync } = await import("node:fs");
+  const { readSync } = await import("node:fs");
   const locks = new LockFile(args.path);
   const file = openSync(`${args.dir}/marks`, "r+");
   const takeovers = openSync(`${args.dir}/takeovers`, "a");
@@ -138,8 +161,6 @@ if (args.mode === "watch-flush") {
     maxDebounceMs: 60_000,
     onChange: (b) => events.push(...b.events.map((e) => e.path)),
   });
-  const { writeFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
   await w.flush(); // the baseline taken, while the IPC channel still holds the process
   process.channel.unref();
   writeFileSync(join(args.dir, "a.txt"), "1");
@@ -152,7 +173,6 @@ if (args.mode === "watch-error-codes") {
   const w = watch({ paths: args.paths ?? args.dir, backend: args.backend, onError: (e) => codes.push(e.code) });
   await w.flush();
   void w.close();
-  const { writeSync } = await import("node:fs");
   writeSync(1, `${JSON.stringify(codes)}\n`); // fd 1 is open; console.log would need a new fd, and none may be left
 }
 
@@ -180,7 +200,6 @@ if (args.mode === "watch-close-then-start") {
   await b.flush();
   const backend = b.backend;
   void b.close();
-  const { writeSync } = await import("node:fs");
   writeSync(1, `${JSON.stringify({ backend, codes })}\n`);
 }
 
@@ -205,54 +224,108 @@ if (args.mode === "git-calls") {
   console.log(JSON.stringify(answers, text));
 }
 
-// With no descriptor left, prints isIgnored of a/b/f, a/f and a/, and config of the repository's own files and of
-// GIT_CONFIG's by new objects; then, with them back, isIgnored of a/b/f and, by a new object, a/f, and both configs.
-if (args.mode === "ignored-no-descriptor") {
-  const { closeSync, openSync } = await import("node:fs");
-  const ignored = (repository, name) => repository.isIgnoredSync([`${args.dir}/${name}`]);
-  const repository = new GitRepository({ root: args.dir, revalidate: false });
-  ignored(repository, "top"); // the config and the top's rules read
-  const fds = [];
-  try {
-    for (;;) {
-      fds.push(openSync("/dev/null", "r"));
-    }
-  } catch {
-    // EMFILE: every descriptor taken
-  }
-  const configs = () => [
-    new GitRepository({ root: args.dir }).configSync({ local: true }),
-    new GitRepository({ root: args.dir, env: { ...process.env, GIT_CONFIG: ".git/config" } }).configSync(),
+// Prints as JSON what repositories on args.dir tell with no descriptor left, then with them back: four that keep what
+// they read, asked before for all, for the place alone or for nothing; then ones that check, HEAD moved since.
+if (args.mode === "no-descriptor") {
+  const names = (list) => list?.toString().split("\0").slice(0, -1) ?? null;
+  const asks = [
+    (repository) => repository.isIgnoredSync([`${args.dir}/a/b/f`])[0],
+    (repository) => repository.isIgnoredSync([`${args.dir}/a/`])[0],
+    (repository) => repository.isIgnoredSync([`${args.dir}/plain/f`])[0],
+    (repository) => repository.isIgnoredSync([`${args.dir}/linked/f`])[0],
+    (repository) => repository.configSync()?.find(([key]) => key === "core.bare")?.[1] ?? null,
+    (repository) => repository.configSync({ local: true })?.find(([key]) => key === "core.bare")?.[1] ?? null,
+    (repository) => repository.infoSync()?.top ?? null,
+    (repository) => repository.statusSync([`${args.dir}/changed`]).find((status) => status !== "unknown") ?? null,
+    (repository) => repository.attributeSync([`${args.dir}/same`], "mark")[0],
+    (repository) => repository.blobIdsSync([`${args.dir}/same`])[0],
+    (repository) => names(repository.trackedSync()),
+    (repository) => names(repository.untrackedSync()),
+    (repository) => names(repository.changesSync()),
+    (repository) => names(repository.searchSync("needle")),
+    (repository) => repository.refsSync(["main"])?.[0]?.name ?? null,
+    (repository) => repository.refListSync()?.map((ref) => ref.name) ?? null,
+    (repository) => repository.worktreesSync()?.length ?? null,
+    (repository) => repository.resolveSync(["HEAD:same"])?.[0] ?? null,
+    (repository) => repository.readSync(["HEAD:same"])?.[0]?.data.toString() ?? null,
+    (repository) => names(repository.treeSync("HEAD"))?.length ?? null,
+    (repository) => repository.logSync()?.length ?? null,
   ];
-  const answers = [...["a/b/f", "a/f", "a/"].map((name) => ignored(repository, name)), ...configs()];
-  fds.forEach((fd) => closeSync(fd));
-  answers.push(ignored(repository, "a/b/f"));
-  answers.push(ignored(new GitRepository({ root: args.dir }), "a/f"));
-  answers.push(...configs().map((list) => list?.some(([key]) => key === "core.bare")));
-  console.log(JSON.stringify(answers));
+  const env = process.env;
+  // Another HOME is another state; without GIT_CONFIG_NOSYSTEM git's program is read for where its system files are
+  const placed = { ...env, HOME: `${args.dir}/none`, GIT_CONFIG_NOSYSTEM: undefined };
+  const repositories = [
+    { revalidate: false },
+    { revalidate: false, env: placed },
+    { revalidate: false, env: { ...env, HOME: `${args.dir}/gone` } },
+    { revalidate: false, env: { ...env, HOME: `${args.dir}/nowhere` } },
+    {},
+    { env: placed },
+    { env: { ...env, GIT_CONFIG: ".git/config" } },
+  ].map((options) => new GitRepository({ root: args.dir, ...options }));
+  const answers = () => repositories.map((repository) => asks.map((ask) => ask(repository)));
+  repositories[0].isIgnoredSync([`${args.dir}/top`]); // the place, the config and the top's rules
+  repositories[1].infoSync();
+  repositories[2].infoSync();
+  utimesSync(`${args.dir}/.git/HEAD`, 1e9, 1e9);
+  const taken = takeDescriptors();
+  const none = answers();
+  taken.release();
+  console.log(JSON.stringify([none, answers()]));
+}
+
+// The value of args.key in the config of args.dir with args.left descriptors left, once they are back, and as another
+// repository tells it, each `revalidate: false`; prints them as JSON.
+if (args.mode === "few-descriptors") {
+  const asking = () => new GitRepository({ root: args.dir, revalidate: false });
+  const value = (repository) => repository.configSync()?.find(([key]) => key === args.key)?.[1] ?? null;
+  const repository = asking();
+  const taken = takeDescriptors(args.left);
+  const few = [value(repository), repository.configSync() === null];
+  taken.release();
+  console.log(JSON.stringify([...few, value(repository), value(asking())]));
+}
+
+// A watcher of each of args.trees: no descriptor left, each of `touches` gets an old mtime and of `renames` is made;
+// once they are back come `writes` ([path, text] each). Prints each one's events past the shortage and past the writes.
+if (args.mode === "watch-shortage") {
+  const watched = args.trees.map(({ dir, options }) => {
+    const events = [];
+    const onChange = (b) => void events.push(...b.events.map((e) => `${e.type} ${relative(dir, e.path) || "."}`));
+    const w = watch({ paths: dir, gitState: true, debounceMs: 10_000, maxDebounceMs: 10_000, ...options, onChange });
+    return { w, events };
+  });
+  const told = async () => {
+    await Promise.all(watched.map((one) => one.w.flush()));
+    return watched.map((one) => one.events.splice(0).sort());
+  };
+  await told();
+  const taken = takeDescriptors();
+  for (const { touches, renames } of args.trees) {
+    touches?.forEach((path) => utimesSync(path, 1e9, 1e9));
+    renames?.forEach(([from, to]) => renameSync(from, to));
+  }
+  // real wait: two root checks, which no state shows; a flush() on FSEvents would walk, finding no folder open
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  taken.release();
+  const past = await told();
+  for (const [path, text] of args.trees.flatMap((tree) => tree.writes ?? [])) {
+    writeFileSync(path, text);
+  }
+  console.log(JSON.stringify([past, await told()]));
+  await Promise.all(watched.map((one) => one.w.close()));
 }
 
 // A watcher past its OS limit: files written at once, another after a flush(); prints what each brought, as JSON (its
 // free descriptors with `countFds`); with `small`, a second watcher on it too.
 if (args.mode === "watch-limit") {
-  const { closeSync, openSync, renameSync, writeFileSync, writeSync } = await import("node:fs");
-  const { join, relative } = await import("node:path");
   const freeFds = () => {
     if (!args.countFds) {
       return -1; // opening every descriptor the process may hold takes seconds at a high limit
     }
-    const fds = [];
-    try {
-      for (;;) {
-        fds.push(openSync("/dev/null", "r"));
-      }
-    } catch {
-      // EMFILE: every descriptor taken
-    }
-    for (const fd of fds) {
-      closeSync(fd);
-    }
-    return fds.length;
+    const taken = takeDescriptors();
+    taken.release();
+    return taken.count;
   };
   const before = freeFds();
   const codes = [];
@@ -295,8 +368,6 @@ if (args.mode === "watch-limit") {
 // Its baseline holding files within their whole-second mtime's tick: `rewrite` written again keeping size and mtime as
 // the swap is reported, `open` left as it is, `closed` read in its tick but swapped after it.
 if (args.mode === "watch-limit-racy") {
-  const { utimesSync, writeFileSync } = await import("node:fs");
-  const { join, relative } = await import("node:path");
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); // to a tick's edge: the clock is the condition
   const closedS = Math.ceil((Date.now() - 2500) / 1000); // whole seconds: a 3 s tick (HFS+, FAT)
   await sleep(closedS * 1000 + 2500 - Date.now()); // closed.txt read 0.5 s before its tick ends, before the swap
@@ -349,7 +420,6 @@ if (args.mode === "watch-limit-racy") {
 if (args.mode === "watch-limit-tracked") {
   const fs = await import("node:fs");
   const writeFileSync = fs.writeFileSync;
-  const { join, relative } = await import("node:path");
   const codes = [];
   const events = [];
   const w = watch({
@@ -423,7 +493,7 @@ if (args.mode === "poll-close-early") {
 // A polling watcher's pool threads after a tick and after a flush(); prints { tick, flush } as JSON.
 if (args.mode === "poll-threads") {
   const childProcess = await import("node:child_process");
-  const { promises, readdirSync, writeFileSync, writeSync } = await import("node:fs");
+  const { promises, readdirSync } = await import("node:fs");
   await promises.stat(args.dir); // libuv's own threads are there before the first count
   const threads = () =>
     process.platform === "linux"

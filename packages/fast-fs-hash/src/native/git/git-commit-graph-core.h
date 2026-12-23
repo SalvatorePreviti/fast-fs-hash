@@ -210,6 +210,7 @@ namespace fast_fs_hash {
       struct stat st{};
       Layer layer{.path = path, .map = FileMap(path, &st), .first = this->count_};
       this->files_.emplace_back(path, git_stamp_of_(st));
+      git_note_broken_(git_map_failed_(layer.map, st, errno) ? errno : 0);
 #endif
       const uint8_t * const bytes = layer.map.data();
       const size_t size = layer.map.size();

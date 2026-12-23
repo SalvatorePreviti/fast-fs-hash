@@ -802,6 +802,7 @@ namespace fast_fs_hash {
     ) const {
       auto files = std::make_shared<GitFolderFiles>();
       files->pruned = pruned;
+      const uint64_t broken = git_broken_reads_;
       if (gone) {  // not asked: its path may be too long for the disk to tell
         files->gone = true;
         return files;
@@ -817,6 +818,7 @@ namespace fast_fs_hash {
           // Below a file git takes the names for a missing folder's; beyond a symlink nothing.
           files->told = kind != GitEntryKind::UNREADABLE && (kind != GitEntryKind::FILE || !reads.isLink(folder));
           files->gone = kind == GitEntryKind::GONE;
+          files->failed = broken != git_broken_reads_;
           return files;
         }
       }
@@ -839,6 +841,7 @@ namespace fast_fs_hash {
         }
         files->told = files->told && files->gitignoreTold;
       }
+      files->failed = files->failed || broken != git_broken_reads_;
       return files;
     }
 
@@ -869,13 +872,14 @@ namespace fast_fs_hash {
     ) {
       std::string text;
       GitFileStamp stamp;
+      const uint64_t broken = git_broken_reads_;
       const GitFileRead got = git_read_(".gitignore", text, true, &stamp, fd);
       files.reads.took(path, true, stamp);
       if (read != nullptr) {
         *read = got;
       }
       GitRulesFile rules = git_rules_file_(got, text, stamp, path, true);
-      files.failed = files.failed || rules.failed;
+      files.failed = files.failed || rules.failed || broken != git_broken_reads_;
       told = told && !rules.failed && !rules.refused;
       return std::move(rules.rules);
     }

@@ -29,7 +29,9 @@ namespace fast_fs_hash {
       file_(path.c_str()),
       buf_(new uint8_t[CAPACITY]),
       from_(this->buf_.get()),
-      size_(this->file_ ? this->file_.fsize() : -1) {}
+      size_(this->file_ ? this->file_.fsize() : -1) {
+      git_note_broken_(this->size_ < 0 ? errno : 0);
+    }
 
     GitIndexReader(const uint8_t * bytes, size_t size) : from_(bytes), size_(static_cast<int64_t>(size)), len_(size) {}
 

@@ -218,6 +218,7 @@ namespace fast_fs_hash {
   inline std::optional<std::string> git_script_runs_(const std::string & file) {
     const int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);  // a FIFO never blocks
     if (fd < 0) {
+      git_note_broken_(errno);
       return std::nullopt;
     }
     char text[1024];
@@ -225,6 +226,7 @@ namespace fast_fs_hash {
     ssize_t size = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? ::read(fd, text, 2) : -1;
     const bool script = size == 2 && text[0] == '#' && text[1] == '!';
     size = script ? ::read(fd, text, sizeof(text)) : size;
+    git_note_broken_(size < 0 ? errno : 0);
     ::close(fd);
     if (!script || size < 0 || static_cast<size_t>(size) == sizeof(text)) {
       return script || size != 2 ? std::nullopt : std::optional(std::string());
@@ -975,6 +977,7 @@ namespace fast_fs_hash {
    *  no further than HEAD, the one file it reads. Where the format is not told, HEAD's file tells reftables and the ids
    *  are taken for SHA-1's: the one that then reads otherwise asks again (GitRepositoryState::read_). */
   inline std::string git_head_branch_(GitReads & reads, const GitConfigScope & scope) {
+    const uint64_t broken = git_broken_reads_;
     const bool known = scope.start != nullptr && scope.start->refs;
     GitConfigStart::Refs refs =
       known ? scope.start->refs() : GitConfigStart::Refs{{scope.gitDir, scope.commonDir, scope.commonDir}};
@@ -1002,6 +1005,7 @@ namespace fast_fs_hash {
       return value;
     };
     const GitResolvedRef ref = told ? git_follow_ref_(read("HEAD"), read) : GitResolvedRef();
+    told = told && broken == git_broken_reads_;
     if (!told) {
       scope.refuseUnread(!refs.shared.empty());  // git goes on past tables it cannot read, not past a folder
     }

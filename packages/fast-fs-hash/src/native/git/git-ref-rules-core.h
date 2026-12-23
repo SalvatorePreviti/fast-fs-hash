@@ -146,6 +146,7 @@ namespace fast_fs_hash {
     }
     if (fd < 0) {
       error = errno;
+      git_note_broken_(error);
       out.elsewhere = !link && error == ENOENT;
       out.failed = error != ENOENT && error != ENOTDIR && error != ELOOP && error != ENAMETOOLONG;
       // A name too long to look up fails git's lookup, which takes no target for it then, as for a loop of links
@@ -164,6 +165,7 @@ namespace fast_fs_hash {
       error
     );
     ::close(fd);
+    git_note_broken_(error);
     if (error == EISDIR) {  // a folder: pread(2) tells
       out.elsewhere = !link;
       return out;
