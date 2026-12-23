@@ -716,27 +716,48 @@ describe("the memory a Watcher tells JS of", () => {
     near((await external()) - before, one * folders.length, "one copy of each");
   });
 
-  it("answers by the new rules of a folder rewritten while another repository reads it", async () => {
+  /** Reads `dir`/sub on the pool in another repository, runs `meanwhile` `ms` into the read, and disposes of it. */
+  const during = async (dir: string, ms: number, meanwhile: () => void) => {
+    // Its own folder's config, so that its first read takes nothing the other's calls wait for
+    const other = new GitRepository({ root: `${dir}/other`, env: GIT_ENV, revalidate: false });
+    const pooled = other.isIgnored([`${dir}/sub/name7`]);
+    await sleep(ms);
+    meanwhile();
+    await pooled;
+    other.dispose();
+  };
+  // A read of so many lines takes tens of milliseconds: one of the moments falls into it
+  const many = Array.from({ length: LINES * 20 }, (_, i) => `name${i}\n`).join("");
+  const moments = [1, 5, 10, 20, 30, 45, 60];
+
+  it("answers by the new rules of a folder whose file is replaced while another repository reads it", async () => {
     const dir = repo();
     mkdirSync(`${dir}/other`);
-    const [first, second] = [
-      keeping(dir),
-      new GitRepository({ root: `${dir}/other`, env: GIT_ENV, revalidate: false }),
-    ];
-    onTestFinished(() => second.dispose());
-    const old = Array.from({ length: LINES }, (_, i) => `name${i}\n`).join("");
     const answers: unknown[] = [];
-    for (let round = 0; round < 10; ++round) {
-      const folder = `${dir}/sub${round}`;
-      put(`${folder}/.gitignore`, old);
-      const pooled = second.isIgnored([`${folder}/name7`]);
-      const until = performance.now() + round / 5; // each round meets the other's read at another point
-      while (performance.now() < until) {}
-      put(`${folder}/.gitignore`, `${old}!name7\n`);
-      answers.push(first.isIgnoredSync([`${folder}/name7`])?.[0]);
-      await pooled;
+    for (const ms of moments) {
+      put(`${dir}/sub/.gitignore`, many);
+      put(`${dir}/next`, `${many}!name7\n`);
+      const first = keeping(dir);
+      await during(dir, ms, () => {
+        renameSync(`${dir}/next`, `${dir}/sub/.gitignore`);
+        answers.push(first.isIgnoredSync([`${dir}/sub/name7`])?.[0]);
+      });
+      first.dispose();
     }
-    expect(answers).toEqual(answers.map(() => false));
+    expect(answers).toEqual(moments.map(() => false));
+  });
+
+  it("keeps nothing of a folder read when a clear() came", async () => {
+    const dir = repo();
+    mkdirSync(`${dir}/other`);
+    put(`${dir}/sub/.gitignore`, many);
+    const first = keeping(dir);
+    expect(first.isIgnoredSync([`${dir}/f`])).toEqual([false]);
+    const before = await external();
+    for (const ms of moments) {
+      await during(dir, ms, () => first.clear());
+      near(await external(), before, `cleared after ${ms} ms`);
+    }
   });
 
   it("is one copy of a core.excludesFile the work trees below one root share", async () => {
