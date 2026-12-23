@@ -199,6 +199,10 @@ namespace fast_fs_hash {
      *  into `out` with `key` (watch_snapshot_serialize). */
     virtual void writeBaseline(const std::string & key, std::string & out) = 0;
 
+    /** On the loop thread, before a target change: whether the baseline holds `path`. False where another thread owns
+     * it (FSEvents, Win32): the core then goes by the events alone. */
+    virtual bool knows(const std::string & /*path*/) { return false; }
+
     /** At a swap to polling: stopped (beginStop), its baseline handed over with its `unsure` named; it is retired
      *  after. None by default: polling is never swapped. */
     virtual WatchBaseline handOver() {
@@ -1162,7 +1166,13 @@ namespace fast_fs_hash {
       if (this->closing_) {
         return;
       }
-      const uint64_t met = std::min(this->barrierMet_, this->barrierCalled_);  // the core's own keep the debounce
+      uint64_t met = 0;  // the last met barrier of a caller: the core's own, asked between two, keep the debounce
+      for (const auto & [seq, deferred] : this->barriers_) {
+        if (seq > this->barrierMet_) {
+          break;
+        }
+        met = seq;
+      }
       const bool barrierDue = met > this->barrierDelivered_;
       if (this->busy_ || (!barrierDue && (!this->debounceExpired_ || this->paused_))) {
         return;  // held: the settle (setHold), the barrier or the timer comes back

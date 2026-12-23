@@ -1,7 +1,7 @@
 import { existsSync, lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import type { WatchBatch } from "fast-fs-hash";
+import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { describe, expect, it } from "vite-plus/test";
 
 import { WATCH_BACKENDS } from "./_backends";
@@ -29,7 +29,9 @@ useWatchFolders();
 const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 for (const backend of WATCH_BACKENDS) {
-  const { label, opts, SCANS_BESIDE_JS, EVENTS_ON_LOOP, aMomentLater } = backendKit(backend);
+  const { label, opts: fast, SCANS_BESIDE_JS, EVENTS_ON_LOOP, aMomentLater } = backendKit(backend);
+  /** Polling scans at a flush() alone: one of its own, under way while a row renames twice, tells the state between. */
+  const opts = (extra?: Partial<WatchOptions>): WatchOptions => fast({ pollIntervalMs: 60_000, ...extra });
 
   describe(`Watcher [${label}] — root presence`, () => {
     /** The events since the last call, spliced off as one step's, `type path` relative to `base`, sorted. */
@@ -667,7 +669,7 @@ for (const backend of WATCH_BACKENDS) {
         c.setup(base);
         const root = join(base, "P");
         writeFileSync(join(root, "a.txt"), "1");
-        const batches = await startCollect(opts({ paths: [root], alwaysStat: true }));
+        const batches = await startCollect(fast({ paths: [root], alwaysStat: true }));
         const a = toPosix(join(root, "a.txt"));
 
         c.move(base);
@@ -1008,7 +1010,7 @@ for (const backend of WATCH_BACKENDS) {
         }
         writeFileSync(at("p/root/a.txt"), "1");
         writeFileSync(at("next/a.txt"), "22");
-        const batches = await startCollect(opts({ paths: paths.map(at), files: files.map(at) }));
+        const batches = await startCollect(fast({ paths: paths.map(at), files: files.map(at) }));
         const w = watchers[watchers.length - 1];
         const step = stepper(batches, base);
         if (dropped) {
@@ -1361,7 +1363,7 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(target, "f.txt"), "1");
       mkdirSync(join(a, "x"), { recursive: true });
       symlinkSync(target, join(a, "x", "link"));
-      const batches = await startCollect(opts({ paths: [a, join(a, "x", "link")] }));
+      const batches = await startCollect(fast({ paths: [a, join(a, "x", "link")] }));
       const w = watchers[watchers.length - 1];
       const step = stepper(batches, base);
 
@@ -1422,7 +1424,7 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(base, "t1", "a.txt"), "1");
         writeFileSync(join(base, "t2", "b.txt"), "1");
         symlinkSync(join(base, "t1"), link, type);
-        const batches = await startCollect(opts({ paths: link }));
+        const batches = await startCollect(fast({ paths: link }));
 
         rmSync(link);
         symlinkSync(join(base, "t2"), link, type);
@@ -1501,7 +1503,7 @@ for (const backend of WATCH_BACKENDS) {
       mkdirSync(root, { recursive: true });
       mkdirSync(join(base, "p-new", "root"), { recursive: true });
       writeFileSync(join(base, "p-new", "root", "b.txt"), "1");
-      const batches = await startCollect(opts({ paths: root }));
+      const batches = await startCollect(fast({ paths: root }));
 
       renameSync(join(base, "p"), join(base, "p-old"));
       renameSync(join(base, "p-new"), join(base, "p"));
@@ -1514,7 +1516,7 @@ for (const backend of WATCH_BACKENDS) {
       const base = freshDir();
       const root = join(base, "p", "root");
       mkdirSync(root, { recursive: true });
-      const batches = await startCollect(opts({ paths: root, directories: true }));
+      const batches = await startCollect(fast({ paths: root, directories: true }));
 
       rmSync(join(base, "p"), { recursive: true }); // the root folder's own delete is all there is
       await waitFor(() => has(batches, root, "delete")).catch(() => {}); // within the presence check's 500 ms
@@ -1646,7 +1648,7 @@ for (const backend of WATCH_BACKENDS) {
         const file = join(base, "p", "r", "a.txt");
         mkdirSync(dirname(file), { recursive: true });
         writeFileSync(file, "1");
-        const batches = await startCollect(opts(mode === "files" ? { files: [file] } : { paths: dirname(file) }));
+        const batches = await startCollect(fast(mode === "files" ? { files: [file] } : { paths: dirname(file) }));
 
         renameSync(join(base, "p"), join(base, "away"));
         writeFileSync(join(base, "away", "r", "a.txt"), "22");
