@@ -574,18 +574,20 @@ export interface WriteFileAtomicOptions {
 export interface FileValueCacheOptions {
   /**
    * Most files whose value is held; past it the one asked longest ago is dropped. Give more than one pass asks for:
-   * a pass over more files than this finds none of them kept the next time. Default: 10,000.
+   * a pass over more files than this finds none of them kept the next time. With `disk`, give twice what one run asks
+   * for: at just the count, one new file can make the whole pass compute again. Default: 10,000.
    */
   readonly maxFiles?: number | undefined;
 
   /**
    * Where the values are kept between runs. The file is read once, by the constructor, and written by
-   * {@link FileValueCache.saveSync} alone. One that is missing, cut, damaged, or of another version is read as empty.
+   * {@link FileValueCache.saveSync} alone. One that is missing, cut, not JSON, of another format or version, or with a
+   * malformed row is read as empty. A letter altered inside a value is not noticed.
    * Default: they are held in memory alone.
    */
   readonly disk?:
     | {
-        /** The file, this cache's alone. */
+        /** The file, this cache's alone. A relative path is resolved once, by the constructor. */
         readonly file: string;
         /**
          * What the values depend on beside their files, such as a hash of the code that computes them: those saved

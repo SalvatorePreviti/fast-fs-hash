@@ -120,7 +120,7 @@ describe.each(["get", "getSync"] as const)("FileValueCache.%s", (method) => {
     await ask(cache, file, read);
     await ask(cache, file, read);
     expect(read).toHaveBeenCalledTimes(2);
-    clock.mockReturnValue(ahead * 1000 + 3100);
+    clock.mockReturnValue(ahead * 1000 + 3000);
     await ask(cache, file, read);
     await ask(cache, file, read);
     expect(read).toHaveBeenCalledTimes(3);
@@ -319,7 +319,8 @@ describe("FileValueCache kept on disk", () => {
   it("does not save the value of a file changed too near its get to trust", () => {
     const [young, old] = [fileOf("young"), fileOf("old")];
     const disk = place();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(statSync(young).ctimeMs + 10_000);
+    const { mtimeMs, ctimeMs } = statSync(old);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Math.max(mtimeMs, ctimeMs) + 50); // just old enough
     onTestFinished(() => void vi.restoreAllMocks());
     const cache = open(disk);
     cache.getSync(old, reader());
@@ -330,12 +331,20 @@ describe("FileValueCache kept on disk", () => {
     expect(computed(disk, [young, old])).toEqual([young]);
   });
 
+  /** `saved` with a row more at its end, made of its first. */
+  function withRow(saved: string, make: (row: unknown[]) => unknown): string {
+    const [format, version, rows] = JSON.parse(saved) as [number, string, unknown[][]];
+    return JSON.stringify([format, version, [...rows, make(rows[0]!)]]);
+  }
+
   it.each<[string, (saved: string) => string]>([
     ["empty", () => ""],
     ["cut", (saved) => saved.slice(0, -1)],
     ["with zeros where its end was", (saved) => saved.slice(0, 40) + "\0".repeat(saved.length - 40)],
     ["no list", () => "null"],
-    ["of rows that are none", (saved) => JSON.stringify([...(JSON.parse(saved) as unknown[]).slice(0, 2), [null]])],
+    ["with a row that is none after a good one", (saved) => withRow(saved, () => null)],
+    ["with a row cut short after a good one", (saved) => withRow(saved, (row) => ["other", ...row.slice(1, 5)])],
+    ["with a row that is a text", (saved) => withRow(saved, () => "sixsix")],
     ["of a newer format", (saved) => JSON.stringify([2, ...(JSON.parse(saved) as unknown[]).slice(1)])],
   ])("reads a file %s as empty, and saves over it", (_name, damage) => {
     const file = fileOf("one");
@@ -404,6 +413,62 @@ describe("FileValueCache kept on disk", () => {
     cache.saveSync();
     expect(computed(disk, [a, b, c])).toEqual([]);
     expect(computed(disk, [c, a, b], "1", 2)).toEqual([b]);
+  });
+
+  it("drops by the order of the last save: a run that kept nothing new does not save its own", () => {
+    const [a, b, c] = [fileOf("a"), fileOf("b"), fileOf("c")];
+    const disk = place();
+    later();
+    save(disk, [a, b]);
+    save(disk, [a]);
+    expect(computed(disk, [c, b, a], "1", 2)).toEqual([c, a]);
+  });
+
+  it("throws JSON's error for a value it refuses, the file as it was and the value held", () => {
+    const [a, b] = [fileOf("a"), fileOf("b")];
+    const disk = place();
+    later();
+    save(disk, [a]);
+    const before = readFileSync(disk, "utf8");
+    const cache = open<bigint | string>(disk);
+    cache.getSync(b, () => 1n);
+    expect(() => cache.saveSync()).toThrow(TypeError);
+    expect(() => cache.saveSync()).toThrow(TypeError);
+    expect(readFileSync(disk, "utf8")).toBe(before);
+    expect(cache.getSync(b, () => "again")).toBe(1n);
+  });
+
+  it("saves to the file and version it was made with, whatever becomes of the options", () => {
+    const [a, b] = [fileOf("a"), fileOf("b")];
+    const [one, two] = [place(), place()];
+    later();
+    const disk = { file: one, version: "1" };
+    const first = new FileValueCache<string>({ disk });
+    disk.file = two;
+    disk.version = "2";
+    const second = new FileValueCache<string>({ disk });
+    first.getSync(a, reader());
+    second.getSync(b, reader());
+    second.saveSync();
+    first.saveSync();
+    expect(computed(one, [a, b], "1")).toEqual([b]);
+    expect(computed(two, [a, b], "2")).toEqual([a]);
+  });
+
+  it("saves to the file it read after the process changed folder", () => {
+    const file = fileOf("one");
+    const disk = place();
+    const elsewhere = path.dirname(place());
+    const cwd = process.cwd();
+    onTestFinished(() => process.chdir(cwd)); // forks pool: this file's process alone
+    later();
+    process.chdir(path.dirname(disk));
+    const cache = open(path.basename(disk));
+    process.chdir(elsewhere);
+    cache.getSync(file, reader());
+    cache.saveSync();
+    expect(readdirSync(elsewhere)).toEqual([]);
+    expect(computed(disk, [file])).toEqual([]);
   });
 
   it("holds the last of two saves, whole", () => {

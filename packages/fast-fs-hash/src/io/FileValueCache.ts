@@ -5,6 +5,7 @@
  */
 
 import { readFileSync, stat, statSync, type Stats } from "node:fs";
+import { resolve as absolutePath } from "node:path";
 
 import type { FileValueCacheOptions } from "../core/public-types";
 import { writeFileAtomicSync } from "./files";
@@ -101,9 +102,12 @@ export class FileValueCache<T> {
   public constructor(options?: FileValueCacheOptions) {
     this.#maxFiles = options?.maxFiles ?? 10_000;
     const disk = options?.disk;
-    this.#disk = disk;
     if (disk !== undefined) {
-      this.#read(disk.file, disk.version);
+      // Its own copy, the file made absolute: the save goes where the read did, whatever changes meanwhile.
+      const file = absolutePath(disk.file);
+      const version = disk.version;
+      this.#disk = { file, version };
+      this.#read(file, version);
     }
   }
 
@@ -181,8 +185,8 @@ export class FileValueCache<T> {
 
   /**
    * Writes all the values held to `disk.file`, those read from it and not asked for since included. Does nothing
-   * without `disk`, or when no value was kept since the file was read or saved. Nothing else saves, nor does the
-   * process's exit.
+   * without `disk`, or when no value was kept since the file was read or saved: the order the files were asked in is
+   * saved with a new value alone. Nothing else saves, nor does the process's exit.
    *
    * The file is replaced whole, its folders made: of two processes that save, the last one's values stay. Throws the
    * system's error when it cannot be written, and JSON's for a value it cannot hold; the values stay held.
@@ -208,12 +212,17 @@ export class FileValueCache<T> {
     try {
       const [format, savedVersion, rows] = JSON.parse(readFileSync(file, "utf8")) as [number, string, SavedRow<T>[]];
       if (format === FORMAT && savedVersion === version) {
-        for (const [path, size, mtimeMs, ctimeMs, ino, value] of rows) {
+        for (const row of rows) {
+          if (!Array.isArray(row) || row.length !== 6) {
+            throw new TypeError("malformed row");
+          }
+          const [path, size, mtimeMs, ctimeMs, ino, value] = row;
           this.#keep(path, { size, mtimeMs, ctimeMs, ino }, value);
         }
       }
     } catch {
-      // None yet, cut or damaged: its values are computed again.
+      // None yet, not JSON, or with a malformed row: every value is computed again.
+      this.#kept.clear();
     }
     this.#unsaved = false;
   }
