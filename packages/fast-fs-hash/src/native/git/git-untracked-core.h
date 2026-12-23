@@ -732,7 +732,7 @@ namespace fast_fs_hash {
     using Crew = WalkCrew<GitFullFolders, Task, 5>;
     static constexpr uint32_t FILES_AT_ONCE = 256;
     static constexpr uint32_t FOLDERS_AT_ONCE = 512;
-    // To open a folder costs less than to ask for more files: 1.5x the time at 64 a folder, 0.6x at 128 (APFS)
+    // To open a folder costs less than to ask for more files: about the same at 64 a folder, 0.6x at 128 (APFS)
     static constexpr uint32_t FILES_MOST = 64;
 
     /** Queues all there is to ask. The newest is done first: of a folder with another number of names no file is asked.

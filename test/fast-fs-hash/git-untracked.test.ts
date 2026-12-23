@@ -290,6 +290,7 @@ describe("GitRepository.untracked", () => {
     "file added": (at) => writeFileSync(join(at, "new"), ""),
     "file renamed": (at) => renameSync(join(at, "x"), join(at, "z")),
     "file renamed in case": (at) => renameSync(join(at, "x"), join(at, "X")),
+    "file renamed in a case git does not fold": (at) => renameSync(join(at, "é"), join(at, "É")),
     "folder renamed": (at) => renameSync(join(at, "in"), join(at, "out")),
     "folder renamed in case": (at) => renameSync(join(at, "in"), join(at, "IN")),
     "ignored for a file": (at) => renameSync(join(at, "x"), join(at, "x.log")),
@@ -329,7 +330,7 @@ describe("GitRepository.untracked", () => {
     for (const name of Object.keys(changes)) {
       const at = join(top, "w", name);
       mkdirSync(join(at, "in", "deep"), { recursive: true });
-      for (const file of ["x", "y", "in/f", "in/deep/f"]) {
+      for (const file of ["x", "y", "é", "in/f", "in/deep/f"]) {
         writeFileSync(join(at, file), "");
       }
       for (let i = 0; name === "of many files" && i < 100; ++i) {
