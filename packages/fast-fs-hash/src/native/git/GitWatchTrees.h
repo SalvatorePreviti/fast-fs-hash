@@ -94,6 +94,13 @@ namespace fast_fs_hash {
       return it != this->tops_.end() && !it->second.at.empty() && !it->second.top.empty() ? &it->second : nullptr;
     }
 
+    /** Whether an answer held is the work tree `top`. */
+    bool names(const std::string & top) const {
+      return std::ranges::any_of(this->tops_, [&top](const auto & kv) {
+        return kv.second.top == top;
+      });
+    }
+
     /** The roots links lead to `folder` or below it, added to `roots`. */
     void linkedBelow(const std::string & folder, std::vector<std::string> & roots) const {
       for (const auto & [root, found] : this->tops_) {
@@ -234,12 +241,13 @@ namespace fast_fs_hash {
           break;
         }
       }
-      if (way.top.empty() && !way.linked && !chain.empty() && !bound.knows(chain.back().size())) {
-        way.linked = git_real_folder_(root) != root;  // one question for them all
+      const bool asked = way.top.empty() && !way.linked && !chain.empty() && !bound.knows(chain.back().size());
+      if (asked) {
+        way.linked = git_real_folder_(root) != root;  // one question, which answers for them all
       }
       for (; !chain.empty(); chain.pop_back()) {
         const size_t length = chain.back().size();
-        way.linked = way.linked || (length > way.top.size() && bound.isLink(length));
+        way.linked = way.linked || (!asked && length > way.top.size() && bound.isLink(length));
         walked.emplace(chain.back(), way);
       }
       return way;
@@ -268,7 +276,7 @@ namespace fast_fs_hash {
       // backends' events tell a `.git` gone, and a watcher reading none needs the root check's.
       const GitRootTrees::Held moved = this->rootTops_.moved(held);
       const std::scoped_lock lk(this->mu_);
-      if (this->applyMovedLocked_(moved)) [[unlikely]] {
+      if (this->applyMovedLocked_(moved, roots)) [[unlikely]] {
         this->id_.store(nextId_(), std::memory_order_release);
       }
       return this->rootTops_.tops(roots);
@@ -632,7 +640,7 @@ namespace fast_fs_hash {
         return false;
       }
       const std::scoped_lock lk(this->mu_);
-      bool any = this->applyMovedLocked_(moved);
+      bool any = this->applyMovedLocked_(moved, treeRoots);
       for (const Check * check : changed) {
         if (check->kind == Kind::EXCLUDES) {
           if (const auto it = this->shared_.find(check->path); it != this->shared_.end()) {
@@ -839,8 +847,9 @@ namespace fast_fs_hash {
       }
     }
 
-    /** The one writer of `isTop`: a change drops what the top's git directory gave and renews `id()`. Whether the
-     *  backends' view changed: a known state, or a top a lookup (`lazy`) found before any backend saw it. */
+    /** The one writer of `isTop` but for a top let go of (applyMovedLocked_): a change drops what the top's git
+     * directory gave and renews `id()`. Whether the backends' view changed: a known state, or a top a lookup (`lazy`)
+     * found before any backend saw it. */
     bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false) {
       const int8_t was = state.isTop;
       const bool unseen = state.topUnseen;
@@ -993,13 +1002,28 @@ namespace fast_fs_hash {
     }
 
     /** Forget each of `moved` still held as it was, noted as a `.git` flip: its files changed work tree, judged again
-     *  (takeMovedTops). Whether any was. */
-    bool applyMovedLocked_(const GitRootTrees::Held & moved) {
+     *  (takeMovedTops). What its folders say goes too, read where a link led it, and so does a top only links led to:
+     *  no answer held names it and none of `roots`, the watched ones, covers it. Whether any was. */
+    bool applyMovedLocked_(const GitRootTrees::Held & moved, const std::vector<std::string> & roots) {
       bool any = false;
       for (const auto & [root, found] : moved) {
         if (this->rootTops_.forget(root, found)) {
+          this->dropTree_(root);
           this->noteMoved_(root);
           any = true;
+        }
+      }
+      for (const auto & [root, found] : moved) {
+        const std::string & top = found.top;
+        if (
+          !found.at.empty() && this->tops_.contains(top) && !this->rootTops_.names(top) &&
+          std::ranges::none_of(roots, [&top](const std::string & watched) {
+            return watch_root_covers(watched, top);
+          })
+        ) {
+          this->dropTree_(top);  // the folders between it and the root too: nothing checks them any more
+          this->folderAt_(top).isTop = -1;
+          this->tops_.erase(top);
         }
       }
       return any;

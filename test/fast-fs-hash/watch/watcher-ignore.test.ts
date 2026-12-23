@@ -1,4 +1,14 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
@@ -1904,6 +1914,7 @@ for (const backend of WATCH_BACKENDS) {
           await step(() => renameSync(join(dir, "was"), join(dir, ".git"))),
           await step(() => leadTo("lib")),
           await step(() => leadTo("gen")),
+          await step(() => files(dir, { "lib/.gitignore": "app/a.txt\n" })), // while the link leads elsewhere
           await step(() => leadTo("lib")),
           await step(() => files(dir, { "lib/app/c.txt": "1" })),
         ];
@@ -1915,9 +1926,49 @@ for (const backend of WATCH_BACKENDS) {
           { events: ["delete app/a.txt", "delete app/b.txt"], ignored: ["a.txt", "b.txt"] },
           { events: ["create app/a.txt"], ignored: ["b.txt"] },
           { events: ["delete app/a.txt"], ignored: ["a.txt", "b.txt"] },
-          { events: ["create app/a.txt"], ignored: ["b.txt"] },
-          { events: ["create app/c.txt"], ignored: ["b.txt"] },
+          { events: [], ignored: ["a.txt", "b.txt"] },
+          { events: ["create app/b.txt"], ignored: ["a.txt"] },
+          { events: ["create app/c.txt"], ignored: ["a.txt"] },
         ]);
+      },
+    );
+
+    it.skipIf(WINDOWS).each([
+      { also: "no other root", others: [], read: [false, false, true] },
+      { also: "another link into the first", others: ["links/kept"], read: [true, false, true] },
+      { also: "a root holding the first", others: ["one"], read: [true, false, true] },
+    ])(
+      "reads the config of a repository no more once the link into it leads elsewhere, but where a root needs it: $also",
+      async ({ others, read }) => {
+        const dir = freshDir(); // in no repository
+        const names = ["one", "two", "three"];
+        files(dir, Object.fromEntries(names.map((name) => [`${name}/.git/config`, ""])));
+        files(dir, Object.fromEntries(names.map((name) => [`${name}/pkg/a.txt`, "1"])));
+        files(dir, { "links/": "" });
+        const root = join(dir, "links", "cur");
+        symlinkSync(join(dir, "one", "pkg"), root);
+        symlinkSync(join(dir, "one", "pkg"), join(dir, "links", "kept"));
+        await startCollect(opts({ paths: [root, ...others.map((name) => join(dir, name))], gitignore: true }));
+        for (const name of ["two", "three"]) {
+          rmSync(root);
+          symlinkSync(join(dir, name, "pkg"), root);
+          await watchers[0].flush();
+        }
+
+        // Read again once changed: the time of its last access tells
+        const configs = names.map((name) => join(dir, name, ".git", "config"));
+        const control = join(dir, "control");
+        for (const path of [...configs, control]) {
+          writeFileSync(path, "# changed\n");
+          utimesSync(path, 1, 2); // the read before the write: APFS moves it at a read only then
+        }
+        const accessed = (path: string) => statSync(path).atimeMs !== 1000;
+        await watchers[0].flush();
+        const answers = configs.map(accessed);
+
+        readFileSync(control);
+        expect(accessed(control)).toBe(true); // else this disk keeps no access times
+        expect(answers).toEqual(read);
       },
     );
 
