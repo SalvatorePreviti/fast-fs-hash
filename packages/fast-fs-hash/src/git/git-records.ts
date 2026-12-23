@@ -17,6 +17,7 @@ import type {
   GitLogRecord,
   GitMovedLines,
   GitRef,
+  GitSearchLine,
   GitWorktree,
 } from "./git-types";
 
@@ -74,6 +75,27 @@ export function refListOf(text: string | Buffer | null): GitRef[] | null {
     return null;
   }
   return (typeof text === "string" ? text.split("\n").slice(0, -1) : recordsOf(text, "\n", "utf8")).map(refOf);
+}
+
+/** The lines of searchLines()' bytes. A name may hold a `\n`, a line's text none: what has no NUL is a name's part. */
+export function searchLinesOf(bytes: Buffer | null): GitSearchLine[] | null {
+  if (bytes === null) {
+    return null;
+  }
+  const lines: GitSearchLine[] = [];
+  let name = "";
+  for (const part of recordsOf(bytes, "\n", "utf8")) {
+    const named = part.indexOf("\0");
+    if (named < 0) {
+      name += `${part}\n`;
+      continue;
+    }
+    const numbered = part.indexOf("\0", named + 1);
+    const path = name + part.slice(0, named);
+    lines.push({ path, line: Number(part.slice(named + 1, numbered)), text: part.slice(numbered + 1) });
+    name = "";
+  }
+  return lines;
 }
 
 /** As refsOf, of worktrees(). */
