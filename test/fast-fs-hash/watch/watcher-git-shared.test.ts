@@ -755,7 +755,10 @@ describe("the memory a Watcher tells JS of", () => {
     expect(first.isIgnoredSync([`${dir}/f`])).toEqual([false]);
     const before = await external();
     for (const ms of moments) {
-      await during(dir, ms, () => first.clear());
+      await during(dir, ms, () => {
+        first.clear();
+        first.isIgnoredSync([`${dir}/f`]); // holds the tree's records again, as clear() let go of them
+      });
       near(await external(), before, `cleared after ${ms} ms`);
     }
   });
