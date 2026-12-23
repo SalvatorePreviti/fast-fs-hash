@@ -1878,7 +1878,12 @@ for (const backend of WATCH_BACKENDS) {
         const plain = freshDir(); // in no repository
         files(dir, { ".git/": "", "pkg/.gitignore": "app/a.txt\n", "pkg/app/a.txt": "1", "pkg/app/b.txt": "1" });
         files(dir, { "lib/app/a.txt": "1", "lib/.gitignore": "app/b.txt\n", "lib/app/b.txt": "1" });
+        files(dir, { "gen/app/.gitignore": "*\n", "gen/app/g.txt": "1" }); // it ignores itself: no event tells of it
         const root = join(plain, "app");
+        const leadTo = (name: string) => {
+          rmSync(root);
+          symlinkSync(join(dir, name, "app"), root);
+        };
         symlinkSync(join(dir, "pkg", "app"), root);
         const batches = await startCollect(opts({ paths: both ? [root, dir] : root, gitignore: true }));
         const step = async (change: () => void) => {
@@ -1897,10 +1902,10 @@ for (const backend of WATCH_BACKENDS) {
           await step(() => files(dir, { ".gitignore": "pkg/app/a.txt\n" })),
           await step(() => renameSync(join(dir, ".git"), join(dir, "was"))),
           await step(() => renameSync(join(dir, "was"), join(dir, ".git"))),
-          await step(() => {
-            rmSync(root);
-            symlinkSync(join(dir, "lib", "app"), root);
-          }),
+          await step(() => leadTo("lib")),
+          await step(() => leadTo("gen")),
+          await step(() => leadTo("lib")),
+          await step(() => files(dir, { "lib/app/c.txt": "1" })),
         ];
 
         expect(steps).toEqual([
@@ -1909,6 +1914,9 @@ for (const backend of WATCH_BACKENDS) {
           { events: ["create app/a.txt", "create app/b.txt"], ignored: [] },
           { events: ["delete app/a.txt", "delete app/b.txt"], ignored: ["a.txt", "b.txt"] },
           { events: ["create app/a.txt"], ignored: ["b.txt"] },
+          { events: ["delete app/a.txt"], ignored: ["a.txt", "b.txt"] },
+          { events: ["create app/a.txt"], ignored: ["b.txt"] },
+          { events: ["create app/c.txt"], ignored: ["b.txt"] },
         ]);
       },
     );
