@@ -1838,8 +1838,9 @@ if (await filesEqual("output.bin", "expected.bin")) {
 ## Values Kept per File
 
 `FileValueCache` keeps a value derived from a file (a parse, an id, a line map) and computes it again only when the
-file's size, mtime, ctime or inode changes. A kept value costs one `stat`. The values are held in memory, and between
-runs in a file when you name one.
+file's size, mtime, ctime or inode changes. A kept value costs one `stat`, or none when
+the caller gives the `Stats` it has just asked for as a third argument. The values are held in memory, and between runs
+in a file when you name one.
 
 ```ts
 import { readFileSync } from "node:fs";

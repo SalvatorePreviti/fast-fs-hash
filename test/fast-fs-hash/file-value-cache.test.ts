@@ -60,6 +60,31 @@ describe.each(["get", "getSync"] as const)("FileValueCache.%s", (method) => {
     expect(read.mock.calls).toEqual([[file]]);
   });
 
+  it("takes the caller's Stats in place of its own", async () => {
+    const file = fileOf("one");
+    const stats = statSync(file);
+    const cache = new FileValueCache<string>();
+    const read = reader();
+    later();
+    expect(await cache[method](file, read, stats)).toBe("one");
+    expect(await ask(cache, file, read)).toBe("one"); // the same stamp as its own
+    rmSync(file);
+    expect(await cache[method](file, read, stats)).toBe("one");
+    expect(read).toHaveBeenCalledTimes(1);
+    writeFileSync(file, "three");
+    expect(await cache[method](file, read, statSync(file))).toBe("three");
+  });
+
+  it("does not keep a value under the Stats of a folder", async () => {
+    const file = fileOf("one");
+    const cache = new FileValueCache<string>();
+    const read = reader();
+    later();
+    await cache[method](file, read, statSync(ROOT));
+    await cache[method](file, read, statSync(ROOT));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps undefined as any value", async () => {
     const file = fileOf("one");
     const cache = new FileValueCache<undefined>();

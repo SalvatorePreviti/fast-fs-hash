@@ -39,8 +39,8 @@ interface Asking<T> {
 }
 
 /**
- * The stamp of a file whose stat was asked at `askedMs`, null when it proves nothing: not a regular file, or one
- * changed so near `askedMs` that a later write may keep the same times (the ticks of native/io/file-stamp.h).
+ * The stamp of a file whose stat was asked at `askedMs` or before, null when it proves nothing: not a regular file, or
+ * one changed so near `askedMs` that a later write may keep the same times (the ticks of native/io/file-stamp.h).
  */
 function stampOf(stats: Stats | undefined, askedMs: number): FileStamp | null {
   if (!stats?.isFile()) {
@@ -112,7 +112,7 @@ export class FileValueCache<T> {
   }
 
   /**
-   * The value kept for `path`, else what `compute` makes of it. Costs one stat when kept.
+   * The value kept for `path`, else what `compute` makes of it. Costs one stat when kept, none with `stats`.
    *
    * Calls made at once share one `compute`; one made after the file changed starts its own. When `compute` fails, those
    * sharing it get its error and nothing is kept. For a path with no file there, `compute` still runs, and decides what
@@ -121,8 +121,10 @@ export class FileValueCache<T> {
    * `compute` must not wait for a `get` that waits for it, as following a cycle of imports would: neither would end.
    * @param path The file, a link followed. Kept by its spelling: two spellings of one file are computed twice.
    * @param compute Reads the file and makes the value. It must read it itself, not use bytes read before the call.
+   * @param stats The file's, a link followed, where the caller has just asked for them: a kept value then costs no
+   * stat. With ones older than a change to the file, the value given may be from before it.
    */
-  public async get(path: string, compute: (path: string) => T | Promise<T>): Promise<T> {
+  public async get(path: string, compute: (path: string) => T | Promise<T>, stats?: Stats): Promise<T> {
     const asked = ++this.#order;
     let asking = this.#asking.get(path);
     if (asking === undefined) {
@@ -131,7 +133,7 @@ export class FileValueCache<T> {
     ++asking.calls;
     try {
       const askedMs = Date.now();
-      const stamp = stampOf(await statOf(path), askedMs);
+      const stamp = stampOf(stats ?? (await statOf(path)), askedMs);
       const kept = this.#find(path, stamp);
       if (kept !== undefined) {
         return kept.value;
@@ -160,16 +162,19 @@ export class FileValueCache<T> {
    * it runs its own.
    * @param path The file, as {@link get} takes it.
    * @param compute Reads the file and makes the value, which is not a promise.
+   * @param stats As {@link get} takes them.
    */
-  public getSync(path: string, compute: (path: string) => T): T {
+  public getSync(path: string, compute: (path: string) => T, stats?: Stats): T {
     const askedMs = Date.now();
-    let stats: Stats | undefined;
-    try {
-      stats = statSync(path, { throwIfNoEntry: false });
-    } catch {
-      // Not to be seen: compute says why.
+    let found = stats;
+    if (found === undefined) {
+      try {
+        found = statSync(path, { throwIfNoEntry: false });
+      } catch {
+        // Not to be seen: compute says why.
+      }
     }
-    const stamp = stampOf(stats, askedMs);
+    const stamp = stampOf(found, askedMs);
     const kept = this.#find(path, stamp);
     if (kept !== undefined) {
       return kept.value;
