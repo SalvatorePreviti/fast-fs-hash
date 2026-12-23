@@ -1499,7 +1499,8 @@ export class GitRepository {
    * `null` is for git to do: nothing was changed. It is the answer for a file to write whose `filter` attribute names
    * one the config has, `core.fileMode` or `core.symlinks` false, `core.ignoreStat`, `index.maxPathLen`, a sparse
    * checkout, a hook `post-index-change`, a submodule, or a folder holding one, that becomes a file, any under
-   * `submodule.recurse`, a replaced object, one gone that a partial clone may fetch, a repository inside a folder to
+   * `submodule.recurse`, a changed file marked assume-unchanged or skip-worktree that is to become another or to go
+   * (git refuses it), a replaced object, one gone that a partial clone may fetch, a repository inside a folder to
    * write in, and names git refuses or that may be one file on disk (on macOS any name that is not ASCII); where
    * `root` is below the work tree's top, or not the top the config names; and on Windows.
    *
