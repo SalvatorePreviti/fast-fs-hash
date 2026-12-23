@@ -1067,6 +1067,7 @@ function every(repository: GitRepository, dir: string, id: string, n: number): P
       repository.log(),
       repository.logRecords(),
       repository.mergedInto("HEAD"),
+      repository.refsContaining("HEAD"),
     ]).flat(),
   );
 }
@@ -1125,6 +1126,7 @@ describe("GitRepository: calls at once", () => {
       repository.logSync(),
       repository.logRecordsSync(),
       repository.mergedIntoSync("HEAD"),
+      repository.refsContainingSync("HEAD"),
     ]).toEqual(await every(repository, dir, id, 1));
   });
 
