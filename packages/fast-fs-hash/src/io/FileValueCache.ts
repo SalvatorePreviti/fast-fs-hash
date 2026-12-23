@@ -17,8 +17,8 @@ interface Kept<T> {
 }
 
 interface Run<T> {
-  /** The file's as it started; null once it ended, too. */
-  stamp: FileStamp | null;
+  /** The file's as it started. */
+  readonly stamp: FileStamp | null;
   /** Its place in the order of calls and runs. */
   readonly started: number;
   readonly value: Promise<T>;
@@ -122,15 +122,11 @@ export class FileValueCache<T> {
       }
       const run: Run<T> = { stamp, started: ++this.#order, value: Promise.resolve(path).then(compute) };
       asking.run = run;
-      try {
-        const value = await run.value;
-        if (asking.run === run) {
-          this.#keep(path, stamp, value);
-        }
-        return value;
-      } finally {
-        run.stamp = null;
+      const value = await run.value;
+      if (asking.run === run) {
+        this.#keep(path, stamp, value);
       }
+      return value;
     } finally {
       if (--asking.calls === 0) {
         this.#asking.delete(path);
@@ -158,6 +154,10 @@ export class FileValueCache<T> {
       return kept.value;
     }
     const value = compute(path);
+    const asking = this.#asking.get(path);
+    if (asking !== undefined) {
+      asking.run = null; // begun before: it would replace this value by an older one
+    }
     this.#keep(path, stamp, value);
     return value;
   }
@@ -180,7 +180,6 @@ export class FileValueCache<T> {
     if (stamp === null) {
       return;
     }
-    this.#kept.delete(path);
     this.#kept.set(path, { stamp, value });
     // So written, a NaN bound keeps nothing rather than everything.
     if (!(this.#kept.size <= this.#maxFiles)) {

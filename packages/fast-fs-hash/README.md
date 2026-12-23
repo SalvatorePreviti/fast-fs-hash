@@ -1829,7 +1829,8 @@ const same = configs.getSync("app.json", (path) => JSON.parse(readFileSync(path,
 
 - Use one cache per kind of value: a path has one value, whichever `compute` made it.
 - Calls of `get` made at once share one `compute`. One made after the file changed starts its own.
-- A `compute` that throws or rejects keeps nothing. A value whose file changed while it was computed is not given again.
+- A `compute` that throws or rejects keeps nothing. A value whose file changed while it was computed is not given again
+  (a link, or a folder above, led elsewhere and back meanwhile is not noticed).
 - A file changed within the last 50 ms (3 s on a volume with whole-second times), or whose time is ahead of the clock,
   could change again and keep its stat: its value is returned, not kept.
 - For a missing file `compute` still runs, and may throw or return what stands for "none"; that is not kept.

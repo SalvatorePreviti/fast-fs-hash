@@ -139,16 +139,19 @@ describe.each(["get", "getSync"] as const)("FileValueCache.%s", (method) => {
     expect(await ask(cache, file, reader())).toBe("one");
   });
 
-  it("leaves a missing file, and a folder, to compute and keeps neither", async () => {
-    const cache = new FileValueCache<string | null>();
+  it("leaves a missing file, a folder, and a path node refuses to compute and keeps none", async () => {
+    const cache = new FileValueCache<string | null>({ maxFiles: 1 });
     const none = vi.fn(() => null);
+    const file = fileOf("one");
     later();
-    for (const at of [path.join(ROOT, "missing"), ROOT]) {
+    expect(await ask(cache, file, reader())).toBe("one");
+    for (const at of [path.join(ROOT, "missing"), ROOT, "\0virtual"]) {
       none.mockClear();
       expect(await ask(cache, at, none)).toBeNull();
       expect(await ask(cache, at, none)).toBeNull();
       expect(none).toHaveBeenCalledTimes(2);
     }
+    expect(await ask(cache, file, none)).toBe("one"); // none took its place
   });
 
   it("drops the file asked longest ago past maxFiles", async () => {
@@ -215,6 +218,20 @@ describe("FileValueCache.get, several at once", () => {
     finish();
     expect(await value).toBe("one");
     expect(await cache.get(file, reader())).toBe("two");
+  });
+
+  it("keeps what getSync computed after a write, though a get begun before it ends later", async () => {
+    const file = fileOf("one");
+    const cache = new FileValueCache<string>();
+    const read = reader();
+    later();
+    const { value, finish } = await underWay(cache, file);
+    writeFileSync(file, "two");
+    expect(cache.getSync(file, read)).toBe("two");
+    finish();
+    expect(await value).toBe("one");
+    expect(cache.getSync(file, read)).toBe("two");
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("gives a failure to all who share it, and computes again after", async () => {
