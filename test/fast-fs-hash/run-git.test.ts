@@ -1,10 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
-import { describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { chooseGit } from "./_chosen-git";
 import type { GitRun } from "./_run-git";
-import { askGit, askGitSync, GitKilled, readGit, runGit } from "./_run-git";
+import { askGit, askGitSync, GIT, GitKilled, readGit, runGit } from "./_run-git";
+import { tmpRoot } from "./_tmp-root";
 
 const DIR = import.meta.dirname;
 const isWindows = process.platform === "win32";
@@ -76,5 +80,46 @@ describe.each([
     expect(() => run(DIR, ["rev-parse", "HEAD"], { env })).toThrow(
       `rev-parse HEAD in ${DIR}: exit 128: fatal: not a git repository: '/gone'`,
     );
+  });
+});
+
+describe.skipIf(isWindows)("chooseGit", () => {
+  const root = tmpRoot("chosen-git");
+  const program = (name: string) => {
+    const [folder, path] = [join(root, name), join(root, name, "git")];
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path, `#!/bin/sh\necho "${name} $GIT_EXEC_PATH"\n`);
+    chmodSync(path, 0o755);
+    return path;
+  };
+  const says = (env: NodeJS.ProcessEnv) => askGitSync(DIR, ["version"], { env }).out.toString();
+  let env: NodeJS.ProcessEnv;
+
+  beforeAll(() => {
+    program("one");
+    env = { PATH: `${join(root, "one")}:/usr/bin:/bin`, GIT_EXEC_PATH: "/helpers" };
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("puts the git FFH_GIT names before PATH's, without the helpers of another, and else changes nothing", () => {
+    const [unset, empty, chosen] = [{ ...env }, { ...env, FFH_GIT: "" }, { ...env, FFH_GIT: program("two") }];
+    [unset, empty, chosen].forEach(chooseGit);
+
+    expect([unset, empty, chosen].map(says)).toEqual(["one /helpers\n", "one /helpers\n", "two \n"]);
+  });
+
+  it("throws where FFH_GIT names no program called git", () => {
+    mkdirSync(join(root, "folder/git"), { recursive: true });
+    mkdirSync(join(root, "plain"));
+    writeFileSync(join(root, "plain/git"), "");
+    for (const name of ["gone/git", "folder/git", "plain/git"]) {
+      const path = join(root, name);
+      expect(() => chooseGit({ ...env, FFH_GIT: path }), name).toThrow(`FFH_GIT names no program called git: ${path}`);
+    }
+    expect(() => chooseGit({ ...env, FFH_GIT: "/bin/sh" })).toThrow("no program called git: /bin/sh");
+  });
+
+  it.runIf(process.env["FFH_GIT"])("is what this run's git was chosen by", () => {
+    expect(GIT).toBe(resolve(process.env["FFH_GIT"]!));
   });
 });
