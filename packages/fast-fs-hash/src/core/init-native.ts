@@ -839,8 +839,11 @@ export interface BindingExportNative {
   fileLockBlock(this: void, path: number, key: string, shared: boolean, ms: number, nothing: () => void): number;
   /** Two keys of one slot are one lock. */
   fileLockSlot(this: void, key: string): number;
-  /** The holder's pid, its negative when this thread is the holder; 0 when none is or the system cannot tell. */
-  fileLockHolder(this: void, path: number, key: string): number;
+  /**
+   * The holder's pid, its negative when this thread is the holder; 0 when none is or the system cannot tell. `anew`:
+   * the file its path names now is opened first where it is not open yet, never made; without, after a take.
+   */
+  fileLockHolder(this: void, path: number, key: string, anew: boolean): number;
   fileLockRelease(this: void, token: number): void;
   poolTrim(this: void): void;
   lz4CompressBlock(this: void, input: Uint8Array, offset?: number, length?: number): Buffer;

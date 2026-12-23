@@ -4,7 +4,8 @@
  * @module
  */
 
-import { resolve } from "node:path";
+import { statSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { getSystemErrorMap } from "node:util";
 
 import { binding } from "../core/init-native";
@@ -20,6 +21,13 @@ const {
   fileLockWait,
   fileLockWaitId,
 } = binding;
+
+/**
+ * What names a lock: any string, or a path, whose file need not exist and is never made. By `{ path }` it is one lock
+ * under every spelling of the path's folder (a link, a relative path), told by its device and inode numbers, which on a
+ * network disk differ between machines. The base name counts as written, though the disk may take `A` and `a` for one.
+ */
+export type LockKey = string | { readonly path: string };
 
 /** The longest a timer waits: a longer one would fire at once. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -74,15 +82,16 @@ export class FileLock {
   /** @internal */
   public constructor(
     path: string,
-    result: number,
+    result: number | NodeJS.ErrnoException,
     options?: FileLockOptions,
-    tokens: number | readonly number[] = result,
+    tokens: number | readonly number[] = typeof result === "number" ? result : 0,
   ) {
-    this.#state = result > 0 ? "held" : result === 0 ? "busy" : "unavailable";
-    this.error = result < 0 ? unavailable(path, result) : null;
+    const error = typeof result !== "number" ? result : result < 0 ? unavailable(path, result) : null;
+    this.#state = error !== null ? "unavailable" : result === 0 ? "busy" : "held";
+    this.error = error;
     this.#tokens = tokens;
     const maxHeldMs = options?.maxHeldMs;
-    if (result > 0 && maxHeldMs !== undefined && isLimit(maxHeldMs)) {
+    if (this.#state === "held" && maxHeldMs !== undefined && isLimit(maxHeldMs)) {
       this.#timer = setTimeout(() => this.#free("expired"), maxHeldMs).unref();
     }
   }
@@ -119,8 +128,7 @@ export class FileLock {
  * All locks live in one file, made at the first lock and then kept: taking one makes, opens and writes no file. The
  * system frees the locks of a process that ends, however it ends.
  *
- * - Callers share a lock when they give the same file and the same key. The key is any string; for a lock on a path,
- *   give its real path.
+ * - Callers share a lock when they give the same file and the same key: any string, or `{ path }` for a lock on a path.
  * - Never delete, move or replace the lock file, nor its folder, while a lock in it is held: who takes one after that
  *   takes it in a new file. So keep it out of folders that are swept, and on a local disk.
  * - A lock guards nothing by itself: a write needs no lock, and goes on working where none can be had.
@@ -156,8 +164,22 @@ export class LockFile {
   }
 
   /** Takes the lock if it is free now, without waiting. It is `"busy"` too while others of this process wait for it. */
-  public tryLock(key: string, options?: FileLockOptions): FileLock {
-    return new FileLock(this.path, fileLockTake(this.#path, key, options?.shared === true), options);
+  public tryLock(key: LockKey, options?: FileLockOptions): FileLock {
+    return new FileLock(this.path, this.#take(nameOf(key), options), options);
+  }
+
+  /**
+   * The pid of a process that has the lock now, one of them when it is shared: this process's own when any thread or
+   * `LockFile` of it has it. `null` when it is free, or when the lock file cannot be opened. It takes nothing, so
+   * nobody finds the lock busy for it, and makes no file. It may be another's by the time you read it.
+   *
+   * The pid is of the process that took the lock. A child given its open lock file (by `stdio`, or forked with no exec)
+   * keeps the lock when that process ends, and the pid told stays the first one's. A holder in a container is told by
+   * its pid in there.
+   */
+  public holder(key: LockKey): number | null {
+    const name = nameOf(key);
+    return typeof name === "string" ? this.#holder(name, true) : null;
   }
 
   /**
@@ -167,12 +189,13 @@ export class LockFile {
    *
    * Rejects only when `signal` aborts, when `onWait` throws, or for a key that is not a string.
    */
-  public async lock(key: string, options?: FileLockWaitOptions): Promise<FileLock> {
+  public async lock(key: LockKey, options?: FileLockWaitOptions): Promise<FileLock> {
     options?.signal?.throwIfAborted();
-    let result = fileLockTake(this.#path, key, options?.shared === true);
-    if (result === 0 && options?.timeoutMs !== 0) {
-      options?.onWait?.(this.#holder(key));
-      result = await this.#wait(key, options, options?.timeoutMs);
+    const name = nameOf(key);
+    let result = this.#take(name, options);
+    if (result === 0 && typeof name === "string" && options?.timeoutMs !== 0) {
+      options?.onWait?.(this.#holder(name));
+      result = await this.#wait(name, options, options?.timeoutMs);
     }
     return new FileLock(this.path, result, options);
   }
@@ -181,14 +204,14 @@ export class LockFile {
    * As {@link lock}, blocking this thread while it waits, and served before the waits of {@link lock} this thread began
    * earlier. A lock this thread has itself is `"busy"` at once, as nothing could free it meanwhile.
    */
-  public lockSync(key: string, options?: FileLockSyncOptions): FileLock {
-    const shared = options?.shared === true;
+  public lockSync(key: LockKey, options?: FileLockSyncOptions): FileLock {
+    const name = nameOf(key);
+    let result = this.#take(name, options);
     const timeoutMs = options?.timeoutMs;
-    let result = fileLockTake(this.#path, key, shared);
-    if (result === 0 && timeoutMs !== 0 && fileLockHolder(this.#path, key) >= 0) {
-      options?.onWait?.(this.#holder(key));
+    if (result === 0 && typeof name === "string" && timeoutMs !== 0 && fileLockHolder(this.#path, name, false) >= 0) {
+      options?.onWait?.(this.#holder(name));
       const ms = timeoutMs !== undefined && isLimit(timeoutMs) ? timeoutMs : -1;
-      result = fileLockBlock(this.#path, key, shared, ms, nothing);
+      result = fileLockBlock(this.#path, name, options?.shared === true, ms, nothing);
     }
     return new FileLock(this.path, result, options);
   }
@@ -198,11 +221,15 @@ export class LockFile {
    * that is the same for every caller, so two `lockAll` in one lock file never deadlock; nested, in two lock files,
    * they can. `timeoutMs` is for them all, and `maxHeldMs` starts when all are held.
    */
-  public async lockAll(keys: Iterable<string>, options?: FileLockWaitOptions): Promise<FileLock> {
+  public async lockAll(keys: Iterable<LockKey>, options?: FileLockWaitOptions): Promise<FileLock> {
     const path = this.path;
     const bySlot = new Map<number, string>();
     for (const key of keys) {
-      bySlot.set(fileLockSlot(key), key);
+      const name = nameOf(key);
+      if (typeof name === "object") {
+        return new FileLock(path, name);
+      }
+      bySlot.set(fileLockSlot(name), name);
     }
     const signal = options?.signal;
     signal?.throwIfAborted();
@@ -210,15 +237,15 @@ export class LockFile {
     const tokens: number[] = [];
     let waited = false;
     try {
-      for (const [, key] of [...bySlot].sort(([a], [b]) => a - b)) {
-        let result = fileLockTake(this.#path, key, options?.shared === true);
+      for (const [, name] of [...bySlot].sort(([a], [b]) => a - b)) {
+        let result = fileLockTake(this.#path, name, options?.shared === true);
         if (result === 0 && options?.timeoutMs !== 0) {
           if (!waited) {
             waited = true;
-            options?.onWait?.(this.#holder(key));
+            options?.onWait?.(this.#holder(name));
           }
           const left = end - performance.now();
-          result = left > 0 ? await this.#wait(key, options, left) : 0;
+          result = left > 0 ? await this.#wait(name, options, left) : 0;
         }
         if (result <= 0) {
           free(tokens);
@@ -237,14 +264,14 @@ export class LockFile {
    * Calls `fn` with the lock, as {@link lock} gives it, and frees it however `fn` ends. `fn` is called without the lock
    * too, when it is `"busy"` after `timeoutMs` or `"unavailable"`: it looks at `lock.state` and decides.
    */
-  public run<T>(key: string, fn: (lock: FileLock) => T | PromiseLike<T>): Promise<T>;
+  public run<T>(key: LockKey, fn: (lock: FileLock) => T | PromiseLike<T>): Promise<T>;
   public run<T>(
-    key: string,
+    key: LockKey,
     options: FileLockWaitOptions | undefined,
     fn: (lock: FileLock) => T | PromiseLike<T>,
   ): Promise<T>;
   public async run<T>(
-    key: string,
+    key: LockKey,
     options: FileLockWaitOptions | ((lock: FileLock) => T | PromiseLike<T>) | undefined,
     fn?: (lock: FileLock) => T | PromiseLike<T>,
   ): Promise<T> {
@@ -260,18 +287,22 @@ export class LockFile {
     }
   }
 
-  #holder(key: string): number | null {
-    return Math.abs(fileLockHolder(this.#path, key)) || null;
+  #take(name: string | NodeJS.ErrnoException, options: FileLockOptions | undefined): number | NodeJS.ErrnoException {
+    return typeof name === "object" ? name : fileLockTake(this.#path, name, options?.shared === true);
   }
 
-  async #wait(key: string, options: FileLockWaitOptions | undefined, timeoutMs: number | undefined): Promise<number> {
+  #holder(name: string, anew = false): number | null {
+    return Math.abs(fileLockHolder(this.#path, name, anew)) || null;
+  }
+
+  async #wait(name: string, options: FileLockWaitOptions | undefined, timeoutMs: number | undefined): Promise<number> {
     const signal = options?.signal;
     signal?.throwIfAborted(); // onWait may have aborted it
     const id = fileLockWaitId();
-    const cancel = (): void => fileLockCancel(key, id);
+    const cancel = (): void => fileLockCancel(name, id);
     const timer = timeoutMs !== undefined && isLimit(timeoutMs) ? setTimeout(cancel, timeoutMs) : undefined;
     signal?.addEventListener("abort", cancel);
-    const result = await fileLockWait(this.#path, key, options?.shared === true, id);
+    const result = await fileLockWait(this.#path, name, options?.shared === true, id);
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
     if (signal?.aborted) {
@@ -281,6 +312,24 @@ export class LockFile {
       throw signal.reason;
     }
     return result;
+  }
+}
+
+/** The string that names `key`'s lock in the file, or why its folder cannot be read. One of a wrong type is left to the
+ *  native call, which throws for it. */
+function nameOf(key: LockKey): string | NodeJS.ErrnoException {
+  if (typeof key !== "object" || key === null) {
+    return key;
+  }
+  const path = resolve(key.path);
+  try {
+    const { dev, ino } = statSync(dirname(path), { bigint: true });
+    return `${dev}:${ino}/${basename(path)}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).syscall !== "stat") {
+      throw error; // a path no call takes
+    }
+    return error as NodeJS.ErrnoException;
   }
 }
 

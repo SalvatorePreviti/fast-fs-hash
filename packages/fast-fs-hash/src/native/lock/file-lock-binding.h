@@ -73,10 +73,14 @@ namespace fast_fs_hash {
     return Napi::Number::New(env, static_cast<double>(result));
   }
 
-  /** fileLockHolder(path, key) → number: the holder's pid, its negative when this thread is the holder, or 0 */
+  /** fileLockHolder(path, key, anew) → number: the holder's pid, its negative when this thread is the holder, or 0 */
   static Napi::Value bindFileLockHolder(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
-    const int64_t pid = FileLocks::holder(file_lock_path_(info), FileLocks::slot(env, info[1]), AddonData::get(env));
+    if (!file_lock_key_(info)) [[unlikely]] {
+      return {env, nullptr};
+    }
+    const uint64_t slot = FileLocks::slot(env, info[1]);
+    const int64_t pid = FileLocks::holder(file_lock_path_(info), slot, AddonData::get(env), arg_bool_(info, 2));
     return Napi::Number::New(env, static_cast<double>(pid));
   }
 

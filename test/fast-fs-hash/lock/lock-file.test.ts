@@ -1,11 +1,22 @@
 import { type ChildProcess, fork, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 
-import { digestFile, type FileLockWaitOptions, LockFile } from "fast-fs-hash";
+import { digestFile, type FileLockWaitOptions, LockFile, type LockKey } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
@@ -74,7 +85,7 @@ function spin(ms: number): void {
 }
 
 /** What a take of the key answers now, by this thread and as another process; nothing is kept. */
-function look(key: string): string[] {
+function look(key: LockKey): string[] {
   return [locks, other].map((file) => {
     const lock = file.tryLock(key);
     lock.release();
@@ -206,9 +217,13 @@ describe.skipIf(NONE)("LockFile", () => {
 
     it("tells its pid, keeps the process alive, and takes the lock it leaves by its end", async () => {
       const key = newKey();
-      const held = locks.tryLock(key);
+      let held = locks.tryLock(key);
       const waiting = child({ mode: "lock-file", path: PATH, key, maxHeldMs: 600_000 });
       expect(await message(waiting)).toEqual({ pid: process.pid });
+      for (let lost = 0; lost < 5 && held.state === "held"; ++lost) {
+        held.release();
+        held = locks.tryLock(key); // most often before the one that waits
+      }
       held.release();
       expect(await message(waiting)).toEqual({ state: "held" });
       const next = locks.lock(key);
@@ -535,6 +550,87 @@ describe.skipIf(NONE)("LockFile", () => {
       one.release();
     }
     expect([its, ours, blocking].map(look)).toEqual([FREE, FREE, FREE]);
+  });
+
+  it("is one lock for a path under every spelling of its folder, no file made there", async () => {
+    const folder = join(ROOT, "paths");
+    mkdirSync(folder);
+    symlinkSync(folder, join(ROOT, "paths link"));
+    const { dev, ino } = statSync(folder, { bigint: true });
+    const at = { path: join(folder, "work.lock") };
+    const spellings: LockKey[] = [
+      at,
+      { path: join(ROOT, "paths link", "work.lock") },
+      { path: relative(process.cwd(), at.path) },
+      `${dev}:${ino}/work.lock`, // part of the format: other versions must agree
+    ];
+    const takes = [() => locks.tryLock(at), () => locks.lock(at), () => locks.lockSync(at), () => locks.lockAll([at])];
+    for (const take of takes) {
+      const held = await take();
+      expect([held.state, spellings.map(look)]).toEqual(["held", spellings.map(() => TAKEN)]);
+      expect([look({ path: join(folder, "Work.lock") }), look({ path: join(ROOT, "work.lock") })]).toEqual([
+        FREE,
+        FREE,
+      ]);
+      held.release();
+    }
+    expect([await locks.run(at, (lock) => lock.state), look(at), readdirSync(folder)]).toEqual(["held", FREE, []]);
+    const gone = { path: join(folder, "gone", "work.lock") };
+    const refused = [
+      locks.tryLock(gone),
+      await locks.lock(gone),
+      locks.lockSync(gone),
+      await locks.lockAll(["a", gone]),
+    ];
+    expect(refused.map((lock) => [lock.state, lock.error?.code, lock.error?.path])).toEqual(
+      Array(4).fill(["unavailable", "ENOENT", join(folder, "gone")]),
+    );
+    expect([look("a"), locks.holder(gone)]).toEqual([FREE, null]);
+    // @ts-expect-error deliberate wrong type
+    expect(() => locks.tryLock({ path: 5 })).toThrow(TypeError);
+    expect(() => locks.tryLock({ path: "a/\0/b" })).toThrow(TypeError);
+  });
+
+  describe("holder", () => {
+    it("tells another process's pid, taking nothing and making no file, whatever this one opened before", async () => {
+      const [key, path] = [newKey(), join(ROOT, "held elsewhere")];
+      const file = new LockFile(path);
+      expect([file.holder(key), existsSync(path)]).toEqual([null, false]);
+      const holder = child({ mode: "lock-file-parent", path, key }, "pipe");
+      await message(holder);
+      expect([file.holder(key), file.holder(newKey())]).toEqual([holder.pid, null]);
+      renameSync(path, `${path} old`);
+      writeFileSync(path, "");
+      const next = child({ mode: "lock-file-parent", path, key }, "pipe");
+      await message(next);
+      expect(file.holder(key)).toBe(next.pid);
+      next.kill("SIGKILL");
+      (await file.lock(key)).release();
+      expect(file.holder(key)).toBe(null);
+      holder.stdin?.destroy();
+      next.stdin?.destroy();
+    });
+
+    it("tells this process's own, by whichever thread, LockFile or file name it has the lock", async () => {
+      const [key, its] = [newKey(), newKey()];
+      const linked = new LockFile(join(ROOT, "link", "locks"));
+      for (const holder of [locks, linked, other]) {
+        const held = [holder.tryLock(key, { shared: true }), holder.tryLock(key, { shared: true })];
+        expect([locks.holder(key), linked.holder(key), other.holder(key)]).toEqual(Array(3).fill(process.pid));
+        held.forEach((lock) => lock.release());
+        expect(locks.holder(key)).toBe(null);
+      }
+      expect(await message(worker({ hold: its }))).toBe("held");
+      expect(locks.holder(its)).toBe(process.pid);
+
+      const path = join(ROOT, "held and lost");
+      const mine = new LockFile(path);
+      const held = mine.tryLock(key);
+      rmSync(path);
+      expect([mine.holder(key), existsSync(path)]).toEqual([process.pid, false]);
+      held.release();
+      expect(new LockFile(ROOT).holder(key)).toBe(null); // no lock file can be there
+    });
   });
 
   it("holds two keys of one slot as one lock", () => {
