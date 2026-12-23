@@ -140,6 +140,8 @@ export function gitRecords(raw: string, numstat: string, patch: string): GitDiff
         oldMode: Number.parseInt(oldMode!, 8),
         newMode: Number.parseInt(newMode!, 8),
         binary,
+        untracked: false,
+        unread: false,
         hunks: hunksOf(part, at),
         textStart: at,
         textEnd: (at += part.length),
@@ -149,7 +151,13 @@ export function gitRecords(raw: string, numstat: string, patch: string): GitDiff
   if (at !== patch.length) {
     throw new Error(`git's patch has more files than --numstat: ${parts.join("")}`);
   }
-  return { files, text: Buffer.from(patch, "latin1") };
+  return { files, nested: [], text: Buffer.from(patch, "latin1") };
+}
+
+/** `records` with those of the names `git ls-files -z --others` printed marked as untracked. */
+export function markUntracked(records: GitDiffRecords, listed: string): GitDiffRecords {
+  const others = new Set(listed.split("\0").map((name) => name.replace(/\/$/, "")));
+  return { ...records, files: records.files.map((file) => ({ ...file, untracked: others.has(file.path) })) };
 }
 
 /** `records` as they are with no text asked for. */
@@ -160,5 +168,6 @@ export const withoutText = (records: GitDiffRecords): GitDiffRecords => ({
     textStart: 0,
     textEnd: 0,
   })),
+  nested: records.nested,
   text: null,
 });

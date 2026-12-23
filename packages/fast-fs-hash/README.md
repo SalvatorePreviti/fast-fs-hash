@@ -1094,6 +1094,8 @@ is replaced, and past the memory there is.
 
 `diffRecords()` tells what the patch shows with nothing to parse: a record a file, with its hunks. It takes the options
 of `diff()` but `format` and `binary`, and `text: true` for the patch too, made in the same pass, which the records then point into.
+With `untracked`, `untrackedApart: true` tells the untracked files as `git status -uall` does: each on its own, no rename's
+new side and beside the deletion of a tracked file whose name it has, and the repositories among them in `nested`, by name.
 
 ```ts
 const changed = await repository.diffRecords({ from: "main", renames: true, text: true });
@@ -1111,6 +1113,8 @@ for (const { status, path, oldPath, binary, hunks, textStart, textEnd } of chang
 | `path`, `oldPath`      | the names, never quoted; `oldPath` is `null` for a file not renamed                                                                         |
 | `oldMode`, `newMode`   | git's modes (`0o100644`); 0: no file, or an unmerged one's new side `to` the index; `0o160000`: a submodule                                 |
 | `binary`               | git shows no lines of a side, taken for binary; the other side of a `T` may have a hunk                                                     |
+| `untracked`            | the index does not hold the file: git status' `?`, with the option `untracked`                                                              |
+| `unread`               | with `untrackedApart`, an untracked file the user may not read, its `hunks` empty; on Windows the answer is `null`                          |
 | `hunks`                | the four numbers of the `@@` line, its `heading` and the `runs` changed; a count of 0 starts at the line before                             |
 | `moved`                | of a hunk, with the option `moved: true`: the changed lines that were moved, `{ old, new }`, each a list of `{ start, count }`; else `null` |
 | `textStart`, `textEnd` | of a file and of a hunk: its bytes in `text`, 0 and 0 without it                                                                            |

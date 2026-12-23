@@ -33,7 +33,7 @@ async function expectMoved(
       JSON.stringify(asked),
     ).toEqual(gitMoved(marked!));
     const without = files.map((file) => ({ ...file, hunks: file.hunks.map((hunk) => ({ ...hunk, moved: null })) }));
-    expect(repository.diffRecordsSync(asked)).toEqual({ files: without, text: null });
+    expect(repository.diffRecordsSync(asked)).toEqual({ files: without, nested: [], text: null });
     told = Object.fromEntries(
       files.map((file) => {
         const spans = (sign: "-" | "+") =>

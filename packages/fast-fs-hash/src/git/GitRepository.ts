@@ -1269,13 +1269,17 @@ export class GitRepository {
    *   console.log(path, added.map((run) => `${run.newStart}+${run.newCount}`));
    * }
    *
+   * // All that differs from HEAD now, as git status tells it, with its lines
+   * const now = await repository.diffRecords({ renames: true, untracked: true, untrackedApart: true });
+   * const letters = now?.files.map((file) => `${file.untracked ? "?" : file.status} ${file.path}`);
+   *
    * const whole = await repository.diffRecords({ from: "main", text: true });
    * const parts = whole?.files.map((file) => whole.text?.subarray(file.textStart, file.textEnd));
    * ```
    * @throws TypeError when a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
    *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `srcPrefix` or
    *  `dstPrefix` is no string, has a NUL or starts with `/`, `untracked` is neither a boolean nor an array of strings,
-   *  `folders` or `pathspecs` is no such array, or both are given.
+   *  `untrackedApart` is asked without `untracked`, `folders` or `pathspecs` is no such array, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1760,6 +1764,10 @@ export class GitRepository {
     const filter = diffFilter(method, options?.filter ?? "");
     const revision = typeof to === "string" ? to : undefined;
     const added = options?.untracked ?? false;
+    const apart = method === "diffRecords" && (options?.untrackedApart ?? false);
+    if (apart && added === false) {
+      throw new TypeError("diffRecords: untrackedApart takes untracked too");
+    }
     const untracked = typeof added === "boolean" ? added : (namesOf({ untracked: added }, "untracked") ?? false);
     const renames = options?.renames ?? false;
     const context = Math.min(0x7fffffff, Math.max(0, Math.trunc(numberOf(method, options, "context") ?? 3)));
@@ -1779,6 +1787,7 @@ export class GitRepository {
       method === "diff" && (options?.binary ?? false),
       patchPrefix(method, options, "srcPrefix", "a/"),
       patchPrefix(method, options, "dstPrefix", "b/"),
+      apart,
     ];
   }
 
