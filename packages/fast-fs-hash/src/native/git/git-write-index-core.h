@@ -1,6 +1,6 @@
 /**
- * git-write-index-core.h — the index of a repository that has none, written without a git process: version 2 of
- * gitformat-index(5), with the stat of each file whose content is its entry's, so that git reads it as clean.
+ * git-write-index-core.h — the index of a repository that has none, written without a git process
+ * (gitformat-index(5)), with the stat of each file whose content is its entry's, so that git reads it as clean.
  */
 
 #ifndef _FAST_FS_HASH_GIT_WRITE_INDEX_CORE_H
@@ -23,12 +23,15 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -44,13 +47,63 @@ namespace fast_fs_hash {
     std::string name;  // from the work tree's top, `/`-separated
     uint32_t mode = 0;
     std::array<uint8_t, GIT_OID_MAX> oid{};
+    bool assumed = false;  // marked assume-unchanged
+    uint16_t extended = 0;  // the marks of version 3: GitIndexTable::Entry's
   };
+
+  /** What core.sharedRepository, the last of `entries`, asks of the mode of a file in .git (git_config_perm): bits to
+   *  add, or negated, all it has; 0: nothing. None where git refuses it. */
+  inline std::optional<int> git_shared_perm_(const GitConfigEntries & entries) {
+    static constexpr int GROUP = 0660;
+    static constexpr int ALL = 0664;
+    std::optional<int> perm = 0;
+    for (const auto & [key, value] : entries.list) {
+      if (key != "core.sharedrepository") {
+        continue;
+      }
+      int octal = 0;
+      const char * const end = value ? value->data() + value->size() : nullptr;
+      if (!value || *value == "group") {
+        perm = GROUP;
+      } else if (value->empty() || *value == "umask") {
+        perm = 0;
+      } else if (*value == "all" || *value == "world" || *value == "everybody") {
+        perm = ALL;
+      } else if (
+        const auto read = std::from_chars(value->data(), end, octal, 8); read.ec != std::errc() || read.ptr != end
+      ) {
+        const std::optional<bool> truth = git_config_truth_(value);
+        perm = truth ? std::optional(*truth ? GROUP : 0) : std::nullopt;
+      } else if (octal <= 2) {
+        perm = octal == 0 ? 0 : octal == 1 ? GROUP : ALL;
+      } else {
+        perm = (octal & 0600) == 0600 ? std::optional(-(octal & 0666)) : std::nullopt;
+      }
+    }
+    return perm;
+  }
+
+  /** The version git gives an index it makes where there is none (get_index_format_default). */
+  inline uint32_t git_new_index_version_(const GitConfigEntries & entries) {
+    int many = 2;
+    std::optional<int> version;
+    for (const auto & [key, value] : entries.list) {
+      if (key == "feature.manyfiles") {
+        many = git_config_truth_(value).value_or(false) ? 4 : 2;
+      } else if (key == "index.version") {
+        version = value ? git_config_int_(*value) : std::nullopt;
+      }
+    }
+    const int taken = version && *version >= 0 ? *version : many;
+    return taken < 2 || taken > 4 ? 2 : static_cast<uint32_t>(taken);
+  }
 
   /** git's lock on the index `path`, the file it is written as: gone with this but where commit() made it the index. */
   class GitIndexLock : NonCopyable {
    public:
-    GitIndexLock(std::string path, GitWriteAnswer & answer) :
-      path_(std::move(path)), lock_(this->path_ + ".lock"), answer_(answer) {}
+    /** `shared`: git_shared_perm_'s. */
+    GitIndexLock(std::string path, int shared, GitWriteAnswer & answer) :
+      path_(std::move(path)), lock_(this->path_ + ".lock"), shared_(shared), answer_(answer) {}
 
     ~GitIndexLock() {
       if (this->held_) {
@@ -63,7 +116,7 @@ namespace fast_fs_hash {
     bool take() {
       this->file_ = FfshFile::create_new(this->lock_.c_str(), 0666, false);  // git makes no folder for one
       this->held_ = static_cast<bool>(this->file_);
-      return this->held_ || git_write_failed_(this->answer_, "create", this->lock_);
+      return (this->held_ && this->shares_()) || git_write_failed_(this->answer_, "create", this->lock_);
     }
 
     /** Makes `bytes` the index, its time `time` (0: that of the write); false where the system refuses. */
@@ -84,6 +137,21 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** Gives the file the mode core.sharedRepository asks for (adjust_shared_perm). */
+    bool shares_() const noexcept {
+#ifndef _WIN32
+      struct stat st{};
+      if (this->shared_ != 0) {
+        return ::fstat(this->file_.fd, &st) == 0 &&
+          ::fchmod(
+            this->file_.fd,
+            static_cast<mode_t>(this->shared_ < 0 ? -this->shared_ : (st.st_mode & 07777) | this->shared_)
+          ) == 0;
+      }
+#endif
+      return true;
+    }
+
     static bool setTime_(const FfshFile & file, uint64_t time) noexcept {
 #ifdef _WIN32
       const uint64_t ticks = time / 100;
@@ -102,44 +170,91 @@ namespace fast_fs_hash {
 
     const std::string path_;
     const std::string lock_;
+    const int shared_;
     GitWriteAnswer & answer_;
     FfshFile file_;
     bool held_ = false;
   };
 
-  /** The head of an index of `entries` entries, each then appended by git_append_index_entry_, and git_append_sum_. */
-  inline std::string git_index_head_(size_t entries) {
-    std::string out("DIRC\0\0\0\2", 8);
-    git_append_be32_(out, static_cast<uint32_t>(entries));
-    return out;
-  }
-
-  /** Appends `entry`, whose file has the stat `st`. */
-  inline void git_append_index_entry_(
-    std::string & out, const GitNewEntry & entry, const GitWorkStat & st, size_t oidSize
-  ) {
-    const auto low = static_cast<uint32_t>(st.size);
-    for (const uint32_t field : {
-           st.ctimeSec,
-           st.ctimeNsec,
-           st.mtimeSec,
-           st.mtimeNsec,
-           st.dev,
-           st.ino,
-           entry.mode,
-           st.uid,
-           st.gid,
-           low == 0 && st.size != 0 ? 0x80000000U : low,  // 0 would tell git to read the file
-         }) {
-      git_append_be32_(out, field);
+  /** The bytes of an index: its head, then each of `entries` by add(), then git_append_sum_. */
+  class GitIndexText {
+   public:
+    /** In `version`, 2 to 4, of which 2 and 3 as the entries need. */
+    GitIndexText(uint32_t version, const std::vector<GitNewEntry> & entries, size_t oidSize) :
+      oidSize_(oidSize), packed_(version == 4) {
+      const bool marked = std::ranges::any_of(entries, [](const GitNewEntry & entry) {
+        return entry.extended != 0;
+      });
+      this->bytes.assign("DIRC", 4);
+      git_append_be32_(this->bytes, this->packed_ ? 4 : marked ? 3 : 2);
+      git_append_be32_(this->bytes, static_cast<uint32_t>(entries.size()));
     }
-    out.append(reinterpret_cast<const char *>(entry.oid.data()), oidSize);
-    const size_t length = std::min<size_t>(entry.name.size(), 0xFFF);
-    out += static_cast<char>(length >> 8U);
-    out += static_cast<char>(length & 0xFFU);
-    out += entry.name;
-    out.append(8 - ((40 + oidSize + 2 + entry.name.size()) % 8), '\0');
-  }
+
+    /** Appends the next of the entries, whose file has the stat `st`. */
+    void add(const GitNewEntry & entry, const GitWorkStat & st) {
+      std::string & out = this->bytes;
+      const size_t start = out.size();
+      const auto low = static_cast<uint32_t>(st.size);
+      for (const uint32_t field : {
+             st.ctimeSec,
+             st.ctimeNsec,
+             st.mtimeSec,
+             st.mtimeNsec,
+             st.dev,
+             st.ino,
+             entry.mode,
+             st.uid,
+             st.gid,
+             low == 0 && st.size != 0 ? 0x80000000U : low,  // 0 would tell git to read the file
+           }) {
+        git_append_be32_(out, field);
+      }
+      out.append(reinterpret_cast<const char *>(entry.oid.data()), this->oidSize_);
+      this->append16_(
+        static_cast<uint32_t>(std::min<size_t>(entry.name.size(), 0xFFF)) | (entry.assumed ? 0x8000U : 0U) |
+        (entry.extended != 0 ? 0x4000U : 0U)
+      );
+      if (entry.extended != 0) {
+        this->append16_(entry.extended);
+      }
+      const std::string_view name = entry.name;
+      if (!this->packed_) {
+        out += name;
+        out.append(8 - ((out.size() - start) % 8), '\0');
+        return;
+      }
+      // Version 4: how much of the name before goes, then what comes in its place
+      const auto same = static_cast<size_t>(std::ranges::mismatch(name, this->above_).in1 - name.begin());
+      this->appendOffset_(this->above_.size() - same);
+      out += name.substr(same);
+      out += '\0';
+      this->above_ = name;
+    }
+
+    std::string bytes;
+
+   private:
+    void append16_(uint32_t value) {
+      this->bytes += static_cast<char>((value >> 8U) & 0xFFU);
+      this->bytes += static_cast<char>(value & 0xFFU);
+    }
+
+    /** What git_next_offset_ reads (git's encode_varint). */
+    void appendOffset_(size_t value) {
+      char digits[10];
+      size_t at = sizeof(digits) - 1;
+      digits[at] = static_cast<char>(value & 0x7FU);
+      while ((value >>= 7U) != 0) {
+        --value;
+        digits[--at] = static_cast<char>(0x80U | (value & 0x7FU));
+      }
+      this->bytes.append(digits + at, sizeof(digits) - at);
+    }
+
+    const size_t oidSize_;
+    const bool packed_;
+    std::string_view above_;  // version 4: the name before, one of the entries'
+  };
 
   /** Appends the untracked cache `cache` (gitformat-index(5)) with no folder in it, as git writes one it has yet to
    *  fill: it stays on, and nothing it says is of the files before. Nothing where it does not read, as to git. */
@@ -172,6 +287,12 @@ namespace fast_fs_hash {
       repository_(repository), opened_(opened), answer_(answer), method_(method) {}
 
     const std::vector<GitNewEntry> & entries() const noexcept { return this->entries_; }
+
+    /** Gives the entry `i` the marks `assumed` and `extended` of one an index has. */
+    void mark(size_t i, bool assumed, uint16_t extended) noexcept {
+      this->entries_[i].assumed = assumed;
+      this->entries_[i].extended = extended;
+    }
 
     /** What takeTree() took. */
     enum class Taken : uint8_t {
@@ -269,7 +390,7 @@ namespace fast_fs_hash {
       // file was read here nor may be written with its time kept (fsh_racy); a tick back, as a kernel's clock may lag
       uint64_t time = fsh_clock_ns() - FSH_RACY_FINE_NS;
       const std::string bytes = this->bytes_(time);
-      GitIndexLock lock(path, this->answer_);
+      GitIndexLock lock(path, git_shared_perm_(this->opened_.settings->entries).value_or(0), this->answer_);
       if (!lock.take()) [[unlikely]] {
         return false;
       }
@@ -379,16 +500,16 @@ namespace fast_fs_hash {
       GitEntryJudge judge(
         this->repository_, settings, settings.spelled, {}, inIndex, programs, objects, GitEntryJudge::As::INDEX
       );
-      std::string out = git_index_head_(this->entries_.size());
+      GitIndexText out(git_new_index_version_(settings.entries), this->entries_, oidSize);
       for (const GitNewEntry & entry : this->entries_) {
         GitWorkStat st;
         if (!this->statOf_(judge, entry, st, time)) {
           st = {};
         }
-        git_append_index_entry_(out, entry, st, oidSize);
+        out.add(entry, st);
       }
-      git_append_sum_(out, oidSize);
-      return out;
+      git_append_sum_(out.bytes, oidSize);
+      return std::move(out.bytes);
     }
 
     /** The stat of `entry`'s file into `st`, taken before its content was found to be the entry's; false where it is
@@ -452,6 +573,9 @@ namespace fast_fs_hash {
     }
     if (!opened.open(repository, settings)) {
       return git_why_("repository not read");
+    }
+    if (!git_shared_perm_(settings->entries)) {
+      return git_why_("config core.sharedrepository");
     }
     path = repository.indexFile(*settings);
     return !path.empty() || git_why_("env GIT_INDEX_FILE");

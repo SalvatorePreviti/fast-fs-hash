@@ -1478,8 +1478,8 @@ export class GitRepository {
    * `index.lock`, then renamed. The objects come first: an entry's blob must be in the repository (a submodule's commit
    * need not). No ref, object or file of the work tree changes.
    *
-   * For now it is for a repository the caller has just made, such as a test's fixture: `core.sharedRepository` and a
-   * sparse checkout are not followed, and a file only a filter's program can tell (`filter.<name>.clean`, but for Git
+   * For now it is for a repository the caller has just made, such as a test's fixture: a sparse checkout is not
+   * followed, and a file only a filter's program can tell (`filter.<name>.clean`, but for Git
    * LFS's) has no stat until git refreshes the index.
    * @throws TypeError, before anything is written, where `from` is no tree of the repository, or for an entry git
    *  refuses: a path twice, one through another entry's or into `.git`, another mode, or a
@@ -1504,8 +1504,9 @@ export class GitRepository {
   /**
    * Brings the work tree and its index to `tree`, the id of a tree, or of a commit or a tag leading to one, as
    * `git read-tree --reset -u` does: **it overwrites and deletes files.** Every file the index lists becomes the
-   * tree's, whatever was done to it, or is deleted where the tree has none, with each folder that leaves empty. HEAD
-   * and the other refs stay: move them yourself.
+   * tree's, whatever was done to it, or is deleted where the tree has none, with each folder that leaves empty; but
+   * one marked skip-worktree that is the tree's by the index is left as it is: a change of it stays. HEAD and the
+   * other refs stay: move them yourself.
    *
    * A file the index does not list, ignored or not, is never changed or deleted, nor is anything outside the work tree
    * or in `.git` but the index: nothing is written through a link. Where such a file is in the way of one of the
@@ -1513,10 +1514,10 @@ export class GitRepository {
    * submodule, in the way or not.
    *
    * `null` is for git to do: nothing was changed. It is the answer for a file to write whose `filter` attribute names
-   * one the config has, `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`,
-   * `index.maxPathLen`, a sparse checkout, a hook `post-index-change`, a submodule, or a folder holding one, that
-   * becomes a file, any under `submodule.recurse`, a replaced object, one gone that a partial clone may fetch, a file
-   * marked or in conflict in the index, a split index or one of another version, a repository inside a folder to
+   * one the config has, `core.fileMode` or `core.symlinks` false, `core.ignoreStat`, `index.maxPathLen`, a sparse
+   * checkout, a hook `post-index-change`, a submodule, or a folder holding one, that becomes a file, any under
+   * `submodule.recurse`, a changed file marked assume-unchanged or skip-worktree that is to become another or to go
+   * (git refuses it), a replaced object, one gone that a partial clone may fetch, a repository inside a folder to
    * write in, and names git refuses or that may be one file on disk (on macOS any name that is not ASCII); where
    * `root` is below the work tree's top, or not the top the config names; and on Windows.
    *
