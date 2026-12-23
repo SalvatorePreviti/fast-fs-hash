@@ -1,12 +1,13 @@
 /** GitRepository.mergeTree against git merge-tree --write-tree, which merges the commits of all rows in one process. */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { deflateSync } from "node:zlib";
 
+import type { GitMergeTreeOptions } from "fast-fs-hash";
 import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { BOTH_FORMATS, GitCases } from "./_git-cases";
 import { dataOf, imported } from "./_git-import";
@@ -218,6 +219,22 @@ function git(dir: string, args: readonly string[], env: Env = CASES.env): Told |
   return tree === "" ? null : { tree: tree!, conflicts: conflicts.slice(0, -1) };
 }
 
+const setting = (key: string, value: string): Env => ({
+  ...CASES.env,
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: key,
+  GIT_CONFIG_VALUE_0: value,
+});
+
+/** The files of the objects of `dir`, from their folder. */
+const objectFiles = (dir: string): string[] => {
+  const folder = join(dir, ".git", "objects");
+  return readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(folder, join(entry.parentPath, entry.name)).replaceAll("\\", "/"))
+    .sort();
+};
+
 /** Always the same numbers below 1 for a seed. */
 function random(seed: number): () => number {
   let state = seed;
@@ -302,6 +319,22 @@ describe.skipIf(!gitIs(45))("GitRepository.mergeTree", () => {
       expect(told.filter((got) => got !== null).length).toBeGreaterThan(60);
       expect(told.filter((got) => got !== null && got.conflicts.length > 0).length).toBeGreaterThan(10);
     });
+
+    it("writes the files git writes, where asked", () => {
+      const [mine, gitsOwn] = [CASES.repo({}, ...init), CASES.repo({}, ...init)];
+      const all = [...rows.map(([, merge]) => merge), ...drawn];
+      expect(commits(mine, all)).toEqual(commits(gitsOwn, all));
+      const before = objectFiles(mine);
+      const writer = new GitRepository({ root: mine, env: CASES.env });
+      const asked = ids.slice(0, all.length).map(([, ours, theirs]) => [ours, theirs] as const);
+      const told = asked.map(([ours, theirs]) => writer.mergeTreeSync(ours, theirs, { write: true }));
+      expect(told).toEqual(told.map((got, i) => got && plain[i]));
+      const answered = asked.filter((_, i) => told[i] !== null);
+      gits(gitsOwn, answered);
+      expect(objectFiles(mine)).toEqual(objectFiles(gitsOwn));
+      expect(objectFiles(mine).length).toBeGreaterThan(before.length + answered.length);
+      expect(CASES.git(mine, "fsck", "--full", "--no-dangling")).toBe("");
+    });
   });
 
   describe("of a repository with names, a config and attributes", () => {
@@ -345,13 +378,6 @@ describe.skipIf(!gitIs(45))("GitRepository.mergeTree", () => {
       expect(open().mergeTreeSync(trees[1]!, "t")).toBeNull();
       expect(git(dir, [trees[1]!, "t"])).toBeNull();
       expect(open().mergeTreeSync(CASES.git(dir, "rev-parse", "o:f"), "t", { base })).toBeNull();
-    });
-
-    const setting = (key: string, value: string): Env => ({
-      ...CASES.env,
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: key,
-      GIT_CONFIG_VALUE_0: value,
     });
 
     it.each([
@@ -460,6 +486,7 @@ describe.skipIf(!gitIs(45))("GitRepository.mergeTree", () => {
         ["o", undefined],
         ["o", "t", { base: 1 }],
         ["o", "t", { favor: "ours" }],
+        ["o", "t", { write: 1 }],
       ];
       const merge = repository.mergeTree.bind(repository);
       const mergeSync = repository.mergeTreeSync.bind(repository);
@@ -602,6 +629,79 @@ describe.skipIf(!gitIs(45))("GitRepository.mergeTree", () => {
     CASES.git(dir, "config", "diff.foo.binary", "true");
     expect(git(dir, [ours, theirs])?.conflicts).toEqual(["n"]);
     expect(new GitRepository({ root: dir, env: CASES.env }).mergeTreeSync(ours, theirs)).toBeNull();
+  });
+
+  describe("with write", () => {
+    let dir = "";
+    let ids: ReturnType<typeof commits> = [];
+    let before: string[] = [];
+
+    beforeEach(() => {
+      dir = CASES.repo({});
+      ids = commits(dir, [
+        [{ "d/f": TEXT }, { "d/f": OURS }, { "d/f": THEIRS }],
+        [
+          { f: TEXT, z: "a\0" },
+          { f: OURS, z: "b\0" },
+          { f: THEIRS, z: "c\0" },
+        ],
+      ]);
+      before = objectFiles(dir);
+    });
+
+    const merge = (row: number, options?: GitMergeTreeOptions, key = "core.x", value = "") =>
+      new GitRepository({ root: dir, env: setting(key, value) }).mergeTreeSync(ids[row]![1], ids[row]![2], options);
+    const added = () => objectFiles(dir).filter((name) => !before.includes(name));
+
+    it("writes a text with markers and the folders above it, which the next read finds", async () => {
+      const repository = new GitRepository({ root: dir, env: CASES.env });
+      const merged = await repository.mergeTree(ids[0]![1], ids[0]![2], { write: true });
+      expect(merged).toEqual(merge(0));
+      expect(added()).toHaveLength(3);
+      expect(repository.readSync([`${merged!.tree}:d/f`])?.[0]?.data.toString()).toBe(
+        CASES.git(dir, "cat-file", "-p", `${merged!.tree}:d/f`).concat("\n"),
+      );
+    });
+
+    it("makes young what is there in place of writing it", () => {
+      merge(0, { write: true });
+      const there = added().map((name) => join(dir, ".git", "objects", name));
+      for (const path of there) {
+        utimesSync(path, 1000, 1000);
+      }
+      merge(0);
+      expect(there.map((path) => statSync(path).mtimeMs)).toEqual([1e6, 1e6, 1e6]);
+      merge(0, { write: true });
+      expect(added()).toHaveLength(3);
+      expect(there.map((path) => statSync(path).mtimeMs > 1e12)).toEqual([true, true, true]);
+    });
+
+    it("writes one pack from as many objects on as the config says", () => {
+      merge(0, { write: true }, "fetch.unpackLimit", "3");
+      expect(added()).toEqual([expect.stringMatching(/\.idx$/), expect.stringMatching(/\.pack$/)]);
+    });
+
+    it("writes nothing for an answer of null, nor under a config git writes nothing by", () => {
+      expect(merge(1, { write: true })).toBeNull();
+      expect(merge(0, { write: true }, "core.sharedRepository", "0400")).toBeNull();
+      expect(merge(0, {}, "core.sharedRepository", "0400")).not.toBeNull();
+      expect(merge(0, { write: false })).not.toBeNull();
+      expect(added()).toEqual([]);
+    });
+
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+      "throws the system's error where a file cannot be written",
+      () => {
+        const objects = join(dir, ".git", "objects");
+        chmodSync(objects, 0o555);
+        try {
+          expect(() => merge(0, { write: true })).toThrow(expect.objectContaining({ code: "EACCES" }));
+        } finally {
+          chmodSync(objects, 0o755);
+        }
+        expect(merge(0, { write: true })).toEqual(merge(0));
+      },
+    );
   });
 
   it("is null for commits with no merge base or several, and for names that lead to none", () => {
