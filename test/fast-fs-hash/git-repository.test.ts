@@ -1060,6 +1060,7 @@ function every(repository: GitRepository, dir: string, id: string, n: number): P
       repository.untracked(),
       repository.diff({ from: id, to: { index: true } }),
       repository.shortId(id),
+      repository.shortIds([id, "none", "HEAD"]),
       repository.resolve(["HEAD", "none"]),
       repository.read(["HEAD:f.txt", "none"]),
       repository.tree("HEAD", { recursive: true }),
@@ -1128,6 +1129,7 @@ describe("GitRepository: onNull", () => {
     diff: [],
     diffRecords: [],
     shortId: ["HEAD"],
+    shortIds: [["HEAD"]],
     resolve: [["HEAD"]],
     read: [["HEAD"]],
     writeObjects: [[{ type: "blob", data: Buffer.from("f") }]],
@@ -1176,7 +1178,14 @@ describe("GitRepository: onNull", () => {
     const repository = new GitRepository({ root: dir, env: ENV, onNull });
     expect(await every(repository, dir, git(dir, "rev-parse", "HEAD"), 1)).not.toContain(null);
     expect(await repository.blobIds([`${dir}/gone`])).toEqual([null]);
+    expect(await repository.shortIds(["gone"])).toEqual([null]);
+    expect(repository.shortIdsSync(["gone"])).toEqual([null]);
     expect(onNull).not.toHaveBeenCalled();
+    expect([await repository.shortId("gone"), repository.shortIdSync("gone")]).toEqual([null, null]); // the call's
+    expect(onNull.mock.calls).toEqual([
+      ["shortId", "unknown"],
+      ["shortId", "unknown"],
+    ]);
   });
 
   it("answers null where it throws or rejects, which the process is warned of", async () => {
@@ -1253,6 +1262,7 @@ describe("GitRepository: calls at once", () => {
       repository.untrackedSync(),
       repository.diffSync({ from: id, to: { index: true } }),
       repository.shortIdSync(id),
+      repository.shortIdsSync([id, "none", "HEAD"]),
       repository.resolveSync(["HEAD", "none"]),
       repository.readSync(["HEAD:f.txt", "none"]),
       repository.treeSync("HEAD", { recursive: true }),

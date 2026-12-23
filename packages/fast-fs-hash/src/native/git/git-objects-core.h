@@ -27,6 +27,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1754,8 +1755,6 @@ namespace fast_fs_hash {
           differ(index.name(static_cast<uint32_t>(next)));
         }
       };
-      std::string first;
-      git_append_hex_(first, oid, 1);
       for (size_t f = 0; f < this->folders_.size(); ++f) {
         const GitPackSet::Folder & folder = this->packs_->folders()[f];
         if (folder.multi) {
@@ -1767,18 +1766,13 @@ namespace fast_fs_hash {
           }
           neighbours(*folder.packs[i]);
         }
-        uint8_t other[GIT_OID_MAX];
-        const bool listed = git_list_names_(this->folders_[f].path + "/" + first, [&](std::string_view name) {
-          if (git_parse_oid_(std::string(first).append(name), this->oidSize_, other)) {
-            differ(other);
-          }
-        });
-        if (!listed) {
-          return 0;
-        }
       }
-      if (!this->whole_) {
+      const LooseIds & loose = this->looseIds_(oid[0]);
+      if (!loose.told || !this->whole_) {
         return 0;
+      }
+      for (size_t at = 0; at < loose.ids.size(); at += this->oidSize_) {
+        differ(&loose.ids[at]);
       }
       if (least == 0) {
         const auto scale = [](uint64_t count) noexcept {
@@ -1794,6 +1788,31 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** The ids of the loose objects that start with one byte, `told` where each objects folder's could be listed. */
+    struct LooseIds {
+      std::vector<uint8_t> ids;
+      bool told = true;
+    };
+
+    /** Those that start with `first`, listed at the first question. */
+    const LooseIds & looseIds_(uint8_t first) {
+      const auto [at, isNew] = this->loose_.try_emplace(first);
+      LooseIds & loose = at->second;
+      if (isNew) {
+        std::string shard;
+        git_append_hex_(shard, &first, 1);
+        for (size_t f = 0; f < this->folders_.size() && loose.told; ++f) {
+          loose.told = git_list_names_(this->folders_[f].path + "/" + shard, [&](std::string_view name) {
+            uint8_t oid[GIT_OID_MAX];
+            if (git_parse_oid_(std::string(shard).append(name), this->oidSize_, oid)) {
+              loose.ids.insert(loose.ids.end(), oid, oid + this->oidSize_);
+            }
+          });
+        }
+      }
+      return loose;
+    }
+
     /** A tree readParsed keeps, by the id asked. */
     struct Parsed {
       std::array<uint8_t, GIT_OID_MAX> oid;
@@ -2264,6 +2283,7 @@ namespace fast_fs_hash {
     bool relistedAtMiss_ = false;  // repacked_() listed the packs again
 #endif
     GitObjectReader reader_;
+    std::unordered_map<uint8_t, LooseIds> loose_;  // looseIds_'s
     std::vector<Parsed> parsed_;  // readParsed's trees, in the order read
     std::vector<ParsedSlot> parsedSlots_;  // open addressing over parsed_: a power of two, at most half taken
   };
