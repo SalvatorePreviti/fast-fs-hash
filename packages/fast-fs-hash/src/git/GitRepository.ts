@@ -1487,8 +1487,7 @@ export class GitRepository {
 
   /**
    * The tree a merge of `theirs` into `ours` gives, as `git merge-tree --write-tree` works it out, and the paths in
-   * conflict. No ref, index or file of the work tree changes. Nothing is written either, so that the tree's id may name
-   * no object of the repository, unless `write` asks for it.
+   * conflict. No ref, index or file of the work tree changes, and nothing is written.
    *
    * `ours` and `theirs` are each a commit, by any name {@link resolve} takes (a branch, an id, `HEAD~2`; one starting
    * with a dash too), merged from their merge base. With `base` the merge starts from that, and each of the three may
@@ -1505,7 +1504,6 @@ export class GitRepository {
    *   `merge.default`, `merge.renormalize`, and `merge.conflictStyle` other than `merge` where it conflicts;
    * - a path in conflict that is no UTF-8.
    * @throws TypeError when `ours`, `theirs` or `base` is no string, or `favor` is not `"theirs"`.
-   * @throws Error with `write`, with the system's `code` where a file cannot be written: the call may be made again.
    * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    *
@@ -1853,7 +1851,7 @@ export class GitRepository {
     if (favor !== undefined && favor !== "theirs") {
       throw new TypeError('mergeTree: favor must be "theirs"');
     }
-    return [this.#native, ours, theirs, base, favor === "theirs", options?.write ?? false];
+    return [this.#native, ours, theirs, base, favor === "theirs"];
   }
 
   #logArgs(method: string, options: GitLogOptions | undefined, names: number): NativeGitLog {

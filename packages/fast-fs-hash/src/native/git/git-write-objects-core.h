@@ -509,23 +509,6 @@ namespace fast_fs_hash {
     libdeflate_compressor * const deflater_;
   };
 
-  /** Writes `objects`, their ids set, into the repository of `store`; false where the system refused a file. */
-  inline bool git_write_each_(
-    const GitObjectStore & store, const std::vector<GitNewObject> & objects, GitWriteAnswer & answer
-  ) {
-    std::vector<const GitNewObject *> each;
-    each.reserve(objects.size());
-    for (const GitNewObject & object : objects) {
-      each.push_back(&object);
-    }
-    // One of each id, in the order given: a tree after what it names, where the caller has it so
-    std::ranges::sort(each, {}, &GitNewObject::oid);
-    const auto twice = std::ranges::unique(each, {}, &GitNewObject::oid);
-    each.erase(twice.begin(), twice.end());
-    std::ranges::sort(each);
-    return GitObjectWriter(store.folders().front(), store.oidSize(), answer).write(std::move(each));
-  }
-
   /** Writes `objects`; false where git opens no repository, or only git can. */
   inline bool git_write_objects_run(
     GitRepository & repository, std::vector<GitNewObject> & objects, GitWriteAnswer & answer
@@ -538,23 +521,30 @@ namespace fast_fs_hash {
       return false;
     }
     const size_t size = opened.oidSize;
+    std::vector<const GitNewObject *> each;
     for (GitNewObject & object : objects) {
       const char * const fault = object.type == GIT_OBJECT_BLOB ? nullptr
         : object.type == GIT_OBJECT_TREE                        ? git_tree_fault_(object.body(), size)
                                                                 : git_headers_fault_(object.type, object.body(), size);
       if (fault != nullptr) [[unlikely]] {
-        answer.failure = "writeObjects: objects[" + std::to_string(&object - objects.data()) + "] is no ";
+        answer.failure = "writeObjects: objects[" + std::to_string(each.size()) + "] is no ";
         answer.failure.append(GIT_TYPE_NAMES[object.type]).append(" git takes: ").append(fault);
         return true;
       }
       Sha sha(size == GIT_OID_MAX);
       sha.update(object.text.data(), object.text.size());
       sha.final(object.oid.data());
+      each.push_back(&object);
     }
     for (const GitNewObject & object : objects) {
       git_append_hex_(answer.ids, object.oid.data(), size);
     }
-    git_write_each_(*opened.store, objects, answer);
+    // One of each id, in the order given: a tree after what it names, where the caller has it so
+    std::ranges::sort(each, {}, &GitNewObject::oid);
+    const auto twice = std::ranges::unique(each, {}, &GitNewObject::oid);
+    each.erase(twice.begin(), twice.end());
+    std::ranges::sort(each);
+    GitObjectWriter(opened.store->folders().front(), size, answer).write(std::move(each));
     return true;
   }
 

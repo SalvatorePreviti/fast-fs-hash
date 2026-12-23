@@ -14,7 +14,6 @@
 #include "git/git-config-files.h"
 #include "git/git-diff-core.h"
 #include "git/git-files.h"
-#include "git/git-limits.h"
 #include "git/git-lines-core.h"
 #include "git/git-merge-text-core.h"
 #include "git/git-objects-core.h"
@@ -45,22 +44,15 @@ namespace fast_fs_hash {
     using Oid = std::array<uint8_t, GIT_OID_MAX>;
 
     std::vector<std::string> conflicts;  // the paths, in git's order
-    std::vector<GitNewObject> made;  // where kept: the objects the repository lacks, each before what names it
 
-    /** `settings`: of the whole config; `keeps`: fills `made`. */
+    /** `settings`: of the whole config. */
     GitTreeMerge(
       GitRepository & repository,
       GitRepositoryObjects & objects,
       const std::shared_ptr<const GitSettings> & settings,
-      const GitMergeMarks & marks,
-      bool keeps
+      const GitMergeMarks & marks
     ) :
-      repository_(repository),
-      objects_(objects),
-      store_(*objects.store),
-      settings_(*settings),
-      marks_(marks),
-      keeps_(keeps) {}
+      repository_(repository), objects_(objects), store_(*objects.store), settings_(*settings), marks_(marks) {}
 
     /** The tree of `ours` and `theirs`, trees both made from `base`, into `out`; false where only git can tell. */
     bool run(const Oid & base, const Oid & ours, const Oid & theirs, Oid & out) {
@@ -422,8 +414,7 @@ namespace fast_fs_hash {
         marks.size = text.marker;
         body.clear();
         if (
-          !merge.run(base.text(), ours.text(), theirs.text(), marks, body) ||
-          body.size() > git_size_limit_(GIT_LIMIT_LINES) || (merge.conflicts != 0 && this->marksBase_)
+          !merge.run(base.text(), ours.text(), theirs.text(), marks, body) || (merge.conflicts != 0 && this->marksBase_)
         ) {
           return false;
         }
@@ -482,9 +473,6 @@ namespace fast_fs_hash {
       sha.update(head.data(), head.size());
       sha.update(body.data(), body.size());
       sha.final(oid.data());
-      if (this->keeps_ && this->store_.typeOf(oid.data()) == 0) {
-        this->made.push_back({.type = type, .head = head.size(), .text = std::move(head.append(body)), .oid = oid});
-      }
     }
 
     GitRepository & repository_;
@@ -492,7 +480,6 @@ namespace fast_fs_hash {
     GitObjectStore & store_;
     const GitSettings & settings_;
     const GitMergeMarks & marks_;
-    const bool keeps_;
     bool marksBase_ = false;  // merge.conflictStyle has a conflict show the base's text too
     std::deque<Folder> folders_;  // each after the one it is in; entries point into them
     std::deque<Text> texts_;
