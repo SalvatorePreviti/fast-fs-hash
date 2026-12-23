@@ -63,9 +63,9 @@ namespace fast_fs_hash {
 
     /** The most one positional read asks of the kernel, to bound its commitment. */
     static constexpr size_t PREAD_CHUNK = size_t{512} << 10;
-    /** The most one read asks: macOS read(2) fails past INT_MAX. Far above PREAD_CHUNK, so a whole file read at once
-     *  still takes one call per GiB. */
-    static constexpr size_t READ_CHUNK = size_t{1} << 30;
+    /** The most one read or write asks: macOS fails both past INT_MAX. Far above PREAD_CHUNK, so a whole file read at
+     * once still takes one call per GiB. */
+    static constexpr size_t IO_CHUNK = size_t{1} << 30;
 
    private:
     /** True once open_locked() acquired an flock(LOCK_EX) on `fd`. On macOS this
@@ -278,13 +278,14 @@ namespace fast_fs_hash {
       return file;
     }
 
-    /** Create `path` for read/write, its parent folders too, failing when it exists: a name no other writer holds. */
-    static FSH_NO_INLINE FfshFile create_new(const char * path) noexcept {
+    /** Create `path` for read/write, its parent folders too, failing when it exists: a name no other writer holds.
+     *  Its mode is `mode` less the umask. */
+    static FSH_NO_INLINE FfshFile create_new(const char * path, int mode = 0666) noexcept {
       FfshFile file;
       if ((path == nullptr) || path[0] == '\0') [[unlikely]] {
         return file;
       }
-      file.fd = open_rw_mkdir_fd_(path, O_EXCL);
+      file.fd = open_rw_mkdir_fd_(path, O_EXCL, mode);
       return file;
     }
 
@@ -341,12 +342,12 @@ namespace fast_fs_hash {
     }
 
     /**
-     * Read up to len bytes into buf, at most READ_CHUNK at once (macOS read(2) fails past INT_MAX). Returns bytes read
+     * Read up to len bytes into buf, at most IO_CHUNK at once (macOS read(2) fails past INT_MAX). Returns bytes read
      * (> 0), 0 on EOF, or -1 on error. Retries automatically on EINTR.
      */
     FSH_FORCE_INLINE int64_t read(void * buf, size_t len) noexcept {
       for (;;) {
-        const ssize_t n = ::read(this->fd, buf, len < READ_CHUNK ? len : READ_CHUNK);
+        const ssize_t n = ::read(this->fd, buf, len < IO_CHUNK ? len : IO_CHUNK);
         if (n >= 0) [[likely]] {
           return static_cast<int64_t>(n);
         }
@@ -416,7 +417,7 @@ namespace fast_fs_hash {
     bool write_all(const uint8_t * data, size_t len) noexcept {
       size_t total = 0;
       while (total < len) {
-        const ssize_t n = ::write(this->fd, data + total, len - total);
+        const ssize_t n = ::write(this->fd, data + total, len - total < IO_CHUNK ? len - total : IO_CHUNK);
         if (n > 0) [[likely]] {
           total += static_cast<size_t>(n);
           continue;
@@ -434,7 +435,7 @@ namespace fast_fs_hash {
      *
      *  Mutates the `iov` array on partial writes (advances/shrinks entries).
      *  Caller must pass a local/scratch copy. Retries on EINTR.
-     *  `iovcnt` must be > 0 and within IOV_MAX. */
+     *  `iovcnt` must be > 0 and within IOV_MAX, all of it at most IO_CHUNK. */
     bool write_all_vec(FfshIoVec * iov, int iovcnt) noexcept {
       while (iovcnt > 0) {
         const ssize_t n = ::writev(this->fd, iov, iovcnt);
@@ -498,6 +499,29 @@ namespace fast_fs_hash {
         this->fd, static_cast<off_t>(offset), static_cast<off_t>(len > 0 ? len : 0), POSIX_FADV_SEQUENTIAL
       );
 #  endif
+    }
+
+    /** Orders the bytes written so far before what is written next, a rename of the file too: a machine that stops in
+     *  between never keeps the second without the first. */
+    bool barrier() noexcept {
+#  ifdef __APPLE__
+      // Refused by some volumes, as a network's. EIO is no refusal: the fsync after it could tell success.
+      if (::fcntl(this->fd, F_BARRIERFSYNC) != -1) [[likely]] {
+        return true;
+      }
+      if (errno == EIO) [[unlikely]] {
+        return false;
+      }
+#  endif
+      int rc;
+      do {
+#  ifdef __APPLE__
+        rc = ::fsync(this->fd);
+#  else
+        rc = ::fdatasync(this->fd);
+#  endif
+      } while (rc != 0 && errno == EINTR);
+      return rc == 0;
     }
 
     /** Close a raw fd. */
@@ -958,8 +982,8 @@ namespace fast_fs_hash {
       }
     }
 
-    static int open_rw_fd_(const char * path, int extra) noexcept {
-      return open_eintr_(path, O_RDWR | O_CREAT | O_CLOEXEC | extra, 0666);
+    static int open_rw_fd_(const char * path, int extra, int mode) noexcept {
+      return open_eintr_(path, O_RDWR | O_CREAT | O_CLOEXEC | extra, static_cast<mode_t>(mode));
     }
 
     static int mkdir_p(const char * path, size_t len) noexcept {
@@ -981,8 +1005,8 @@ namespace fast_fs_hash {
       return (::mkdir(buf, 0777) == 0 || errno == EEXIST) ? 0 : -1;
     }
 
-    static int open_rw_mkdir_fd_(const char * path, int extra = 0) noexcept {
-      int fileFd = open_rw_fd_(path, extra);
+    static int open_rw_mkdir_fd_(const char * path, int extra = 0, int mode = 0666) noexcept {
+      int fileFd = open_rw_fd_(path, extra, mode);
       if (fileFd >= 0 || errno != ENOENT) [[likely]] {
         return fileFd;
       }
@@ -991,7 +1015,7 @@ namespace fast_fs_hash {
       while (sep > 0 && path[sep - 1] != '/')
         --sep;
       if (sep > 1 && mkdir_p(path, sep - 1) == 0) {
-        fileFd = open_rw_fd_(path, extra);
+        fileFd = open_rw_fd_(path, extra, mode);
       }
       return fileFd;
     }

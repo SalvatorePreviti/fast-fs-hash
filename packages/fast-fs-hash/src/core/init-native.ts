@@ -18,7 +18,6 @@ import type {
   NearestProjectFiles,
   ProjectRoot,
   PruneResult,
-  WriteFileAtomicResult,
 } from "./public-types";
 
 /** What the native watcher ignores: absolute paths with all under them, then four levels of gitignore lines, the
@@ -293,6 +292,8 @@ export type NativeGitLog = [
   before: number | undefined,
   since: number | undefined,
   ancestryPath: boolean,
+  /** The boundary commits too, a `-` before the id of each. */
+  boundary: boolean,
   /** 0, the ids alone, a line each; 1, each commit's changed names too, as logRecordsOf reads them; 2, with renames. */
   names: number,
 ];
@@ -438,12 +439,20 @@ export interface BindingExportNative {
     this: void,
     path: string,
     data: string | ArrayBufferView | ArrayBuffer,
-  ): Promise<WriteFileAtomicResult>;
-  writeFileAtomicIfChanged(
+    mode?: number,
+    newMode?: number,
+    onlyIfChanged?: boolean,
+    flush?: boolean,
+  ): Promise<boolean>;
+  writeFileAtomicSync(
     this: void,
     path: string,
     data: string | ArrayBufferView | ArrayBuffer,
-  ): Promise<WriteFileAtomicResult>;
+    mode?: number,
+    newMode?: number,
+    onlyIfChanged?: boolean,
+    flush?: boolean,
+  ): boolean;
   /** POSIX only. `out` needs `pathCount + 2` slots: [0] kept, [1] rejected, [2…] rejected input indices. */
   normalizeEncodePaths(this: void, rootPath: Uint8Array, rawPaths: Uint8Array, out: Int32Array): Buffer;
   findProjectRoot(this: void, startPath: string, homePath?: string, stopPath?: string): Promise<ProjectRoot>;
@@ -763,6 +772,15 @@ export interface BindingExportNative {
     ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]
   ): Promise<Buffer | null>;
   gitMergedIntoSync(this: void, ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]): Buffer | null;
+  /** As gitMergedInto. */
+  gitRefsContaining(
+    this: void,
+    ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]
+  ): Promise<Buffer | null>;
+  gitRefsContainingSync(
+    this: void,
+    ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]
+  ): Buffer | null;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;
