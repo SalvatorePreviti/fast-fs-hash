@@ -81,26 +81,25 @@ namespace fast_fs_hash {
     const Napi::Value global = value.Get("configGlobal");
     const Napi::Value system = value.Get("configSystem");
     const std::string noSystem = str(value.Get("noSystem"));
-    GitEnv env{
-      .home = str(value.Get("home")),
-      .xdgConfigHome = str(value.Get("xdgConfigHome")),
-      .configGlobal = str(global),
-      .hasConfigGlobal = global.IsString(),
-      .path = given(value.Get("path")),
-      .developerDir = str(value.Get("developerDir")),
-      .pwd = str(value.Get("pwd")),
-      .ceilings = place(value.Get("ceilings")).value_or(std::string()),
-      .gitDir = place(value.Get("gitDir")),
-      .workTree = place(value.Get("workTree")),
-      .indexFile = place(value.Get("indexFile")),
-      .configSystemFile = str(system),
-      .hasConfigSystemFile = system.IsString(),
-      .noSystem = git_config_truth_(noSystem).value_or(false),
-      .attrNoSystem = git_config_truth_(str(value.Get("attrNoSystem"))),
-      .acrossFilesystem = git_config_truth_(str(value.Get("acrossFilesystem"))),
-      .timeZone = given(value.Get("timeZone")),
-      .characters = given(value.Get("characters")),
-    };
+    GitEnv env;
+    env.home = str(value.Get("home"));
+    env.xdgConfigHome = str(value.Get("xdgConfigHome"));
+    env.configGlobal = str(global);
+    env.hasConfigGlobal = global.IsString();
+    env.path = given(value.Get("path"));
+    env.developerDir = str(value.Get("developerDir"));
+    env.pwd = str(value.Get("pwd"));
+    env.ceilings = place(value.Get("ceilings")).value_or(std::string());
+    env.gitDir = place(value.Get("gitDir"));
+    env.workTree = place(value.Get("workTree"));
+    env.indexFile = place(value.Get("indexFile"));
+    env.configSystemFile = str(system);
+    env.hasConfigSystemFile = system.IsString();
+    env.noSystem = git_config_truth_(noSystem).value_or(false);
+    env.attrNoSystem = git_config_truth_(str(value.Get("attrNoSystem")));
+    env.acrossFilesystem = git_config_truth_(str(value.Get("acrossFilesystem")));
+    env.timeZone = given(value.Get("timeZone"));
+    env.characters = given(value.Get("characters"));
     env.otherOwner = str(value.Get("otherOwner"));
     env.sudoUser = str(value.Get("sudoUser"));
     if (const Napi::Value set = value.Get("rare"); set.IsObject()) {

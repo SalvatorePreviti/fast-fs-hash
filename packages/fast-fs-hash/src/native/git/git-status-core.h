@@ -17,6 +17,7 @@
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 #include "git/git-filter-core.h"
+#include "git/git-folder-core.h"
 #include "git/git-index-core.h"
 #include "git/git-index-entries.h"
 #include "git/git-repository-core.h"
@@ -60,6 +61,8 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_STATUS_NESTED =
     11;  // GitEntryJudge's: a folder with a .git is there, git_nested_head_'s to tell
   inline constexpr uint8_t GIT_STATUS_DENIED = 12;  // GitEntryJudge's: the user may not look, git names it in an error
+
+  inline constexpr uint8_t GIT_STATUS_FOLDER = 13;  // git_status_untracked_'s: a folder, what it holds tells
 
   /** What a failed stat says, `kind` git_failed_kind_'s. */
   inline constexpr uint8_t git_failed_status_(GitEntryKind kind) noexcept {
@@ -245,18 +248,19 @@ namespace fast_fs_hash {
     std::unordered_map<std::string_view, Folder> folders_;
   };
 
-  /** Untracked for a file or symlink git ls-files --others lists at `path`, absent where nothing is there (its name or
-   *  a folder on its way missing, or a file on its way), else unknown. `enters(folder)`: false of a nested repository.
-   *  `holder`: no regular file, so index entries may lie below it (GIT_STATUS_TRACKED). */
-  template <typename Enters>
+  /** Untracked for a file or symlink git ls-files --others lists at `path`, GIT_STATUS_FOLDER for a folder git reaches,
+   *  absent where nothing is there, else unknown; `holding()` (index entries lie below it): tracked, for a file as
+   *  itself. `enters(folder)`: false of a nested repository. */
+  template <typename Enters, typename Holding>
   inline uint8_t git_status_untracked_(
     const std::string & top,
     const std::string & path,
     bool fold,
     GitStatusFolders & folders,
     const Enters & enters,
-    bool & holder
+    const Holding & holding
   ) {
+    uint8_t code = GIT_STATUS_UNTRACKED;
 #ifdef _WIN32
     std::wstring wide;
     if (!git_wide_(path, wide)) {
@@ -264,27 +268,35 @@ namespace fast_fs_hash {
     }
     const DWORD attributes = ::GetFileAttributesW(wide.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES) {
-      holder = true;
       const DWORD error = ::GetLastError();
       // ERROR_DIRECTORY: a file on the way where a folder is named
-      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_DIRECTORY
+      return holding() ? GIT_STATUS_TRACKED
+        : error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_DIRECTORY
         ? GIT_STATUS_ABSENT
         : GIT_STATUS_UNKNOWN;
     }
-    holder = (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0;
-    const uint8_t link = git_win_link_(wide, attributes);
-    if (link == 2 || (link == 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)) {
-      return GIT_STATUS_UNKNOWN;  // a folder, a junction too (a link to one is a link: git lists it), or unreadable
+    if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 && holding()) {
+      return GIT_STATUS_TRACKED;
+    }
+    const GitEntryKind kind = git_entry_kind_(wide, attributes);
+    if (kind == GitEntryKind::FOLDER) {
+      code = GIT_STATUS_FOLDER;
+    } else if (kind != GitEntryKind::FILE) {
+      return GIT_STATUS_UNKNOWN;  // a junction, which git reads as a folder (a link to one is a link: git lists it)
     }
 #else
     struct stat st{};
     if (::lstat(path.c_str(), &st) != 0) {
-      holder = true;
-      return errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_ABSENT : GIT_STATUS_UNKNOWN;
+      const bool gone = errno == ENOENT || errno == ENOTDIR;
+      return holding() ? GIT_STATUS_TRACKED : gone ? GIT_STATUS_ABSENT : GIT_STATUS_UNKNOWN;
     }
-    holder = !S_ISREG(st.st_mode);  // a file answers as itself; any other kind may stand where entries lie
-    if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) {
-      return GIT_STATUS_UNKNOWN;  // a folder, or a FIFO or socket: git lists neither as untracked
+    if (!S_ISREG(st.st_mode) && holding()) {
+      return GIT_STATUS_TRACKED;  // a file answers as itself; any other kind may stand where entries lie
+    }
+    if (S_ISDIR(st.st_mode)) {
+      code = GIT_STATUS_FOLDER;
+    } else if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) {
+      return GIT_STATUS_UNKNOWN;  // a FIFO or a socket: git lists neither as untracked
     }
 #endif
     for (size_t start = watch_below_len(top);;) {
@@ -301,8 +313,7 @@ namespace fast_fs_hash {
       }
       start = slash + 1;
     }
-    return path.rfind('/') + 1 != watch_below_len(top) || folders.listed(top) ? GIT_STATUS_UNTRACKED
-                                                                              : GIT_STATUS_UNKNOWN;
+    return path.rfind('/') + 1 != watch_below_len(top) || folders.listed(top) ? code : GIT_STATUS_UNKNOWN;
   }
 
   /** A tracked file's answer where a folder is now: its files are untracked, but git compares a repository's commit. */
@@ -1500,7 +1511,8 @@ namespace fast_fs_hash {
     }
     GitIgnoreRules & rules = indexed ? *indexed : *settings->rules;
     const GitIgnoreCall call = rules.begin(repository.since);
-    // A path with no entry of its own: untracked, absent, tracked (entries below it) or unknown, by the index and disk
+    // A path with no entry of its own: untracked, a folder's, absent, tracked (entries below it) or unknown, by the
+    // index and disk
     const auto unlisted = [&](const std::string & path, const std::string & rel) {
       for (size_t slash = rel.find('/'); slash != std::string::npos; slash = rel.find('/', slash + 1)) {
         const auto above = range(rel.substr(0, slash));
@@ -1515,7 +1527,6 @@ namespace fast_fs_hash {
           return GIT_STATUS_UNKNOWN;  // under a sparse index's folder: only its tree object names its files
         }
       }
-      bool holder = false;
       // git enters a nested repository whose folder the index has files of, by the rules of this one alone
       const auto enters = [&](const std::string & folder) {
         return git_nested_(folder, gitDir) == GitNested::NO ||
@@ -1523,15 +1534,26 @@ namespace fast_fs_hash {
       };
       // `rel` is composed as git composes what it is asked and what it reads from disk: an entry, or a rule, of
       // another normalization names another file to git as well
-      const uint8_t code = git_status_untracked_(top, path, fold, judge.folders, enters, holder);
-      return holder && holding.contains(rel) ? GIT_STATUS_TRACKED : code;  // as git ls-files lists the entries below it
+      return git_status_untracked_(top, path, fold, judge.folders, enters, [&] {
+        return holding.contains(rel);
+      });
+    };
+    // The state of a folder git reaches and has no entry below, the top too: that of the files in it
+    const auto holds = [&](const std::string & path) {
+      switch (git_folder_holds_(path, path == top, gitDir, config, ignored ? &rules : nullptr, call)) {
+        case GitFolderHolds::NOTHING: return GIT_STATUS_ABSENT;
+        case GitFolderHolds::IGNORED: return GIT_STATUS_IGNORED;
+        case GitFolderHolds::UNTRACKED: return GIT_STATUS_UNTRACKED;
+        case GitFolderHolds::UNKNOWN: break;
+      }
+      return GIT_STATUS_UNKNOWN;
     };
 
     for (size_t i = 0; i < paths.size(); ++i) {
       const std::string & path = paths[i];
       const std::string & rel = rels[i];
       if (rel.empty()) {
-        out[i] = path == top && !indexAbsent     ? GIT_STATUS_TRACKED
+        out[i] = path == top                     ? (indexAbsent ? holds(path) : GIT_STATUS_TRACKED)
           : path.find('\0') != std::string::npos ? GIT_STATUS_ABSENT
                                                  : GIT_STATUS_UNKNOWN;  // outside the work tree
         continue;
@@ -1545,14 +1567,17 @@ namespace fast_fs_hash {
             return (named.entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK;
           })) {
         // `x/` names no file: a folder's state, or none
-        out[i] = holding.contains(rel)               ? GIT_STATUS_TRACKED
-          : unlisted(path, rel) == GIT_STATUS_ABSENT ? GIT_STATUS_ABSENT
-                                                     : GIT_STATUS_UNKNOWN;
+        const uint8_t code = holding.contains(rel) ? GIT_STATUS_TRACKED : unlisted(path, rel);
+        out[i] = code == GIT_STATUS_FOLDER                          ? holds(path)
+          : code == GIT_STATUS_TRACKED || code == GIT_STATUS_ABSENT ? code
+                                                                    : GIT_STATUS_UNKNOWN;
         continue;
       }
       if (found.empty()) {
         const uint8_t code = unlisted(path, rel);
-        if (ignored && code == GIT_STATUS_UNTRACKED) {
+        if (code == GIT_STATUS_FOLDER) {
+          out[i] = holds(path);
+        } else if (ignored && code == GIT_STATUS_UNTRACKED) {
           const uint8_t answer = rules.of(path, call, false);
           out[i] = answer == GIT_IGNORED_YES ? GIT_STATUS_IGNORED
             : answer == GIT_IGNORED_NO       ? GIT_STATUS_UNTRACKED

@@ -21,23 +21,6 @@
 
 namespace fast_fs_hash {
 
-  /** Of `env`, what a read of the config rests on, the rest as unset. */
-  inline GitEnv git_config_env_(const GitEnv & env) {
-    GitEnv kept;
-    kept.home = env.home;
-    kept.xdgConfigHome = env.xdgConfigHome;
-    kept.configGlobal = env.configGlobal;
-    kept.hasConfigGlobal = env.hasConfigGlobal;
-    kept.path = env.path;
-    kept.developerDir = env.developerDir;
-    kept.configSystemFile = env.configSystemFile;
-    kept.hasConfigSystemFile = env.hasConfigSystemFile;
-    kept.noSystem = env.noSystem;
-    kept.attrNoSystem = env.attrNoSystem;
-    kept.config = env.config;
-    return kept;
-  }
-
   /** The last whole config read of one repository with one environment; held by its readers, then freed with its entry
    *  in the registry (of()). */
   class GitSharedConfig : NonCopyable {
@@ -46,9 +29,10 @@ namespace fast_fs_hash {
     // About the heap bytes of every record read here and still held, which each JS environment holding it reports once
     const std::shared_ptr<std::atomic<int64_t>> held = std::make_shared<std::atomic<int64_t>>(0);
 
-    static std::shared_ptr<GitSharedConfig> of(GitConfigDirs dirs, const GitEnv & env) {
-      static auto * const registry = new GitSharedRegistry<GitSharedConfig, std::pair<GitConfigDirs, GitEnv>>();
-      const std::pair<GitConfigDirs, GitEnv> key{std::move(dirs), git_config_env_(env)};
+    static std::shared_ptr<GitSharedConfig> of(GitConfigDirs dirs, const GitConfigFilesEnv & env) {
+      static auto * const registry =
+        new GitSharedRegistry<GitSharedConfig, std::pair<GitConfigDirs, GitConfigFilesEnv>>();
+      const std::pair<GitConfigDirs, GitConfigFilesEnv> key{std::move(dirs), env};
       return registry->of(key, [&key] {
         return new GitSharedConfig(key);
       });
@@ -134,7 +118,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    explicit GitSharedConfig(const std::pair<GitConfigDirs, GitEnv> & key) :
+    explicit GitSharedConfig(const std::pair<GitConfigDirs, GitConfigFilesEnv> & key) :
       dirs(key.first), env_(key.second), xdgGit_(git_xdg_dir_(key.second)) {}
 
     /** The real path of `commonDir` where it is `gitDir` and `..` alone, as git worktree writes it: no link is on the
@@ -163,7 +147,7 @@ namespace fast_fs_hash {
              });
     }
 
-    const GitEnv env_;
+    const GitConfigFilesEnv env_;
     const std::string xdgGit_;
     std::mutex mutex_;  // the two below; never held over a read of the disk
     std::shared_ptr<const GitConfigRecord> kept_;

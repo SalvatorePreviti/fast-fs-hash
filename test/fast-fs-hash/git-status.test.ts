@@ -182,6 +182,10 @@ function gitRules(dir: string, names: string[], env: NodeJS.ProcessEnv = GIT_ENV
   const marked = (mark: string, name: string) =>
     status.some((line) => line === `${mark} ${name}` || (line.endsWith("/") && `${mark} ${name}`.startsWith(line)));
   const says = names.flatMap((name): [string, string][] => {
+    const below = [...listed, ...left].filter((each) => each.startsWith(`${name}/`));
+    if (below.length > 0) {
+      return [[name, below.every((each) => left.includes(each)) ? "ignored" : "untracked"]];
+    }
     const ignored = left.includes(name);
     if (!ignored && !listed.includes(name)) {
       return [];
@@ -957,7 +961,7 @@ describe("GitRepository.status", () => {
   });
 
   it.skipIf(isWindows)(
-    "answers tracked for a path with index entries below it, as git ls-files lists them: a folder, a symlink over one, one gone; names fold as for files; unknown for a folder with none",
+    "answers tracked for a path with index entries below it, as git ls-files lists them: a folder, a symlink over one, one gone; names fold as for files; not for a folder with none",
     () => {
       const { dir, folding } = kept(() => {
         const dir = repo({ "a/b.txt": "1", "c/z.txt": "1", "e/f/g.txt": "1", "gone/h.txt": "1", "file/k.txt": "1" });
@@ -979,13 +983,13 @@ describe("GitRepository.status", () => {
         a: "tracked",
         c: "tracked",
         "c/z.txt": "clean",
-        d: "unknown",
+        d: "untracked",
         e: "tracked",
         "e/f": "tracked",
         gone: "tracked",
         file: "untracked",
         "u.txt": "untracked",
-        "a-real": "unknown",
+        "a-real": "untracked",
       });
     },
   );
@@ -1410,7 +1414,7 @@ describe("GitRepository.status", () => {
         dir: {
           "new.txt": "untracked",
           "gone.txt": "absent",
-          n: "unknown",
+          n: "untracked", // git status lists the folder of a repository, nothing in it
           "n/x.txt": "unknown",
           "locked/b.txt": isWindows ? "clean" : "unknown", // Windows: chmod leaves the folder readable
           ".git/config": "unknown",
@@ -1479,7 +1483,7 @@ describe("GitRepository.status", () => {
         "linked/.gitignore": "untracked",
         "linked/folder-only": "untracked",
         "link.log": "ignored",
-        "out/sub": "unknown",
+        "out/sub": "ignored",
         "none.log": "absent",
       },
       async: [...Object.values(answers), "ignored"],

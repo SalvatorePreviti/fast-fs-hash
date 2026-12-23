@@ -466,6 +466,21 @@ describe("GitRepository and what git converts", () => {
       ]);
     });
 
+    it("finds git-lfs in a relative folder of PATH from the work tree's top, wherever it is asked", async () => {
+      const { alone, env } = paths();
+      const root = cases.copied(repository());
+      cases.puts(root, { "deep/file": "" });
+      mkdirSync(`${root}/tools`);
+      symlinkSync(`${env.PATH.split(":")[0]}/git-lfs`, `${root}/tools/git-lfs`);
+      const relative = { ...alone, PATH: `tools:${alone.PATH}` };
+      const says = await cases.keepAnswers(() => cases.states(root, ["text.bin"], false, relative));
+      expect(says).toEqual(["clean"]);
+      for (const from of ["", "/deep"]) {
+        const repository = new GitRepository({ root: root + from, env: relative, filters: false });
+        expect(repository.statusSync([`${root}/text.bin`]), from).toEqual(says);
+      }
+    });
+
     it("starts git-lfs where the filter does more, or only it can tell a content", async () => {
       const { alone, env } = paths();
       const root = cases.copied(repository());
