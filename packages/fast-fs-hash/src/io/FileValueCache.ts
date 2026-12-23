@@ -4,10 +4,10 @@
  * @module
  */
 
-import { mkdirSync, readFileSync, renameSync, rmSync, stat, statSync, writeFileSync, type Stats } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync, stat, statSync, type Stats } from "node:fs";
 
 import type { FileValueCacheOptions } from "../core/public-types";
+import { writeFileAtomicSync } from "./files";
 
 /** The layout of the file values are saved in: `[FORMAT, version, SavedRow[]]`. A file of another is read as empty. */
 const FORMAT = 1;
@@ -70,19 +70,6 @@ function sameStamp(a: FileStamp | null, b: FileStamp | null): boolean {
     a.ctimeMs === b.ctimeMs &&
     a.ino === b.ino
   );
-}
-
-/** Writes `file` whole or not at all, its folders made. Not ordered on the disk: a cut file is read as empty. */
-function writeWhole(file: string, text: string): void {
-  mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.${Math.random().toString(16).slice(2, 10)}.tmp`;
-  try {
-    writeFileSync(temp, text, { flag: "wx" });
-    renameSync(temp, file);
-  } catch (error) {
-    rmSync(temp, { force: true });
-    throw error;
-  }
 }
 
 /**
@@ -212,7 +199,8 @@ export class FileValueCache<T> {
         rows.push([path, stamp.size, stamp.mtimeMs, stamp.ctimeMs, stamp.ino, value]);
       }
     }
-    writeWhole(disk.file, JSON.stringify([FORMAT, disk.version, rows]));
+    // Unflushed: a file that a power cut leaves empty or cut is read as empty.
+    writeFileAtomicSync(disk.file, JSON.stringify([FORMAT, disk.version, rows]), { flush: false });
     this.#unsaved = false;
   }
 
