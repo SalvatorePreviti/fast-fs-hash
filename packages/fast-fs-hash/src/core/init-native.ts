@@ -181,6 +181,8 @@ export type NativeGitSearchArgs = [
   pathspecs: readonly string[] | undefined,
   /** Its byte set to other than 0 stops the call; `undefined`: nothing does. */
   stop: Uint8Array | undefined,
+  /** The lines in place of the names; `binary` is then false. */
+  lines: boolean,
 ];
 
 /** One gitUntracked call's, as gitTracked's. */
@@ -677,7 +679,7 @@ export interface BindingExportNative {
   /** Names from the top, each ended by NUL. */
   gitTracked(this: void, repository: NativeGitRepository, ...args: NativeGitTrackedArgs): Promise<Buffer | null>;
   gitTrackedSync(this: void, repository: NativeGitRepository, ...args: NativeGitTrackedArgs): Buffer | null;
-  /** As gitTracked. */
+  /** As gitTracked; with `lines`, what git grep -n -z -I prints. */
   gitSearch(this: void, repository: NativeGitRepository, ...args: NativeGitSearchArgs): Promise<Buffer | null>;
   gitSearchSync(this: void, repository: NativeGitRepository, ...args: NativeGitSearchArgs): Buffer | null;
   /** As gitTracked. */

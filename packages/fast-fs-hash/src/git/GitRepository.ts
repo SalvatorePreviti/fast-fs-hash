@@ -52,6 +52,7 @@ import type {
   GitRepositoryOptions,
   GitShortIdOptions,
   GitStatusOptions,
+  GitSearchLinesOptions,
   GitSearchOptions,
   GitTrackedOptions,
   GitTreeOptions,
@@ -886,31 +887,35 @@ export class GitRepository {
    *   it is not told.
    */
   public async search(texts: string | readonly string[], options?: GitSearchOptions): Promise<Buffer | null> {
-    const signal = options?.signal;
-    if (!signal) {
-      return gitSearch(this.#native, ...this.#searchArgs(texts, options));
-    }
-    const stop = new Uint8Array(1);
-    const args = this.#searchArgs(texts, options, stop);
-    signal.throwIfAborted();
-    const onAbort = () => {
-      stop[0] = 1;
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    try {
-      const names = await gitSearch(this.#native, ...args);
-      signal.throwIfAborted();
-      return names;
-    } finally {
-      signal.removeEventListener("abort", onAbort);
-    }
+    return this.#search(texts, options, false);
   }
 
   /** {@link search} on the JS thread, where no `signal` can stop it once begun. */
   public searchSync(texts: string | readonly string[], options?: GitSearchOptions): Buffer | null {
-    const args = this.#searchArgs(texts, options);
-    options?.signal?.throwIfAborted();
-    return gitSearchSync(this.#native, ...args);
+    return this.#searchSync(texts, options, false);
+  }
+
+  /**
+   * The lines that hold one of `texts`, byte for byte as `git grep -n -z -I -F --full-name` prints them: the file's
+   * name from the top, a NUL, the line's number from 1, a NUL, the line and a `\n`. A line is given once, whatever it
+   * holds, with the `\r` it ends in and any NUL in it; the last one of a file gets its `\n` where it has none. The
+   * files are those {@link search} names with `binary: false`, in its order, and so are `null` and what is thrown.
+   *
+   * @example
+   * ```ts
+   * const lines = await repository.searchLines("TODO", { words: true });
+   * for (const [, name, line, text] of lines?.toString().matchAll(/([^\0]*)\0(\d+)\0(.*)\n/g) ?? []) {
+   *   console.log(`${name}:${line}: ${text}`);
+   * }
+   * ```
+   */
+  public async searchLines(texts: string | readonly string[], options?: GitSearchLinesOptions): Promise<Buffer | null> {
+    return this.#search(texts, options, true);
+  }
+
+  /** {@link searchLines} on the JS thread, where no `signal` can stop it once begun. */
+  public searchLinesSync(texts: string | readonly string[], options?: GitSearchLinesOptions): Buffer | null {
+    return this.#searchSync(texts, options, true);
   }
 
   /**
@@ -1543,9 +1548,41 @@ export class GitRepository {
     return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
   }
 
+  async #search(
+    texts: string | readonly string[],
+    options: GitSearchOptions | undefined,
+    lines: boolean,
+  ): Promise<Buffer | null> {
+    const signal = options?.signal;
+    if (!signal) {
+      return gitSearch(this.#native, ...this.#searchArgs(texts, options, lines));
+    }
+    const stop = new Uint8Array(1);
+    const args = this.#searchArgs(texts, options, lines, stop);
+    signal.throwIfAborted();
+    const onAbort = () => {
+      stop[0] = 1;
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const found = await gitSearch(this.#native, ...args);
+      signal.throwIfAborted();
+      return found;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  #searchSync(texts: string | readonly string[], options: GitSearchOptions | undefined, lines: boolean): Buffer | null {
+    const args = this.#searchArgs(texts, options, lines);
+    options?.signal?.throwIfAborted();
+    return gitSearchSync(this.#native, ...args);
+  }
+
   #searchArgs(
     texts: string | readonly string[],
     options: GitSearchOptions | undefined,
+    lines: boolean,
     stop?: Uint8Array,
   ): NativeGitSearchArgs {
     const [folders, pathspecs] = askedOf(options);
@@ -1555,10 +1592,11 @@ export class GitRepository {
       options?.untracked ?? false,
       options?.words ?? false,
       options?.ignoreCase ?? false,
-      options?.binary ?? true,
+      !lines && (options?.binary ?? true),
       folders,
       pathspecs,
       stop,
+      lines,
     ];
   }
 

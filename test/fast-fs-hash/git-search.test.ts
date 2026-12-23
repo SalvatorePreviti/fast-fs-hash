@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 
-import type { GitSearchOptions } from "fast-fs-hash";
+import type { GitSearchLinesOptions, GitSearchOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
@@ -16,11 +16,16 @@ afterAll(() => cases.clean());
 
 const namesIn = (names: Buffer | null): string[] | null => names?.toString().split("\0").slice(0, -1) ?? null;
 
-/** What git grep names in `dir`; null where it fails. */
-function gitSays(dir: string, texts: readonly string[], options: GitSearchOptions): string[] | null {
+/** What git grep prints in `dir`, asked for names or lines by `form`; null where it fails. */
+function gitPrints(
+  dir: string,
+  form: readonly string[],
+  texts: readonly string[],
+  options: GitSearchOptions,
+): Buffer | null {
   const { code, out } = cases.askSync(dir, [
     "grep",
-    "-l",
+    ...form,
     "-z",
     "-F",
     ...(options.index === true ? ["--cached"] : []),
@@ -32,10 +37,28 @@ function gitSays(dir: string, texts: readonly string[], options: GitSearchOption
     "--",
     ...(options.pathspecs ?? []),
   ]);
-  return code > 1 ? null : namesIn(out);
+  return code > 1 ? null : out;
 }
 
-/** Expects git's answer of both methods, and gives it. */
+/** What git grep names in `dir`; null where it fails. */
+const gitSays = (dir: string, texts: readonly string[], options: GitSearchOptions): string[] | null =>
+  namesIn(gitPrints(dir, ["-l"], texts, options));
+
+/** Expects git's lines of both methods, and gives them, each NUL a `|`. */
+async function expectLines(
+  dir: string,
+  texts: string | readonly string[],
+  options: GitSearchLinesOptions = {},
+): Promise<string[] | null> {
+  const says = gitPrints(dir, ["-n"], [texts].flat(), { ...options, binary: false });
+  using repository = cases.repository(dir);
+  const about = `lines of ${JSON.stringify([texts, options])}`;
+  expect((await repository.searchLines(texts, options))?.toString("latin1"), about).toBe(says?.toString("latin1"));
+  expect(repository.searchLinesSync(texts, options)?.toString("latin1"), about).toBe(says?.toString("latin1"));
+  return says?.toString().replaceAll("\0", "|").split("\n").slice(0, -1) ?? null;
+}
+
+/** Expects git's names of both methods, and gives them; its lines too. */
 async function expectSearch(
   dir: string,
   texts: string | readonly string[],
@@ -46,6 +69,8 @@ async function expectSearch(
   const about = JSON.stringify([texts, options]);
   expect(namesIn(await repository.search(texts, options)), about).toEqual(says);
   expect(namesIn(repository.searchSync(texts, options)), about).toEqual(says);
+  const { binary: _, ...lines } = options;
+  await expectLines(dir, texts, lines);
   return says;
 }
 
@@ -493,11 +518,108 @@ describe("GitRepository.search", () => {
   it("stops the native search by its byte", async () => {
     const native = binding.gitRepositoryCreate(aged({ f: "needle" }), gitRepositoryEnv(cases.env), true, false);
     const ask = (stop: number) =>
-      [["needle"], false, false, false, false, true, undefined, undefined, new Uint8Array([stop])] as const;
+      [["needle"], false, false, false, false, true, undefined, undefined, new Uint8Array([stop]), false] as const;
     expect(namesIn(await binding.gitSearch(native, ...ask(0)))).toEqual(["f"]);
     expect(await binding.gitSearch(native, ...ask(1))).toBeNull();
     expect(binding.gitSearchSync(native, ...ask(1))).toBeNull();
     binding.gitRepositoryDispose(native);
+  });
+
+  it("gives each line that holds one of the texts once, with its number", async () => {
+    const dir = cases.kept(() =>
+      aged({
+        "a/both": "foo bar foo\n\nbar\nnone\nfoo",
+        b: "foo\r\nx\r\nbar\r\n",
+        binary: "foo\0\n",
+        blank: "\n\n",
+        empty: "",
+        late: `${"x\n".repeat(4500)}a\0foo\n`,
+        words: "foobar\nbar_ bar\nFoo\n",
+      }),
+    );
+    expect(await expectLines(dir, ["bar", "foo"])).toEqual([
+      "a/both|1|foo bar foo",
+      "a/both|3|bar",
+      "a/both|5|foo",
+      "b|1|foo\r",
+      "b|3|bar\r",
+      "late|4501|a|foo",
+      "words|1|foobar",
+      "words|2|bar_ bar",
+    ]);
+    expect(await expectLines(dir, ["foo", "bar"], { index: true, words: true, ignoreCase: true })).toEqual([
+      "a/both|1|foo bar foo",
+      "a/both|3|bar",
+      "a/both|5|foo",
+      "b|1|foo\r",
+      "b|3|bar\r",
+      "late|4501|a|foo",
+      "words|2|bar_ bar",
+      "words|3|Foo",
+    ]);
+    expect(await expectLines(dir, "", { pathspecs: ["a", "b", "blank", "empty"] })).toEqual([
+      "a/both|1|foo bar foo",
+      "a/both|2|",
+      "a/both|3|bar",
+      "a/both|4|none",
+      "a/both|5|foo",
+      "b|1|foo\r",
+      "b|2|x\r",
+      "b|3|bar\r",
+      "blank|1|",
+      "blank|2|",
+    ]);
+    expect(await expectLines(dir, "nowhere")).toEqual([]);
+    expect(await expectLines(dir, "foo", { index: true, untracked: true })).toBeNull();
+  });
+
+  it("gives git's lines of files of every shape, for texts that meet and overlap", async () => {
+    let seed = 20261223;
+    const next = (below: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return (seed >>> 16) % below;
+    };
+    const files = Object.fromEntries(
+      Array.from({ length: 150 }, (_, i) => [
+        String(1000 + i),
+        Array.from({ length: next(180) }, () => "aabAB_ .\n\r\n"[next(11)]).join(""),
+      ]),
+    );
+    const dir = cases.kept(() => {
+      const made = aged(files);
+      cases.puts(made, { new: "ab\naab" });
+      return made;
+    });
+    for (const texts of [["ab"], ["a", "ab"], ["aa", "b_", "."], ["B", ""], ["ba ", "\r"], ["a\nb"]]) {
+      for (const words of [false, true]) {
+        for (const ignoreCase of [false, true]) {
+          await expectLines(dir, texts, { words, ignoreCase, untracked: true });
+        }
+      }
+    }
+  });
+
+  it("numbers the lines of a large file on the disk, one cut between two pieces or longer than one whole", async () => {
+    const PIECE = 256 * 1024;
+    const files: Record<string, string> = {
+      long: `needle\n${"-".repeat(PIECE * 3)}needle${"-".repeat(PIECE)}\nx\nneedle\n`,
+      open: `${"x\n".repeat(PIECE)}${"-".repeat(PIECE * 2)}needle`,
+      nul: `${"needle\n".repeat(80_000)}\0needle\n${"needle\n".repeat(10)}`,
+      zeros: `${"\0".repeat(PIECE * 2)}\nneedle\n`,
+    };
+    for (const back of [0, 1, 2, 5, 6, 7, 8]) {
+      files[`cut${back}`] =
+        `${"-\n".repeat((PIECE - 8) / 2)}${"-".repeat(8 - back)}needle\nneedle\n${"-\n".repeat(PIECE)}needle`;
+    }
+    const dir = cases.kept(() => {
+      const made = cases.repo({ kept: "needle" });
+      cases.puts(made, files);
+      return made;
+    });
+    const lines = await expectLines(dir, "needle", { untracked: true });
+    expect(lines).toHaveLength(1 + 3 + 1 + 80_011 + 7 * 3);
+    expect(lines?.at(-1)?.slice(0, 7)).toBe("open|26");
+    await expectLines(dir, ["needle", "x"], { untracked: true, words: true });
   });
 
   it("rejects with its signal's reason, aborted before or meanwhile", async () => {
@@ -510,5 +632,7 @@ describe("GitRepository.search", () => {
     controller.abort(reason);
     await expect(search).rejects.toBe(reason);
     expect(namesIn(await repository.search("one", { signal: new AbortController().signal }))).toEqual(["crlf"]);
+    await expect(repository.searchLines("foo", { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+    expect(() => repository.searchLinesSync("foo", { signal: AbortSignal.abort(reason) })).toThrow(reason);
   });
 });

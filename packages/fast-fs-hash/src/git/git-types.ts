@@ -178,6 +178,9 @@ export interface GitSearchOptions {
   signal?: AbortSignal | null | undefined;
 }
 
+/** Options for {@link GitRepository.searchLines}: a binary file is always left out. */
+export type GitSearchLinesOptions = Omit<GitSearchOptions, "binary">;
+
 /** Options for {@link GitRepository.untracked}. */
 export interface GitUntrackedOptions {
   /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working

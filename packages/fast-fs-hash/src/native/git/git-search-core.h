@@ -1,7 +1,8 @@
 /**
- * git-search-core.h — the files whose text holds one of some strings, as git grep -l -z -F names them, without a git
- * process. A file its index entry still describes is searched in its blob, in packs mapped already: opening it costs
- * several times more. No answer, never a guess, where only git can tell.
+ * git-search-core.h — the files whose text holds one of some strings, as git grep -l -z -F names them, or the lines
+ * that hold one, as git grep -n -z -I -F prints them, without a git process. A file its index entry still describes is
+ * searched in its blob, in packs mapped already: opening it costs several times more. No answer, never a guess, where
+ * only git can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_SEARCH_CORE_H
@@ -45,6 +46,7 @@ namespace fast_fs_hash {
     bool words = false;
     bool ignoreCase = false;
     bool binary = true;  // false: those git takes for binary are left out
+    bool lines = false;  // the lines in place of the names, with `binary` false
     const volatile uint8_t * stop = nullptr;  // not 0: the answer is not wanted any more
     bool everything = true;  // false: only what `folders` names
     std::vector<std::string> folders;  // names from the top
@@ -65,15 +67,17 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Whether `text` holds it. `begins`, `ends`: whether `text` does with the file's; else what a word there touches
-     *  is not known, and it is not found. */
-    bool in(std::string_view text, bool begins, bool ends) const noexcept {
+    static constexpr size_t NONE = std::string_view::npos;
+
+    /** Where `text` holds it first from `at` on, an `at` within it; or NONE. `begins`, `ends`: whether `text` does with
+     *  the file's; else what a word there touches is not known, and it is not found. */
+    size_t find(std::string_view text, size_t at, bool begins, bool ends) const noexcept {
       const size_t length = this->text_.size();
       if (length == 0) {
-        return !this->words_ && !text.empty();  // in each line
+        return !this->words_ && at < text.size() ? at : NONE;  // in each line
       }
-      if (text.size() < length) {
-        return false;
+      if (text.size() - at < length) {
+        return NONE;
       }
       const auto * const bytes = reinterpret_cast<const uint8_t *>(text.data());
       const size_t starts = text.size() - length + 1;
@@ -81,7 +85,6 @@ namespace fast_fs_hash {
       const auto last = static_cast<uint8_t>(this->text_.back());
       const auto foldFirst = static_cast<uint8_t>(this->folds_.front());
       const auto foldLast = static_cast<uint8_t>(this->folds_.back());
-      size_t at = 0;
       for (; at + BLOCK <= starts; at += BLOCK) {
         const uint8_t * const starting = bytes + at;
         const uint8_t * const ending = starting + length - 1;
@@ -89,8 +92,11 @@ namespace fast_fs_hash {
         for (size_t i = 0; i < BLOCK; ++i) {  // vectorized
           any |= static_cast<uint8_t>(((starting[i] | foldFirst) == first) & ((ending[i] | foldLast) == last));
         }
-        if (any != 0 && this->among_(text, at, at + BLOCK, begins, ends)) {
-          return true;
+        if (any != 0) {
+          const size_t found = this->among_(text, at, at + BLOCK, begins, ends);
+          if (found != NONE) {
+            return found;
+          }
         }
       }
       return this->among_(text, at, starts, begins, ends);
@@ -105,8 +111,8 @@ namespace fast_fs_hash {
       return (low >= 'a' && low <= 'z') || (c >= '0' && c <= '9') || c == '_';
     }
 
-    /** Whether it starts in `text` from `at` on, before `end`. */
-    bool among_(std::string_view text, size_t at, size_t end, bool begins, bool ends) const noexcept {
+    /** Where it starts first in `text` from `at` on, before `end`; or NONE. */
+    size_t among_(std::string_view text, size_t at, size_t end, bool begins, bool ends) const noexcept {
       const size_t length = this->text_.size();
       for (; at < end; ++at) {
         size_t same = 0;
@@ -121,10 +127,10 @@ namespace fast_fs_hash {
           !this->words_ ||
           ((at == 0 ? begins : !word_(text[at - 1])) && (after == text.size() ? ends : !word_(text[after])))
         ) {
-          return true;
+          return at;
         }
       }
-      return false;
+      return NONE;
     }
 
     std::string text_;
@@ -144,22 +150,28 @@ namespace fast_fs_hash {
     GitSearch(GitRepository & repository, const GitSearchOptions & options, ThreadPool & pool) :
       repository_(repository), options_(options), pool_(pool) {}
 
-    /** The names into `out`, each ended by NUL, in git's order; false where only git can tell, or once stopped. */
+    /** The names into `out`, each ended by NUL, or their lines, in git's order; false where only git can tell, or once
+     *  stopped. */
     bool run(std::string & out) {
       if (!this->texts_() || !this->open_() || !this->list_() || !this->search_() || !this->judgeBinary_()) {
         return false;
       }
-      std::vector<std::string_view> found;
+      std::vector<const File *> found;
       for (const File & file : this->files_) {
         if (file.found == Found::YES) {
-          found.push_back(file.name);
+          found.push_back(&file);
         }
       }
-      std::ranges::sort(found);
-      const auto twice = std::ranges::unique(found);  // git add between the index's read and the untracked files' list
+      std::ranges::sort(found, {}, &File::name);
+      const auto twice =
+        std::ranges::unique(found, {}, &File::name);  // git add between the index's read and the untracked files' list
       found.erase(twice.begin(), twice.end());
-      for (const std::string_view name : found) {
-        out.append(name).append(1, '\0');
+      for (const File * const file : found) {
+        if (this->options_.lines) {
+          out += this->rowsOf_(*file);
+        } else {
+          out.append(file->name).append(1, '\0');
+        }
       }
       return true;
     }
@@ -228,6 +240,7 @@ namespace fast_fs_hash {
       std::string path;  // a file's, below the top's `base` bytes
       size_t base;
       std::string piece;
+      std::vector<size_t> next;  // where a text is held next, for each of sought_
     };
 
     Reader & reader_(int thread) {
@@ -236,6 +249,11 @@ namespace fast_fs_hash {
     }
 
     const GitSettings & settings_() const noexcept { return *this->objects_.settings; }
+
+    /** The lines of `file`, one of files_, each as it is given. */
+    std::string & rowsOf_(const File & file) noexcept {
+      return this->rows_[static_cast<size_t>(&file - this->files_.data())];
+    }
 
     bool stopped_() const noexcept { return this->options_.stop != nullptr && *this->options_.stop != 0; }
 
@@ -349,6 +367,9 @@ namespace fast_fs_hash {
       if (this->files_.empty()) {
         return true;
       }
+      if (this->options_.lines) {
+        this->rows_.resize(this->files_.size());
+      }
       GitObjectStore & store = *this->objects_.store;
       if (store.plain()) {
         this->packs_ = store.listedPacks();
@@ -444,7 +465,11 @@ namespace fast_fs_hash {
         }
         return false;
       }
-      file.found = this->look_(blob.text(), true, true, file.text);
+      if (this->isBinary_(file, blob.text())) {
+        file.found = Found::BINARY;
+      } else {
+        this->look_(reader, file, blob.text(), 0, true, true);
+      }
       return true;
     }
 
@@ -454,38 +479,89 @@ namespace fast_fs_hash {
       if (!opened) {
         return;
       }
+      const bool lines = this->options_.lines;
       const size_t tail = this->longest_ + 1;  // what the next piece starts with again: a text cut, the byte before it
       std::string & piece = reader.piece;
       piece.resize(std::max(PIECE, tail * 2));
       size_t kept = 0;
+      uint64_t line = 0;
       for (uint64_t at = 0;;) {
         const size_t room = piece.size() - kept;
         const int64_t got = opened.pread_at_most(piece.data() + kept, room, static_cast<size_t>(at));
         if (got < 0) {
+          file.found = Found::NO;  // its lines before go too: git reads a file whole, or passes over it
           return;
         }
         const bool begins = at == 0;
         const bool ends = static_cast<size_t>(got) < room;
         const std::string_view text(piece.data(), kept + static_cast<size_t>(got));
-        file.found = this->look_(text, begins, ends, file.text || !begins);
-        if (ends || file.found != Found::NO || this->stopped_()) {
+        if (begins && this->isBinary_(file, text)) {
+          file.found = Found::BINARY;
+          return;
+        }
+        const std::string_view whole = lines && !ends ? text.substr(0, text.rfind('\n') + 1) : text;
+        this->look_(reader, file, whole, line, begins, ends);
+        if (ends || (file.found == Found::YES && !lines) || this->stopped_()) {
           return;
         }
         at += static_cast<uint64_t>(got);
-        kept = tail;
+        if (lines) {
+          line += static_cast<uint64_t>(std::ranges::count(whole, '\n'));
+        }
+        kept = lines ? text.size() - whole.size() : tail;
         std::memmove(piece.data(), text.data() + text.size() - kept, kept);
+        if (kept > piece.size() / 2) {
+          piece.resize(piece.size() * 2);  // a line longer than half a piece
+        }
       }
     }
 
-    /** What `text` holds; `known`: it is no binary one. */
-    Found look_(std::string_view text, bool begins, bool ends, bool known) const noexcept {
-      if (!this->options_.binary && !known && GitLineDiff::isBinary(text, {})) {
-        return Found::BINARY;
+    /** Whether `file`, which starts with `text`, is left out for a binary one. */
+    bool isBinary_(const File & file, std::string_view text) const noexcept {
+      return !this->options_.binary && !file.text && GitLineDiff::isBinary(text, {});
+    }
+
+    /** Looks for the texts in `text`, some of `file` after `line` of its lines: into its `found`, and its lines. */
+    void look_(Reader & reader, File & file, std::string_view text, uint64_t line, bool begins, bool ends) {
+      if (this->options_.lines) {
+        this->takeLines_(reader, file, text, line);
+      } else if (std::ranges::any_of(this->sought_, [&](const GitSearchText & sought) {
+                   return sought.find(text, 0, begins, ends) != GitSearchText::NONE;
+                 })) {
+        file.found = Found::YES;
       }
-      const bool found = std::ranges::any_of(this->sought_, [&](const GitSearchText & sought) {
-        return sought.in(text, begins, ends);
-      });
-      return found ? Found::YES : Found::NO;
+    }
+
+    /** The lines of `text`, whole ones, that hold a text, into those of `file`: name, NUL, number, NUL, line, LF. */
+    void takeLines_(Reader & reader, File & file, std::string_view text, uint64_t line) {
+      std::vector<size_t> & next = reader.next;
+      next.assign(this->sought_.size(), 0);
+      size_t counted = 0;
+      for (size_t from = 0; from < text.size();) {
+        size_t at = GitSearchText::NONE;
+        for (size_t i = 0; i < next.size(); ++i) {
+          if (next[i] <= from) {  // before this line, or not looked for yet
+            next[i] = this->sought_[i].find(text, from, true, true);
+          }
+          at = std::min(at, next[i]);
+        }
+        if (at == GitSearchText::NONE) {
+          return;
+        }
+        const size_t start = at == 0 ? 0 : text.rfind('\n', at - 1) + 1;
+        const size_t end = std::min(text.find('\n', at), text.size());
+        line += static_cast<uint64_t>(std::ranges::count(text.substr(counted, start - counted), '\n'));
+        this->rowsOf_(file)
+          .append(file.name)
+          .append(1, '\0')
+          .append(std::to_string(line + 1))
+          .append(1, '\0')
+          .append(text.substr(start, end - start))
+          .append(1, '\n');
+        file.found = Found::YES;
+        counted = start;
+        from = end + 1;
+      }
     }
 
     /** Without the binary ones: what each file's `diff` attribute makes of it, asked where it matters. The few it calls
@@ -515,6 +591,7 @@ namespace fast_fs_hash {
           file.found = Found::NO;
         } else if (file.found == Found::BINARY) {
           file.text = true;
+          file.found = Found::NO;
           if (!this->searchFile_(this->reader_(0), file)) {
             return false;
           }
@@ -534,6 +611,7 @@ namespace fast_fs_hash {
     size_t longest_ = 0;
     std::string untracked_;  // the names of those in files_
     std::vector<File> files_;
+    std::vector<std::string> rows_;  // with `lines`, those of each of files_
     std::shared_ptr<const GitPackSet> packs_;  // null: each object is the store's to read
     std::shared_ptr<GitPackBases> bases_;
     std::mutex storeLock_;

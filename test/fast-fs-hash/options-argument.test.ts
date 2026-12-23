@@ -43,6 +43,8 @@ describe("a call whose options name the path", () => {
     // @ts-expect-error deliberate wrong type
     expect(() => repository.searchSync("needle", path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
+    expect(() => repository.searchLinesSync("needle", path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
     expect(() => repository.changesSync(path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     expect(() => repository.refListSync(path)).toThrow(TypeError);
@@ -60,6 +62,8 @@ describe("a call whose options name the path", () => {
     await expect(repository.untracked(path)).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(repository.search("needle", path)).rejects.toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(repository.searchLines("needle", path)).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(repository.refList(path)).rejects.toThrow(TypeError);
   });
