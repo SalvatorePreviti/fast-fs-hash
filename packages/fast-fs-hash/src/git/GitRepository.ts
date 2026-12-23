@@ -931,22 +931,24 @@ export class GitRepository {
 
   /**
    * The files whose text holds one of `texts`, or with `allTexts` each of them, as `git grep -l -z -F` names them from
-   * the top: names in byte order, each ended by a NUL. A text is taken as it is, never as a pattern; one of several
-   * lines stands for each of its lines, and an empty one for every file but an empty one. The tracked files are
-   * searched as the work tree has them, but a submodule, a symlink, one deleted, one that cannot be read, and one
-   * marked skip-worktree; one marked assume-unchanged as the index has it. One behind a folder that is now a symlink,
-   * deleted for {@link status}, is searched by its path, but with `untracked`, as git does. A file whose stat is the
-   * index's, and which git does not convert, is searched in the index's blob where a pack has it, not opened.
+   * the top: names in byte order, each ended by a NUL. A text is taken as it is, never as a pattern, where git on macOS
+   * composes it first, `e` and an accent to `é` (`core.precomposeUnicode`); one of several lines stands for each of its
+   * lines, and an empty one for every file but an empty one. The tracked files are searched as the work tree has them,
+   * but a submodule, a symlink, one deleted, one that cannot be read, and one marked skip-worktree; one marked
+   * assume-unchanged as the index has it. One behind a folder that is now a symlink, deleted for {@link status}, is
+   * searched by its path, but with `untracked`, as git does. A file whose stat is the index's, and which git does not
+   * convert, is searched in the index's blob where a pack has it, not opened.
    *
    * `null` where only git can tell: with `ignoreCase`, for a text that is not ASCII, whose case git folds by its
-   * locale, but in C, which knows no other letter, and in one of UTF-8 for the letters of Latin-1 other than `å`, `ß`
-   * and `ÿ` (a `k` and an `s` match by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign and `ſ` for
-   * them too), and for any on Windows, with musl, or on macOS where the environment names no locale it has; where
-   * `submodule.recurse`, looked at only for a submodule asked for, has git search it; without `binary`, for a file
-   * whose `diff` attribute cannot be told; for `index` with `untracked`, which git refuses; with no work tree, but for
-   * a `revision`; where an object to read is missing in a partial clone, which may fetch it; and where {@link tracked},
-   * or with `untracked` {@link untracked}, has no answer. A pathspec by `attr:` goes by the attributes on the disk, for
-   * a `revision` too, but `null` for one asked from outside the work tree.
+   * locale, but in C, which knows no other letter, and in one of UTF-8 for the letters of Latin-1 other than `å`, `ß`,
+   * `ÿ` and the sign `µ` (a `k` and an `s` match by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign and
+   * `ſ` for them too), and for any on Windows, with musl, or on macOS where the environment names no locale it has;
+   * where `submodule.recurse`, looked at only for a submodule asked for, has git search it; without `binary`, for a
+   * file whose `diff` attribute cannot be told; for `index` with `untracked`, which git refuses; with no work tree, but
+   * for a `revision`; where an object to read is missing in a partial clone, which may fetch it; and where
+   * {@link tracked}, or with `untracked` {@link untracked}, has no answer. A pathspec by `attr:` goes by the attributes
+   * on the disk, then the index's but for a `revision`; it is `null` with `untracked`, and for a `revision` asked from
+   * outside the work tree.
    * @throws TypeError when `texts` is no string, nor an array of one or more; when both `folders` and `pathspecs` are
    *   given. The reason of `signal`, once it aborts.
    * @throws GitRepositoryDamagedError where the index, which it does not read for a `revision`, or the store of an

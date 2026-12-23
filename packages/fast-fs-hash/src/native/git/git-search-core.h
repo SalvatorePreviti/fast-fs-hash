@@ -421,14 +421,16 @@ namespace fast_fs_hash {
       if (
         !folders.read(this->options_.folders, settings.config.precomposeUnicode) ||
         !git_pathspecs_(this->options_.pathspecs, settings, this->repository_.env.pathspecs, specs, pathspecs, true) ||
-        // For a commit git reads no attributes of a work tree it is not started in
-        (!specs.attributes().empty() && commit && !settings.top.empty() && settings.startedIn() != settings.top)
+        // With the untracked files git asks each folder's own attributes, a tracked one's too, and never the index's;
+        // for a commit it reads none of a work tree it is not started in
+        (!specs.attributes().empty() &&
+         (this->options_.untracked || (commit && !settings.top.empty() && settings.startedIn() != settings.top)))
       ) {
         return false;
       }
-      const std::string top = settings.hasTree() ? settings.spelled : std::string();
       std::optional<GitAttributeValues> values;  // of the disk, then the index but for a commit, as git grep reads them
       if (!specs.attributes().empty()) {
+        const std::string top = settings.hasTree() ? settings.spelled : std::string();
         values.emplace(
           this->repository_,
           settings,

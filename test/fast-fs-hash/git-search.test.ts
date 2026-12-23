@@ -438,21 +438,26 @@ describe("GitRepository.search", () => {
       "a.ts": "needle",
       "b.md": "needle",
       c: "needle",
+      "in/d.ts": "needle",
     });
     cases.puts(dir, { new: "needle", "new.ts": "needle" });
+    using repository = cases.repository(dir);
     const doc = { pathspecs: [":(attr:doc)"] };
     const commit = { ...doc, revision: "HEAD" };
-    expect(await expectSearch(dir, "needle", doc)).toEqual(["a.ts"]);
-    expect(await expectSearch(dir, "needle", { ...doc, untracked: true })).toEqual(["a.ts", "new.ts"]);
+    expect(await expectSearch(dir, "needle", doc)).toEqual(["a.ts", "in/d.ts"]);
+    // git grep takes each folder, a tracked one too, for an untracked one, and asks the folder's own attributes
+    expect(gitSays(dir, ["needle"], { ...doc, untracked: true })).toEqual(["a.ts", "new.ts"]);
+    expect.soft(await repository.search("needle", { ...doc, untracked: true })).toBeNull();
     expect(await expectSearch(dir, "needle", { pathspecs: ["*", ":(exclude,attr:kind=x)"] })).toEqual(["b.md", "c"]);
-    expect(await expectSearch(dir, "needle", commit)).toEqual(["a.ts"]);
+    expect(await expectSearch(dir, "needle", commit)).toEqual(["a.ts", "in/d.ts"]);
     writeFileSync(`${dir}/.gitattributes`, "c doc\n");
     for (const options of [doc, { ...doc, index: true }, commit]) {
       expect(await expectSearch(dir, "needle", options)).toEqual(["c"]);
     }
     rmSync(`${dir}/.gitattributes`);
-    expect(await expectSearch(dir, "needle", doc)).toEqual(["a.ts"]);
-    expect(await expectSearch(dir, "needle", { ...doc, index: true })).toEqual(["a.ts"]);
+    expect(await expectSearch(dir, "needle", doc)).toEqual(["a.ts", "in/d.ts"]);
+    expect(await expectSearch(dir, "needle", { ...doc, index: true })).toEqual(["a.ts", "in/d.ts"]);
+    expect.soft(repository.searchLinesSync("needle", { ...doc, untracked: true })).toBeNull(); // git: none
     expect(await expectSearch(dir, "needle", commit)).toEqual([]);
     cases.puts(dir, { ".gitattributes": "a.ts doc\n", "../elsewhere/f": "" });
     const root = `${dir}/../elsewhere`;
