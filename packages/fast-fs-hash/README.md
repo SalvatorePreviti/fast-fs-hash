@@ -907,16 +907,22 @@ in a repository you trust alone.
 after all. In a repository you do not trust, leave the answer unknown and do not ask git. Its ownership check does not
 help there: a repository you unpacked or copied is your own.
 
-With `filters: true`, `blobIds()` starts that program for each such file; `status()`, `changes()` and `diff()` start it as git 2.98 does, for a
-file whose size or time is not the index's (an older `git status` starts none where the size moved), once a
-call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one `process` serves all
-files of a call and ends with it. `resetWorkTree()` starts `filter.<name>.smudge`, or that `process`, once for each file
-it writes; one that fails leaves the file as the repository has it, one that is `required` ends the call with an error.
+With `filters: true`, `blobIds()` starts that program for each such file; `status()`, `changes()` and `diff()` start
+it as git 2.98 does, for a file whose size or time is not the index's (an older `git status` starts none where the
+size moved), once a call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one
+`process` serves all files of a call and ends with it.
+
+**`filters: true` starts smudge filters too**, not only those that tell whether a file changed: `resetWorkTree()`
+runs `filter.<name>.smudge` once for each file it writes, or one `process` for them all. One that fails leaves the
+file as the repository has it; where `filter.<name>.required` is set, the call ends there with an error, the files
+before it written.
+
+For those questions a filter that fails leaves the file as it is on disk; one of `filter.<name>.required` leaves the
+question with no answer, as git ends there. `diff()` and `changes()` are `null` too where a `process` gives up
+(`status=abort`) and a file it had converted was compared by likeness for a rename, or is too long to be kept (64 MiB
+a call): git reads such a file again, as it is.
+
 Nothing else is ever started: no diff driver, `textconv` or hook.
-A filter that fails leaves the file as it is on disk; one of `filter.<name>.required` leaves the question with no
-answer, as git ends there. `diff()` and `changes()` are `null` too where a `process` gives up
-(`status=abort`) and a file it had converted was compared by likeness for a rename, or is too long to be kept (64 MiB a
-call): git reads such a file again, as it is.
 
 A program that hangs hangs the call, as it does git; a `…Sync` method waits for it on the JS thread. Each call that waits
 for one keeps a thread of the native pool, of at most 32, from everything else this library does. A program still running

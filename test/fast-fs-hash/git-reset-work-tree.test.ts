@@ -738,6 +738,15 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       expect(untouched(root)).toEqual(before);
     });
 
+    it("starts none where a file the index does not list is in the way, left as it is", () => {
+      const { root, tree, env: own, log } = filtered(X, XN, { smudge: 'echo start >>"$LOG"; cat' });
+      put(root, { d: "mine" });
+      const before = untouched(root);
+      expect(new GitRepository({ root, env: own, filters: true }).resetWorkTreeSync(tree)).toBeNull();
+      expect(log()).toBe("");
+      expect(untouched(root)).toEqual(before);
+    });
+
     it("starts none without it to write by a filter that only cleans", () => {
       const { root, tree, env: own, log } = filtered(X, XN, { clean: 'echo start >>"$LOG"; cat' });
       expect(new GitRepository({ root, env: own }).resetWorkTreeSync(tree)).toBe(true);

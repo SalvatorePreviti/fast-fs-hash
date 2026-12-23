@@ -30,12 +30,15 @@ export interface GitRepositoryOptions {
   revalidate?: boolean | undefined;
   /** Whether a file under a `filter` attribute may be told by the program git's config names for it,
    *  `filter.<name>.clean` or `filter.<name>.process`, started as git starts it (gitattributes(5)): as the user, in
-   *  the work tree's top, with {@link env} and this process's stderr. For {@link GitRepository.resetWorkTree}, which
-   *  writes files, `filter.<name>.smudge` or that `process` in the same way, once for each file it writes; one that
-   *  fails leaves the file as the repository has it, or where `required` ends the call there with an error. Nothing
-   *  else is ever started: no diff driver, `textconv` or hook. Default `false`: no program is started, and a touched
-   *  file under such a filter has no answer, `"unknown"`, a `null` of its own (`blobIds`) or one for the whole call.
-   *  One of Git LFS is told without its program in both cases, unless only that can tell it.
+   *  the work tree's top, with {@link env} and this process's stderr. Nothing else is ever started but what the next
+   *  paragraph says: no diff driver, `textconv` or hook. Default `false`: no program is started, and a touched file
+   *  under such a filter has no answer, `"unknown"`, a `null` of its own (`blobIds`) or one for the whole call. One of
+   *  Git LFS is told without its program in both cases, unless only that can tell it.
+   *
+   *  **It starts smudge filters too**, not only those that tell whether a file changed:
+   *  {@link GitRepository.resetWorkTree} runs `filter.<name>.smudge` once for each file it writes, or one `process` for
+   *  them all. One that fails leaves the file as the repository has it; where `filter.<name>.required` is set, the call
+   *  ends there with an error, the files before it written.
    *
    *  Only `true` turns them on, and nothing in git's config does: a repository's own can name any command. git, and
    *  this, take no config of a repository another user owns (`safe.directory`), but one unpacked or copied as your own
