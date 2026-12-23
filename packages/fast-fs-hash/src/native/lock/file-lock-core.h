@@ -306,11 +306,16 @@ namespace fast_fs_hash {
     };
 
    public:
-    /** A lock file, one for all the paths that lead to it: a thread knows a lock of its own by each of them. */
+    /** A lock file, one for all the paths of one real path: a thread knows a lock of its own by each of them. By
+     * another hard link, or macOS's /System/Volumes/Data, it is another here, and the kernel alone keeps the two apart.
+     */
     struct File : NonCopyable {
       int fd = -1;
       uint64_t device = 0;  // with inode, the file `fd` is: no other gets the two while it is open
       uint64_t inode = 0;
+#ifdef __APPLE__
+      struct timespec walked{};  // its ctime when its path was last seen to name it, its only one; 0: ask the path
+#endif
       size_t holds = 0;
       size_t asks = 0;
       bool watched = false;
@@ -418,7 +423,8 @@ namespace fast_fs_hash {
         return;
       }
       Entry & e = it->second;
-      int tries = 0;
+      const FileLockWaiter * tried = nullptr;
+      int tries = 0;  // of `tried`
       while (!e.queue.empty()) {
         FileLockWaiter * front = e.queue.front();
         if (this->paths_[front->path]->file != &f) [[unlikely]] {
@@ -447,7 +453,8 @@ namespace fast_fs_hash {
           if (error == 0) {
             unlock_(f, slot);
           }
-          error = ++tries < MAX_TRIES ? this->open_(front->path) : UV_ENOENT;
+          tries = std::exchange(tried, front) == front ? tries + 1 : 1;
+          error = tries < MAX_TRIES ? this->open_(front->path) : UV_ENOENT;
           if (error == 0) {
             continue;  // in this file opened anew, or in another
           }
@@ -570,6 +577,9 @@ namespace fast_fs_hash {
         f->device = static_cast<uint64_t>(info.st_dev);
         f->inode = static_cast<uint64_t>(info.st_ino);
         f->watched = false;
+#  ifdef __APPLE__
+        f->walked = {};
+#  endif
       }
       p.file = f;
       return 0;
@@ -581,21 +591,30 @@ namespace fast_fs_hash {
 
     /** Whether `path` names `f` still, not deleted, moved or replaced. Asked with the range taken, before each grant:
      *  a lock in a file nobody else opens excludes nobody. */
-    bool named_(uint32_t path, const File & f) const noexcept {
+    bool named_(uint32_t path, File & f) const noexcept {
       const Path & p = *this->paths_[path];
       if (p.file != &f) [[unlikely]] {
         return false;
       }
       struct stat info;
 #  ifdef __APPLE__
-      // A file of one name is where the kernel says it is: cheaper than a walk of its path, which a symlink needs still
+      // Cheaper than a walk of the path. The kernel may go on telling a name the file lost to another one, but losing
+      // or getting a name moves its ctime: trusted only while that is as when the path was last walked
+      struct stat own;
       char now[MAXPATHLEN];
-      if (::fstat(f.fd, &info) == 0 && info.st_nlink == 1 && ::fcntl(f.fd, F_GETPATH, now) == 0 && p.path == now)
-        [[likely]] {
+      const bool one = ::fstat(f.fd, &own) == 0 && own.st_nlink == 1;
+      if (
+        one && own.st_ctimespec.tv_sec == f.walked.tv_sec && own.st_ctimespec.tv_nsec == f.walked.tv_nsec &&
+        ::fcntl(f.fd, F_GETPATH, now) == 0 && p.path == now
+      ) [[likely]] {
         return true;
       }
-#  endif
+      const bool named = ::stat(p.path.c_str(), &info) == 0 && isFile_(f, info);
+      f.walked = one && named ? own.st_ctimespec : timespec{};
+      return named;
+#  else
       return ::stat(p.path.c_str(), &info) == 0 && isFile_(f, info);
+#  endif
     }
 
     static int try_(const File & f, uint64_t slot, bool shared) noexcept {

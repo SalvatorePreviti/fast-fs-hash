@@ -572,6 +572,15 @@ describe.skipIf(NONE)("LockFile", () => {
       ["deleted", () => rmSync(path())],
       ["moved", () => renameSync(path(), join(folder(), "old"))],
       [
+        "replaced, a hard link of it left",
+        () => {
+          rmSync(join(folder(), "kept"), { force: true });
+          linkSync(path(), join(folder(), "kept"));
+          writeFileSync(join(folder(), "new"), "");
+          renameSync(join(folder(), "new"), path());
+        },
+      ],
+      [
         "moved with its folder",
         () => {
           renameSync(folder(), join(ROOT, "old"));
@@ -606,24 +615,28 @@ describe.skipIf(NONE)("LockFile", () => {
     });
 
     it("as its folder's link leads elsewhere: a take and a wait go there", async () => {
-      const link = join(ROOT, "leads");
+      const links = ["", 1, 2, 3].map((n) => join(ROOT, `leads${n}`));
       const [here, there] = ["here", "there"].map((name) => {
         mkdirSync(join(ROOT, name));
         writeFileSync(join(ROOT, name, "locks"), "");
         return apart(join(ROOT, name, "locks"), `${name} apart`);
       });
       const lead = (to: string): void => {
-        rmSync(link, { force: true });
-        symlinkSync(join(ROOT, to), link);
+        for (const link of links) {
+          rmSync(link, { force: true });
+          symlinkSync(join(ROOT, to), link);
+        }
       };
       lead("here");
-      const mine = new LockFile(join(link, "locks"));
+      const mine = new LockFile(join(ROOT, "leads", "locks"));
+      const others = links.slice(1).map((link) => new LockFile(join(link, "locks")));
       const old = here?.tryLock("a");
       const taken = there?.tryLock("a");
-      const waits = [mine.lock("a"), mine.lock("a", { timeoutMs: 40 })];
+      const waits = [mine.lock("a"), ...[mine, ...others].map((each) => each.lock("a", { timeoutMs: 40 }))];
       lead("there");
       old?.release();
-      expect([(await waits[1])?.state, mine.tryLock("a").state]).toEqual(["busy", "busy"]);
+      const ended = (await Promise.all(waits.slice(1))).map((each) => each.state);
+      expect([...ended, mine.tryLock("a").state]).toEqual(Array(5).fill("busy"));
       taken?.release();
       const lock = await waits[0];
       expect([lock?.state, there?.tryLock("a").state]).toEqual(["held", "busy"]);
