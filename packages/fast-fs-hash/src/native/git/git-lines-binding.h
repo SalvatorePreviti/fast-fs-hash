@@ -1,6 +1,6 @@
 /**
- * git-lines-binding.h — gitLines(from, to, hunks, context, algorithm, indents): the line comparison on two buffers, for
- * its tests.
+ * git-lines-binding.h — gitLines(from, to, hunks, context, algorithm, indents) and gitMergeText(base, ours, theirs,
+ * labels, size, favorTheirs): the line comparison and the merge of texts on buffers, for their tests.
  */
 
 #ifndef _FAST_FS_HASH_GIT_LINES_BINDING_H
@@ -9,10 +9,12 @@
 #include "core/napi-args.h"
 #include "core/napi-helpers.h"
 #include "git/git-lines-core.h"
+#include "git/git-merge-text-core.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <string_view>
 
 namespace fast_fs_hash {
@@ -53,6 +55,38 @@ namespace fast_fs_hash {
     out.Set("removed", diff.removed);
     out.Set("added", diff.added);
     out.Set("hunks", hunks);
+    return out;
+  }
+
+  /** (base, ours, theirs, our label, their label, a marker's size, favorTheirs) → { text, conflicts } | null where only
+   *  git can tell */
+  static Napi::Value bindGitMergeText(const Napi::CallbackInfo & info) {
+    const Napi::Env env = info.Env();
+    std::string_view texts[3];
+    for (size_t i = 0; i < 3; ++i) {
+      uint8_t * bytes = nullptr;
+      size_t size = 0;
+      if (!fsh_get_bytes(env, info[i], "gitMergeText: a text must be a Uint8Array", bytes, size)) [[unlikely]] {
+        return env.Undefined();
+      }
+      texts[i] = {reinterpret_cast<char *>(bytes), size};
+    }
+    const std::string ours = info[3].As<Napi::String>().Utf8Value();
+    const std::string theirs = info[4].As<Napi::String>().Utf8Value();
+    const GitMergeMarks marks{
+      .ours = ours,
+      .theirs = theirs,
+      .size = info[5].As<Napi::Number>().Uint32Value(),
+      .favorTheirs = arg_bool_(info, 6),
+    };
+    GitTextMerge merge;
+    std::string text;
+    if (!merge.run(texts[0], texts[1], texts[2], marks, text)) [[unlikely]] {
+      return env.Null();
+    }
+    auto out = Napi::Object::New(env);
+    out.Set("text", Napi::Buffer<char>::Copy(env, text.data(), text.size()));
+    out.Set("conflicts", merge.conflicts);
     return out;
   }
 }  // namespace fast_fs_hash

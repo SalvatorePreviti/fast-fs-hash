@@ -626,6 +626,18 @@ export interface BindingExportNative {
     algorithm?: number,
     indents?: boolean,
   ): { binary: boolean; removed: number; added: number; hunks: Uint32Array } | null;
+  /** Tests alone: the text a merge of `ours` and `theirs`, both made from `base`, gives, as git-merge-text-core.h
+   *  makes it, and how many conflicts it marks; `size`: a marker's characters. */
+  gitMergeText(
+    this: void,
+    base: Uint8Array,
+    ours: Uint8Array,
+    theirs: Uint8Array,
+    ourLabel: string,
+    theirLabel: string,
+    size: number,
+    favorTheirs: boolean,
+  ): { text: Buffer; conflicts: number } | null;
   /** Tests alone, in a process of their own: sets each git size limit given (git-limits.h's GitLimit order: copy,
    *  filter kept, read, text string, diff held, lines, start, thread object, diff room) to a positive
    *  integer; the limits in force, in that order. */

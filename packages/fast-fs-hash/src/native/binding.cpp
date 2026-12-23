@@ -140,6 +140,7 @@ namespace {
     fast_fs_hash::git_repository_exports(exports);
     fast_fs_hash::git_history_exports(exports);
     exports.Set("gitLines", Napi::Function::New(env, fast_fs_hash::bindGitLines));
+    exports.Set("gitMergeText", Napi::Function::New(env, fast_fs_hash::bindGitMergeText));
 
     // A file, link or folder copied whole to a new path
     exports.Set("cloneTree", Napi::Function::New(env, fast_fs_hash::bindCloneTree));
