@@ -1209,10 +1209,12 @@ if (repository.resetWorkTreeSync(commit) === null) {
 - The index keeps its version; a split one is written as one file, which git splits again where it is told to.
 - Of a submodule, only its folder is made, and removed where empty: what it holds is never changed. A file or a link
   put in its place gives `null`.
-- `null`, with nothing changed, for a file whose filter the config has, submodules under `submodule.recurse` or
-  that become a file, as a folder holding one, a sparse checkout, a `post-index-change` hook, `core.ignoreStat`,
-  a changed file marked assume-unchanged or skip-worktree that would be replaced or deleted, replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an object is gone that a
-  partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
+- A file marked skip-worktree that is the tree's by the index is left as it is, as by git: a change of it stays.
+- `null`, with nothing changed, for a file whose filter the config has, submodules under `submodule.recurse` or that
+  become a file, as a folder holding one, a sparse checkout, a `post-index-change` hook, `core.ignoreStat`, a changed
+  file marked assume-unchanged or skip-worktree that would be replaced or deleted, replaced objects, names that may
+  be one file on disk (on macOS any that is not ASCII); where an object is gone that a partial clone may fetch; where
+  `root` is below the work tree's top; and always on Windows.
 - [`onNull`](#git-why-null) tells which of these it was.
 - An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`, an object the tree
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an

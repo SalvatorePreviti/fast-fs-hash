@@ -78,6 +78,9 @@ const empty = (root: string): void => drop(root, ...readdirSync(root).filter((na
 
 const git = (root: string, ...args: string[]): string => runGit(root, args, { env }).toString();
 
+/** A table's name in a reftable, its random end apart. */
+const TABLE = /(0x[0-9a-f]{12}-0x[0-9a-f]{12})-[0-9a-f]{8}/g;
+
 /** All there is below `root`, but in its .git: each folder, file with its mode and bytes, and link. */
 const onDisk = (root: string, below = ""): string[] =>
   readdirSync(join(root, below))
@@ -91,7 +94,7 @@ const onDisk = (root: string, below = ""): string[] =>
         ? [`${path} -> ${readlinkSync(at)}`]
         : stat.isDirectory()
           ? [`${path}/`, ...onDisk(root, path)]
-          : [`${path} ${(stat.mode & 0o7777).toString(8)} ${readFileSync(at, "latin1")}`];
+          : [`${path} ${(stat.mode & 0o7777).toString(8)} ${readFileSync(at, "latin1")}`.replace(TABLE, "$1")];
     });
 
 /** The number at `at` as an index of version 4 has it (gitformat-index(5), "offset encoding"), and where it ends. */
@@ -542,6 +545,16 @@ const AS_GIT: Case[] = [
     },
   ],
   [
+    "submodules marked skip-worktree, the folder of one gone, a file in the place of another",
+    { a: "a", gone: { module: 2 }, file: { module: 2 } },
+    { a: "b", gone: { module: 2 }, file: { module: 2 } },
+    (root) => {
+      git(root, "update-index", "--skip-worktree", "gone", "file");
+      drop(root, "gone", "file");
+      put(root, { file: "mine" });
+    },
+  ],
+  [
     "conflicts, of a file as one side has it, one of another content and one not wanted",
     { a: "a", c: "c", d: "d", e: "e" },
     { a: "a", c: "c", d: "D" },
@@ -629,6 +642,48 @@ describe.skipIf(isWindows).each(BOTH_FORMATS)("GitRepository.resetWorkTree in %s
 
 describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   const [, init] = BOTH_FORMATS[0]!;
+
+  it("lets git see a file change that skip-worktree hid in the index's own second", () => {
+    const [ours, gits] = [true, false].map((mine) => {
+      const files = { a: "a", s: "s", t: "t" };
+      const { root, tree } = make(init, files, { ...files, a: "b" }, (root) => {
+        const old = (path: string) => utimesSync(path, 1e9, 1e9);
+        configure(root, "core.trustctime", "false");
+        ["s", "t"].forEach((path) => old(join(root, path)));
+        git(root, "add", "s", "t");
+        git(root, "update-index", "--skip-worktree", "s", "t");
+        put(root, { s: "x" });
+        old(join(root, "s"));
+        old(indexOf(root));
+      });
+      if (mine) {
+        expect(open(root).resetWorkTreeSync(tree)).toBe(true);
+      } else {
+        git(root, ...RESET, tree);
+      }
+      git(root, "update-index", "--no-skip-worktree", "s", "t");
+      return git(root, "status", "--porcelain");
+    });
+    expect(ours).toBe(gits);
+    expect(ours).toContain(" M s\n");
+  });
+
+  it("writes a file to be added that the tree has empty, as git does", () => {
+    const [ours, gits] = [true, false].map((mine) => {
+      const { root, tree } = make(init, { a: "a" }, { a: "a", n: "" }, (root) => {
+        put(root, { n: "mine" });
+        git(root, "add", "-N", "n");
+      });
+      if (mine) {
+        expect(open(root).resetWorkTreeSync(tree)).toBe(true);
+      } else {
+        git(root, ...RESET, tree);
+      }
+      return said(root);
+    });
+    expect(ours).toEqual(gits);
+    expect(ours!.disk).toContain("n 644 ");
+  });
 
   it("keeps a file that is as the index has it, and takes a commit's id", () => {
     const { root, commit } = make(init, ALL, ALL);
@@ -1024,17 +1079,23 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
         },
       ]),
     ),
-    [
-      "a user's file where one side of a conflict is a submodule",
-      "in the way c",
-      { ...A, c: "c", s: { module: 2 } },
-      { ...AN, s: { module: 2 } },
-      (root) => {
-        const sides = `100644 ${idIn(root, "c")} 1\tc\n160000 ${idIn(root, "s")} 2\tc\n`;
-        runGit(root, ["update-index", "--force-remove", "c"], { env });
-        runGit(root, ["update-index", "--index-info"], { env, input: sides });
-      },
-    ],
+    ...Object.entries({ "a user's file": "in the way c", "a file wanted, nothing there": "submodule c" }).map(
+      ([what, why]): Refused => [
+        `${what} where one side of a conflict is a submodule`,
+        why,
+        { ...A, c: "c", s: { module: 2 } },
+        { ...AN, s: { module: 2 }, ...(why === "submodule c" && { c: "c" }) },
+        (root) => {
+          const sides = `100644 ${idIn(root, "c")} 1\tc\n160000 ${idIn(root, "s")} 2\tc\n`;
+          runGit(root, ["update-index", "--force-remove", "c"], { env });
+          runGit(root, ["update-index", "--index-info"], { env, input: sides });
+          if (why === "submodule c") {
+            drop(root, "c");
+          }
+        },
+      ],
+    ),
+    ["an index that may hold folders", "index sparse", A, AN, (root) => addIndexExtension(indexOf(root), "sdir", "")],
     [
       "a replaced object",
       "object replaced",

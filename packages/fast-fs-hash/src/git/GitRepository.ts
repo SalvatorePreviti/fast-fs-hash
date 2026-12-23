@@ -1496,8 +1496,9 @@ export class GitRepository {
   /**
    * Brings the work tree and its index to `tree`, the id of a tree, or of a commit or a tag leading to one, as
    * `git read-tree --reset -u` does: **it overwrites and deletes files.** Every file the index lists becomes the
-   * tree's, whatever was done to it, or is deleted where the tree has none, with each folder that leaves empty. HEAD
-   * and the other refs stay: move them yourself.
+   * tree's, whatever was done to it, or is deleted where the tree has none, with each folder that leaves empty; but
+   * one marked skip-worktree that is the tree's by the index is left as it is: a change of it stays. HEAD and the
+   * other refs stay: move them yourself.
    *
    * A file the index does not list, ignored or not, is never changed or deleted, nor is anything outside the work tree
    * or in `.git` but the index: nothing is written through a link. Where such a file is in the way of one of the
