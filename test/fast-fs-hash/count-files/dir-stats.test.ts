@@ -10,12 +10,14 @@ import {
   existsSync,
   linkSync,
   lstatSync,
+  lutimesSync,
   mkdirSync,
   readdirSync,
   renameSync,
   rmSync,
   symlinkSync,
   truncateSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -274,6 +276,64 @@ describe("dirStats", () => {
       await worker.terminate();
       expect(await stats(root, { recursive: true })).toMatchObject({ count: 540, bytes: 720n });
     }
+  });
+
+  it("gives the newest time of the entries it counts, each by its own, with newestMtime alone", async () => {
+    const root = join(APART, "times");
+    mkdirSync(join(root, "sub/deep"), { recursive: true });
+    mkdirSync(join(root, "old"));
+    for (const path of ["newer", "times/top.js", "times/sub/deep/leaf.ts", "times/old/f"]) {
+      writeFileSync(join(APART, path), "x");
+    }
+    symlinkSync(join(APART, "newer"), join(root, "link"));
+    lutimesSync(join(root, "link"), 500.25, 500.25);
+    for (const [path, seconds] of [
+      ["newer", 900],
+      ["times/top.js", 100],
+      ["times/sub/deep/leaf.ts", 400.123456],
+      ["times/sub/deep", 200],
+      ["times/sub", 450.5],
+      ["times/old", 50],
+      ["times", 1000],
+    ] as const) {
+      utimesSync(join(APART, path), seconds, seconds);
+    }
+    // before 1970: node reads a negative number as now
+    utimesSync(join(root, "old/f"), new Date(-5e6), new Date(-5e6));
+    const time = (path: string): number => lstatSync(join(root, path)).mtimeMs;
+
+    for (const ways of [{}, { bytes: false }, { diskBytes: true }]) {
+      const newest = async (dir: string | string[], options: DirStatsOptions): Promise<number | undefined> =>
+        (await stats(dir, { ...options, ...ways, newestMtime: true })).newestMtimeMs;
+      expect(await newest(root, {})).toBe(time("link"));
+      expect(await newest(root, { recursive: true, exclude: "link" })).toBe(time("sub"));
+      expect(await newest(root, { recursive: true, onlyFiles: true })).toBe(time("sub/deep/leaf.ts"));
+      expect(await newest(root, { onlyFiles: true })).toBe(time("top.js"));
+      expect(await newest([join(root, "sub"), join(root, "old")], {})).toBe(time("sub/deep"));
+      expect(await newest(join(root, "old"), {})).toBe(0);
+      expect(await newest(join(root, "missing"), {})).toBe(0);
+      expect(await stats(root, { recursive: true, ...ways })).not.toHaveProperty("newestMtimeMs");
+    }
+    // more folders than one thread walks
+    for (let i = 0; i < 100; i++) {
+      mkdirSync(join(APART, "many", String(i), "in"), { recursive: true });
+    }
+    utimesSync(join(APART, "many/50/in"), 2e9, 2e9);
+    expect((await stats(join(APART, "many"), { recursive: true, newestMtime: true })).newestMtimeMs).toBe(2e12);
+  });
+
+  // The listing gives the time of the folder a file system is mounted on.
+  it.runIf(process.platform === "darwin")("takes a mounted folder's own time", async () => {
+    const mounts = "/System/Volumes";
+    const newest = (): number => Math.max(...readdirSync(mounts).map((name) => lstatSync(join(mounts, name)).mtimeMs));
+    // they are in use: one written between the two looks makes a round more
+    let [before, told, after]: (number | undefined)[] = [0, 0, 1];
+    for (let round = 0; round < 50 && before !== after; ++round) {
+      before = newest();
+      told = dirStatsSync(mounts, { newestMtime: true }).newestMtimeMs;
+      after = newest();
+    }
+    expect([told, before]).toEqual([after, after]);
   });
 
   it("types a call that asks nothing new as before, bytes always there", () => {

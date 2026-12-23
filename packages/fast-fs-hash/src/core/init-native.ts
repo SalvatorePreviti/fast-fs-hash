@@ -181,6 +181,12 @@ export type NativeGitSearchArgs = [
   pathspecs: readonly string[] | undefined,
   /** Its byte set to other than 0 stops the call; `undefined`: nothing does. */
   stop: Uint8Array | undefined,
+  /** The lines in place of the names; `binary` is then false. */
+  lines: boolean,
+  /** Each of them in a file, in place of any. */
+  allTexts: boolean,
+  /** `undefined` = none: the index and the work tree. */
+  revision: string | undefined,
 ];
 
 /** One gitUntracked call's, as gitTracked's. */
@@ -347,6 +353,7 @@ export type NativePruneArgs = [
   listDeleted: boolean,
   /** Absolute folder the evicted are moved into; `undefined` = they are deleted. */
   moveTo: string | undefined,
+  listFailures: boolean,
 ];
 
 /** Shape of the native binding export. */
@@ -435,6 +442,7 @@ export interface BindingExportNative {
   cacheFireCancel(this: void, stateBuf: Uint8Array): void;
   cacheStatHash(this: void, cachePath: Uint8Array, stat0: number, stat1: number): boolean;
   filesEqual(this: void, pathA: string, pathB: string): Promise<boolean>;
+  filesEqualSync(this: void, pathA: string, pathB: string): boolean;
   writeFileAtomic(
     this: void,
     path: string,
@@ -516,6 +524,7 @@ export interface BindingExportNative {
     exclude: readonly string[] | undefined,
     bytes: boolean,
     diskBytes: boolean,
+    newestMtime: boolean,
   ): Promise<DirStatsCounts>;
   dirStatsSync(
     this: void,
@@ -529,6 +538,7 @@ export interface BindingExportNative {
     exclude: readonly string[] | undefined,
     bytes: boolean,
     diskBytes: boolean,
+    newestMtime: boolean,
   ): DirStatsCounts;
   /** Absolute paths; `copyOnWrite` undefined: where the file system can. */
   cloneTree(
@@ -537,6 +547,7 @@ export interface BindingExportNative {
     to: string,
     exclude: readonly string[] | undefined,
     copyOnWrite: boolean | undefined,
+    live: boolean | undefined,
   ): Promise<CloneTreeResult>;
   cloneTreeSync(
     this: void,
@@ -544,6 +555,7 @@ export interface BindingExportNative {
     to: string,
     exclude: readonly string[] | undefined,
     copyOnWrite: boolean | undefined,
+    live: boolean | undefined,
   ): CloneTreeResult;
   pruneFiles(this: void, ...args: NativePruneArgs): Promise<PruneResult>;
   pruneFilesSync(this: void, ...args: NativePruneArgs): PruneResult;
@@ -679,7 +691,7 @@ export interface BindingExportNative {
   /** Names from the top, each ended by NUL. */
   gitTracked(this: void, repository: NativeGitRepository, ...args: NativeGitTrackedArgs): Promise<Buffer | null>;
   gitTrackedSync(this: void, repository: NativeGitRepository, ...args: NativeGitTrackedArgs): Buffer | null;
-  /** As gitTracked. */
+  /** As gitTracked; with `lines`, what git grep -n -z -I prints. */
   gitSearch(this: void, repository: NativeGitRepository, ...args: NativeGitSearchArgs): Promise<Buffer | null>;
   gitSearchSync(this: void, repository: NativeGitRepository, ...args: NativeGitSearchArgs): Buffer | null;
   /** As gitTracked. */

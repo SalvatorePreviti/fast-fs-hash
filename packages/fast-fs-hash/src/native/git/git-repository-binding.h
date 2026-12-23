@@ -320,7 +320,8 @@ namespace fast_fs_hash {
     options.pathspecs = git_texts_(info[6]);
   }
 
-  /** (handle, texts, index, untracked, words, ignoreCase, binary, folders, pathspecs, stop) */
+  /** (handle, texts, index, untracked, words, ignoreCase, binary, folders, pathspecs, stop, lines, allTexts, revision)
+   */
   static void git_options_from_js_(
     const Napi::CallbackInfo & info, GitSearchOptions & options, GitFolderNames & names
   ) {
@@ -332,6 +333,11 @@ namespace fast_fs_hash {
     options.binary = arg_true_(info[6]);
     names = git_folder_names_(info[7], false);
     options.pathspecs = git_texts_(info[8]);
+    options.lines = arg_true_(info[10]);
+    options.allTexts = arg_true_(info[11]);
+    if (info[12].IsString()) {
+      options.revision = git_text_(info[12]);
+    }
   }
 
   /** (handle, untracked, folders, renames, pathspecs, ignored, ignoreSubmodules) */

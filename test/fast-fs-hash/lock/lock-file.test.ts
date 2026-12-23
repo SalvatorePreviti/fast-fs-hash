@@ -623,8 +623,9 @@ describe.skipIf(NONE)("LockFile", () => {
       });
       const lead = (to: string): void => {
         for (const link of links) {
-          rmSync(link, { force: true });
-          symlinkSync(join(ROOT, to), link);
+          // By a rename: a wait that looks between a removal and a new link finds no folder
+          symlinkSync(join(ROOT, to), `${link}.new`);
+          renameSync(`${link}.new`, link);
         }
       };
       lead("here");

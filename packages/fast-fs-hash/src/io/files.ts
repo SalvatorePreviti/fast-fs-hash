@@ -17,6 +17,13 @@ import type { WriteFileAtomicOptions } from "../core/public-types";
 export const filesEqual: (pathA: string, pathB: string) => Promise<boolean> = binding.filesEqual;
 
 /**
+ * Synchronous variant of {@link filesEqual}: blocks the JS thread until both files are read, or first differ.
+ * @param pathA First file path.
+ * @param pathB Second file path.
+ */
+export const filesEqualSync: (pathA: string, pathB: string) => boolean = binding.filesEqualSync;
+
+/**
  * Write a file whole or not at all: a process that stops or a machine that loses power in the middle leaves the old
  * file or the new one, never an empty or a cut one, and no reader meets a partial file. Nothing is written when the
  * file already holds these bytes, so it keeps its mtime (see `onlyIfChanged`).

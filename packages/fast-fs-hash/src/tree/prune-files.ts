@@ -115,6 +115,7 @@ function prune<R>(
     options?.keepNewest !== false,
     !!options?.listDeleted,
     pruneMoveTo(options),
+    !!options?.listFailures,
   );
 }
 
@@ -149,6 +150,7 @@ function remove<R>(
     true,
     !!options?.listDeleted,
     undefined,
+    !!options?.listFailures,
   );
 }
 

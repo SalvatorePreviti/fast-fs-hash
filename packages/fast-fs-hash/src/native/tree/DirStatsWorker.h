@@ -13,8 +13,8 @@
 namespace fast_fs_hash {
 
   /** Build the `{ count, files, dirs, others, bytes }` result object (bytes, a BigInt, when asked), with `diskBytes`
-   *  (a BigInt) and `unreadable` when the disk space was measured. */
-  inline Napi::Object dir_stats_object(Napi::Env env, const DirStatsResult & result, bool bytes) {
+   *  (a BigInt) and `unreadable` when the disk space was measured, and `newestMtimeMs` when asked. */
+  inline Napi::Object dir_stats_object(Napi::Env env, const DirStatsResult & result, bool bytes, bool newestMtime) {
     Napi::Object obj = Napi::Object::New(env);
     obj.Set("count", Napi::Number::New(env, static_cast<double>(result.count)));
     obj.Set("files", Napi::Number::New(env, static_cast<double>(result.files)));
@@ -26,6 +26,9 @@ namespace fast_fs_hash {
     if (result.measured) {
       obj.Set("diskBytes", Napi::BigInt::New(env, result.diskBytes));
       obj.Set("unreadable", Napi::Number::New(env, static_cast<double>(result.unreadable)));
+    }
+    if (newestMtime) {
+      obj.Set("newestMtimeMs", Napi::Number::New(env, result.newestMtimeMs));
     }
     return obj;
   }
@@ -44,7 +47,8 @@ namespace fast_fs_hash {
       bool onlyFiles,
       bool skipHidden,
       bool bytes,
-      bool diskBytes
+      bool diskBytes,
+      bool newestMtime
     ) :
       AddonWorker(env, deferred, /* pWalk */ true),
       dirs_(std::move(dirs)),
@@ -56,7 +60,8 @@ namespace fast_fs_hash {
       onlyFiles_(onlyFiles),
       skipHidden_(skipHidden),
       bytes_(bytes),
-      diskBytes_(diskBytes) {}
+      diskBytes_(diskBytes),
+      newestMtime_(newestMtime) {}
 
    protected:
     void Execute() override {
@@ -70,13 +75,14 @@ namespace fast_fs_hash {
         .skipHidden = skipHidden_,
         .bytes = bytes_,
         .diskBytes = diskBytes_,
+        .newestMtime = newestMtime_,
       };
       dir_stats_run(this->addon->pool, dirs_, opts, result_);
       this->signal();
     }
 
     void OnOK() override {
-      this->deferred.Resolve(dir_stats_object(Napi::Env(this->env), this->result_, this->bytes_));
+      this->deferred.Resolve(dir_stats_object(Napi::Env(this->env), this->result_, this->bytes_, this->newestMtime_));
     }
 
    private:
@@ -90,6 +96,7 @@ namespace fast_fs_hash {
     bool skipHidden_;
     bool bytes_;
     bool diskBytes_;
+    bool newestMtime_;
     DirStatsResult result_;
   };
 
