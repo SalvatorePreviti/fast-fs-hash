@@ -12,7 +12,7 @@
  *   - loop-thread backends (poll timer, inotify/kqueue uv_poll) hand raw events
  *     straight to `ingest()`, or to `ingestSoon()` when read inside a JS call
  *     (a barrier's, a rebuild's or a member change's drain);
- *   - off-loop backends (FSEvents GCD queue, Windows IOCP) call
+ *   - off-loop backends (FSEvents GCD queues, Windows IOCP) call
  *     `pushEventsFromBackendThread()` which enqueues on a lock-guarded inbox and
  *     wakes the loop via the core's uv_async.
  *

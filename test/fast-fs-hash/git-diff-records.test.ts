@@ -196,6 +196,23 @@ describe.each(BOTH_FORMATS)("the records of a diff are git's, in %s:", (_, forma
     expect(files.map((file) => file.path)).toEqual(["caf\u{fffd}"]);
   });
 
+  it("lines found by histogram and by patience", async () => {
+    const block = Array.from({ length: 12 }, (_, i) => `a line long enough to be told moved, ${i}`);
+    const old = text(["a", ...block, ..."a a a b a a a".split(" ")]);
+    const now = text([..."a a a a b a".split(" "), ...block, "a"]);
+    for (const algorithm of ["histogram", "patience"]) {
+      const { dir, options } = cases.kept(() => {
+        const dir = cases.init(...format);
+        const [from, to] = treesIn(cases, dir, { f: old }, { f: now });
+        cases.git(dir, "config", "diff.algorithm", algorithm);
+        return { dir, options: { from: from!, to: to! } };
+      });
+      await expectRecords(dir, options);
+      const [file] = await expectRecords(dir, { ...options, context: 0 });
+      expect(file!.hunks!.length).toBeGreaterThan(1);
+    }
+  });
+
   it("a file unmerged in the index", async () => {
     const { dir, from } = after((dir) => {
       const from = between(dir, { a: "1\n", "un merged": "1\n" }, {}).from;
