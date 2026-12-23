@@ -481,7 +481,7 @@ namespace fast_fs_hash {
     MAYBE,  // AUTO or KEPT, by a config only git finds
   };
 
-  /** What git's add does to a path's bytes, a member after the other. */
+  /** What git's add does to a path's bytes, a member after the other; and its checkout, in the other order. */
   struct GitConversion {
     bool told = true;  // false: only git can tell, or it fails
     bool pointer = false;  // Git LFS's filter: a pointer stands for the content
@@ -492,6 +492,16 @@ namespace fast_fs_hash {
     std::string_view encoding;  // the one it is decoded from, valid while the GitConversions lives; empty: none
     GitLineEnds lines = GitLineEnds::KEPT;
     bool ident = false;  // `$Id: …$` becomes `$Id$`
+    bool crlf = false;  // a checkout makes a CRLF of each LF, of AUTO's in a text with neither a CRLF nor a lone CR
+    bool lf = false;  // LF is asked for a checkout, not only what is there by default
+
+    /** Whether git's checkout converts it piece by piece, never held whole (classify_conv_attrs). */
+    bool streamed() const noexcept {
+      return this->encoding.empty() && (this->lines != GitLineEnds::AUTO || (this->lf && !this->crlf));
+    }
+
+    /** Whether git's checkout may write other bytes than the blob's, but for a filter. */
+    bool smudges() const noexcept { return this->ident || this->crlf || !this->encoding.empty(); }
 
     /** Whether git may change the bytes, as its would_convert_to_git: by what is set, whatever they are. */
     bool converts() const noexcept { return this->driven || !this->linesOnly() || this->lines != GitLineEnds::KEPT; }
@@ -539,20 +549,26 @@ namespace fast_fs_hash {
       return *this->refused_;
     }
 
-    /** `top`, `inIndex`: GitAttributeValues'. */
+    /** `top`, `inIndex`, `tree`: GitAttributeValues'. */
     GitConversions(
-      GitRepository & repository, const GitSettings & settings, const std::string & top, GitInIndex inIndex
+      GitRepository & repository,
+      const GitSettings & settings,
+      const std::string & top,
+      GitInIndex inIndex,
+      bool tree = true
     ) :
       values_(
         repository,
         settings,
         top,
         std::move(inIndex),
-        {"filter", "ident", "working-tree-encoding", "text", "crlf", "eol"}
+        {"filter", "ident", "working-tree-encoding", "text", "crlf", "eol"},
+        tree
       ),
       repository_(repository),
       systemKnown_(settings.systemKnown),
       entries_(settings.entries),
+      config_(settings.config),
       unsaid_(settings.config.autocrlf == 1 ? GitLineEnds::AUTO : GitLineEnds::KEPT) {
 #ifdef _WIN32
       if (settings.config.autocrlf < 0 && !settings.systemKnown) {
@@ -588,6 +604,12 @@ namespace fast_fs_hash {
       const std::optional<GitLineEnds> said = text ? text : lines_(state(4));
       const std::string_view eol = state(5);
       how.lines = said ? *said : eol == "lf" || eol == "crlf" ? GitLineEnds::TEXT : this->unsaid_;
+      if (how.lines != GitLineEnds::KEPT) {
+        const bool input = said ? state(text ? 3 : 4) == "input" : this->config_.autocrlfInput;
+        const bool converts = this->config_.autocrlf == 1 ? !this->config_.autocrlfInput : this->config_.eolCrlf;
+        how.lf = eol == "lf" || (eol != "crlf" && input);
+        how.crlf = eol == "crlf" || (!how.lf && converts);
+      }
       return how;
     }
 
@@ -710,6 +732,7 @@ namespace fast_fs_hash {
     GitRepository & repository_;
     const bool systemKnown_;  // GitSettings::systemKnown
     const GitConfigEntries & entries_;
+    const GitConfig & config_;
     GitLineEnds unsaid_;  // what core.autocrlf makes of a path no attribute says it of
     std::unordered_map<std::string, Filter> filters_;  // by name
     std::optional<bool> refused_;  // refuses()'s
