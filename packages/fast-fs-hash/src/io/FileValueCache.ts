@@ -4,8 +4,7 @@
  * @module
  */
 
-import { statSync, type Stats } from "node:fs";
-import { stat } from "node:fs/promises";
+import { stat, statSync, type Stats } from "node:fs";
 
 import type { FileValueCacheOptions } from "../core/public-types";
 
@@ -43,6 +42,12 @@ function stampOf(stats: Stats | undefined, askedMs: number): FileStamp | null {
   const changedMs = Math.max(mtimeMs, ctimeMs);
   return changedMs + (changedMs % 1000 === 0 ? 3000 : 50) > askedMs ? null : { size, mtimeMs, ctimeMs, ino };
 }
+
+/** `path`'s stat, undefined when it has none. By callback: loading node:fs/promises costs each importer 0.6 ms. */
+const statOf = (path: string): Promise<Stats | undefined> =>
+  new Promise((resolve) => {
+    stat(path, (error, stats) => resolve(error === null ? stats : undefined));
+  });
 
 function sameStamp(a: FileStamp | null, b: FileStamp | null): boolean {
   return (
@@ -100,7 +105,7 @@ export class FileValueCache<T> {
     ++asking.calls;
     try {
       const askedMs = Date.now();
-      const stamp = stampOf(await stat(path).catch(() => undefined), askedMs);
+      const stamp = stampOf(await statOf(path), askedMs);
       const kept = this.#find(path, stamp);
       if (kept !== undefined) {
         return kept.value;
