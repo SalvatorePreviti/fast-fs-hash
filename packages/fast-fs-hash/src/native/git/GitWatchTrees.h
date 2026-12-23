@@ -141,14 +141,15 @@ namespace fast_fs_hash {
       return {this->tops_.begin(), this->tops_.end()};
     }
 
-    /** Of `held`, those the disk now answers otherwise, found again whole (the ceilings' links, the volumes, the
-     *  owners, the config naming safe directories), the folders above shared between roots. Reads no member but the
-     *  environment: its owner calls it out of its lock. */
+    /** Of `held`, those the disk now answers otherwise, none once a read breaks (git_broken_reads_), found again whole
+     * (the ceilings' links, the volumes, the owners, the config naming safe directories), the folders above shared
+     * between roots. Reads no member but the environment: its owner calls it out of its lock. */
     Held moved(const Held & held) const {
       Held moved;
       Walked walked;
+      const uint64_t broken = git_broken_reads_;
       for (const auto & answer : held) {
-        if (this->find_(answer.first, walked) != answer.second) [[unlikely]] {
+        if (this->find_(answer.first, walked) != answer.second && broken == git_broken_reads_) [[unlikely]] {
           moved.push_back(answer);
         }
       }
@@ -643,7 +644,8 @@ namespace fast_fs_hash {
           same = GitWorkTree::realOf(check.folder) == check.path;
         } else {
           // A file that did not open, for want of descriptors perhaps, is asked for again until it does
-          same = !check.record->entries.unread && check.place->same() && check.record->reads.sameFiles();
+          same = !check.record->entries.unread && check.place != nullptr && check.place->same() &&
+            check.record->reads.sameFiles();
         }
         if (!same) [[unlikely]] {
           changed.push_back(&check);
@@ -718,7 +720,7 @@ namespace fast_fs_hash {
     struct WatchTop : NonCopyable {
       std::string top;
       std::string commonDir;
-      std::shared_ptr<const GitReads> place;  // what tells its git directories: `.git`, commondir
+      std::shared_ptr<const GitReads> place;  // what tells its git directories: `.git`, commondir; null: ask again
       std::shared_ptr<GitSharedConfig> shared;
       std::shared_ptr<const GitConfigRecord> record;  // shared's, or read alike for this top alone
       std::shared_ptr<GitWorkTree> work;
@@ -854,7 +856,8 @@ namespace fast_fs_hash {
       filled_(state, *tree.top);
     }
 
-    /** Forgets what the top `path` and the folders below it say, tops too: it leads elsewhere now. */
+    /** Forgets what `path` and the folders below it say, tops too: it leads elsewhere now, or its `.git` came or went.
+     */
     void dropTree_(const std::string & path) {
       for (auto & [folder, below] : this->folders_) {
         if (watch_root_covers(path, folder)) {
@@ -878,8 +881,12 @@ namespace fast_fs_hash {
         return unseen;
       }
       state.isTop = top ? 1 : 0;
-      state.top = nullptr;  // what a top's git directory gave: read again when next needed
-      forget_(state);
+      if (was < 0) {
+        state.top = nullptr;  // what a top's git directory gave: read again when next needed
+        forget_(state);
+      } else {
+        this->dropTree_(folder);  // the folders below too: what they say was read for the work tree before
+      }
       if (top) {
         this->tops_.insert(folder);
       } else if (was == 1) {
@@ -982,6 +989,7 @@ namespace fast_fs_hash {
     /** Finds `top`'s config, read as a repository's: its values stand where git fails on it too, as a watcher has no
      *  other answer. Its work tree. */
     std::shared_ptr<GitWorkTree> readTop_(WatchTop & top, const GitConfigRecord * moved) {
+      const uint64_t broken = git_broken_reads_;
       if (this->system_ == nullptr) [[unlikely]] {
         // At the first top read: not the JS thread making the watcher
         this->system_ = std::make_shared<const GitSystemFiles>(git_system_files_(this->env_));
@@ -1001,6 +1009,10 @@ namespace fast_fs_hash {
       }};
       top.shared = GitSharedConfig::of(GitSharedConfig::dirsOf(gitDir, top.commonDir, false), this->env_);
       top.record = top.shared->current(start, this->system_, gitDir, top.commonDir, GitReadOrder::NONE, moved);
+      if (broken != git_broken_reads_) [[unlikely]] {
+        top.place = nullptr;
+        this->system_ = nullptr;
+      }
       return GitWorkTree::of(top.shared->dirs.gitDir, top.top);
     }
 

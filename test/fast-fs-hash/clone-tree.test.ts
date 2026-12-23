@@ -4,6 +4,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   appendFileSync,
   chmodSync,
@@ -15,7 +16,6 @@ import {
   lstatSync,
   lutimesSync,
   mkdirSync,
-  mkdtempSync,
   opendirSync,
   readdirSync,
   readFileSync,
@@ -31,7 +31,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 
 import { type CloneTreeOptions, cloneTree, cloneTreeSync } from "fast-fs-hash";
@@ -377,15 +376,16 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
     const from = join(dir, "from");
     put(from, "sub/file");
     execFileSync("mkfifo", [join(from, "sub/pipe")]);
-    // a socket's path is short where it is made: it is moved into the tree
-    const short = mkdtempSync(join(tmpdir(), "fsh-"));
     const server = createServer();
-    await new Promise<void>((resolve) => {
-      server.listen(join(short, "s"), resolve);
-    });
-    renameSync(join(short, "s"), join(from, "socket"));
-    server.close();
-    rmSync(short, { recursive: true });
+    const cwd = process.cwd();
+    process.chdir(from); // a socket's path has some 100 bytes at most
+    try {
+      await once(server.listen("s"), "listening");
+      renameSync("s", "socket"); // close() removes the name it was made by
+      server.close();
+    } finally {
+      process.chdir(cwd);
+    }
 
     const result = await cloneTree(from, join(dir, "to"), options);
 

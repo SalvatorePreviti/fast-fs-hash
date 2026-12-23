@@ -141,6 +141,28 @@ namespace fast_fs_hash {
     out.append(8 - ((40 + oidSize + 2 + entry.name.size()) % 8), '\0');
   }
 
+  /** Appends the untracked cache `cache` (gitformat-index(5)) with no folder in it, as git writes one it has yet to
+   *  fill: it stays on, and nothing it says is of the files before. Nothing where it does not read, as to git. */
+  inline void git_append_untracked_(std::string & out, std::string_view cache, size_t oidSize) {
+    const auto * const start = reinterpret_cast<const uint8_t *>(cache.data());
+    const uint8_t * const end = start + cache.size();
+    const uint8_t * at = start;
+    const size_t fixed = 36 + 36 + 4 + (2 * oidSize);  // the stats of two exclude files, the flags, the files' ids
+    uint64_t place = 0;  // the size of the name of the machine and folder it is for
+    if (!git_next_offset_(at, end, place) || place > cache.size() || static_cast<size_t>(end - at) < place + fixed) {
+      return;
+    }
+    const size_t excludes = static_cast<size_t>(at - start) + place + fixed;  // the name of the exclude files, a NUL
+    const size_t nul = cache.find('\0', excludes);
+    if (nul == std::string_view::npos) {
+      return;
+    }
+    out += "UNTR";
+    git_append_be32_(out, static_cast<uint32_t>(nul + 2));
+    out += cache.substr(0, nul + 1);
+    out += '\0';  // no folders
+  }
+
   /** The entries of a new index, and what it takes to write them; `method`: the one asked, which a refusal names. */
   class GitIndexWriter : NonCopyable {
    public:
@@ -151,11 +173,12 @@ namespace fast_fs_hash {
 
     const std::vector<GitNewEntry> & entries() const noexcept { return this->entries_; }
 
-    /** What takeTree() took: but for ALL, the refusal is told. */
+    /** What takeTree() took. */
     enum class Taken : uint8_t {
       ALL,
-      NO_TREE,  // the id is of none
-      UNREAD,  // a tree of it does not read here
+      NO_TREE,  // the id is of none: a refusal told
+      BROKEN,  // git reads no tree of its own there: a refusal told
+      UNREAD,  // only git can read a tree of it, as one a partial clone may fetch: nothing told
     };
 
     /** Takes the files and submodules of the tree `id` is, or leads to as a commit or a tag. */
@@ -169,7 +192,12 @@ namespace fast_fs_hash {
       const size_t oidSize = this->opened_.oidSize;
       uint8_t oid[GIT_OID_MAX];
       GitObject tree;
-      if (!this->opened_.id(id, oid) || !store.readTree(oid, tree, oid, true, false)) {
+      const bool whole = this->opened_.id(id, oid);
+      if (!whole || !store.readTree(oid, tree, oid, true, false)) {
+        // `oid`: where readTree ended, an object that is there but no tree, or one that did not read
+        if (whole && !store.absent(oid) && store.typeOf(oid) == 0) {
+          return Taken::UNREAD;
+        }
         this->refuse_("no tree of the repository", id);
         return Taken::NO_TREE;
       }
@@ -191,7 +219,7 @@ namespace fast_fs_hash {
         GitTreeEntry entry;
         if (!git_next_tree_entry_(folder.at, end, oidSize, entry)) [[unlikely]] {
           this->refuse_("a tree git does not read", id);
-          return Taken::UNREAD;
+          return Taken::BROKEN;
         }
         name += entry.name;
         if (entry.mode != GIT_MODE_FOLDER) {
@@ -200,10 +228,13 @@ namespace fast_fs_hash {
           continue;
         }
         name += '/';
+        if (store.deeper(open.size())) [[unlikely]] {
+          this->refuse_("a folder deeper than git reads", name);
+          return Taken::BROKEN;
+        }
         GitObject below;
-        if (store.deeper(open.size()) || !store.readParsed(entry.oid, below)) [[unlikely]] {
-          this->refuse_("a folder whose tree does not read", name);
-          return Taken::UNREAD;
+        if (!store.readParsed(entry.oid, below)) [[unlikely]] {
+          return Taken::UNREAD;  // one gone from a store that holds every object failed the call as damaged
         }
         enter(std::move(below));
       }
@@ -392,7 +423,7 @@ namespace fast_fs_hash {
   };
 
   /** Writes the index of the tree `from`, or where not `isTree` of what it lists (GitIndexWriter::takeListed); false
-   *  where git finds no work tree, or only git can read the repository. */
+   *  where git finds no work tree, or only git can read the repository or the tree. */
   inline bool git_write_index_run(
     GitRepository & repository, bool isTree, const std::string & from, GitWriteAnswer & answer
   ) {
@@ -406,10 +437,13 @@ namespace fast_fs_hash {
       return false;
     }
     GitIndexWriter writer(repository, opened, answer, "writeIndex");
-    if (isTree ? writer.takeTree(from) == GitIndexWriter::Taken::ALL : writer.takeListed(from)) {
+    const GitIndexWriter::Taken taken = isTree ? writer.takeTree(from)
+      : writer.takeListed(from)                ? GitIndexWriter::Taken::ALL
+                                               : GitIndexWriter::Taken::BROKEN;
+    if (taken == GitIndexWriter::Taken::ALL) {
       writer.write(path);
     }
-    return true;
+    return taken != GitIndexWriter::Taken::UNREAD;
   }
 
 }  // namespace fast_fs_hash

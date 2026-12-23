@@ -7,7 +7,7 @@ type Content = string | Buffer;
 /** Each file's text; of another mode, that and its text; of a submodule, that and its commit. */
 export type Tree = Readonly<Record<string, Content | { readonly mode: string; readonly text: Content }>>;
 
-export const link = (text: string) => ({ mode: "120000", text });
+export const link = (text: Content) => ({ mode: "120000", text });
 export const program = (text: Content) => ({ mode: "100755", text });
 export const submodule = (text: string) => ({ mode: "160000", text });
 

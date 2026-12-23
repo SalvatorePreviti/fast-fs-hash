@@ -1103,7 +1103,15 @@ export class GitRepository {
    * ```
    *
    * Its names and lines are the bytes git has, UTF-8 or not. A binary file is one line, `Binary files a/<name> and
-   * b/<name> differ` (`/dev/null` for no file), which only git's `--binary` says more of.
+   * b/<name> differ` (`/dev/null` for no file).
+   *
+   * With `binary` that command has `--binary`, and in place of the line stands the file's data, whole (`literal`) or as
+   * a `delta` from the other side where that is smaller, the new side's first, then the old one's. It is a patch
+   * `git apply` takes back, and `git apply -R`, every byte of it; it is not git's bytes. All around the data is git's,
+   * but the data is deflated by another library, and its deltas are found another way: two builds of a 2.3 MB addon
+   * differ by 624 KB of patch, 589 KB in git's, where the two files whole would take 3.4 MB. Files past
+   * `core.bigFileThreshold` (512 MiB) are in it too, as in git's: with `--binary` no size makes a file binary, and a
+   * text past it has its lines, up to the 1023 MiB below. `git apply` itself refuses a patch of about 1 GiB.
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
@@ -1148,14 +1156,15 @@ export class GitRepository {
    *   need no heading and have an answer, though git would refuse the driver's expression;
    * - for `"patch"`, the blob of a binary file is replaced, or there is no memory for the text;
    * - `core.bigFileThreshold` is a value git refuses, where git reads it: counting lines, where it judges a side by its
-   *   size: one counted whose `diff` attribute does not say and that it did not read before, or a link's whatever it
-   *   says; the new side only where the old one is not binary, but for `"hunks"` and `"patch"` both sides of a file
-   *   that changed kind; and where git hashes a file of the work tree: a racy one, one it counts, or, with `renames` or
-   *   counting lines, a racy one it reads in place of a blob (of the index's stat and id, converted by nothing):
-   *   counted, for a binary file only where its two ids differ, and for `"hunks"` and `"patch"` where the other side
-   *   was read for its content (not one its `diff` attribute calls text, nor one read for a rename) or either is no
-   *   regular file; and in any format against the work tree where git drops a change of the stat alone, then refreshes
-   *   the index it can lock and hashes a file whose stat changed there.
+   *   size: one counted whose `diff` attribute does not say and that it did not read before (with `binary` it reads
+   *   first both sides of one whose two ids differ), or a link's whatever it says; the new side only where the old one
+   *   is not binary, but for `"hunks"` and `"patch"` both sides of a file that changed kind; and where git hashes a
+   *   file of the work tree: a racy one, one it counts, or, with `renames` or counting lines, a racy one it reads in
+   *   place of a blob (of the index's stat and id, converted by nothing): counted, for a binary file only where its two
+   *   ids differ, and for `"hunks"` and `"patch"` where the other side was read for its content (not one its `diff`
+   *   attribute calls text, nor one read for a rename) or either is no regular file; and in any format against the work
+   *   tree where git drops a change of the stat alone, then refreshes the index it can lock and hashes a file whose
+   *   stat changed there.
    *
    * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
    * which this git diff does not read, and where
@@ -1180,6 +1189,7 @@ export class GitRepository {
    * const staged = await repository.diff({ to: { index: true } });
    * const unstaged = await repository.diff({ from: { index: true } });
    * const patch = await repository.diff({ from: "main", format: "patch", context: 1 });
+   * const backup = await repository.diff({ format: "patch", binary: true });
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` or `to` is no string,
    *  `{ index: true }` or null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no
@@ -1361,7 +1371,7 @@ export class GitRepository {
    * all in `from`, the id of a tree (or of a commit or a tag leading to one), or of the entries it lists, in any order.
    * With each file on disk whose content is its entry's goes its stat, so that git finds it unchanged without a
    * refresh; one that differs or is gone is told as such. `null` where git finds no work tree or only git can read the
-   * repository: then nothing is written.
+   * repository, or a tree of `from`, as one gone that a partial clone may fetch: then nothing is written.
    *
    * Never over an index that is there: to write another, remove the index first. It is made as git makes it, as
    * `index.lock`, then renamed. The objects come first: an entry's blob must be in the repository (a submodule's commit
@@ -1400,7 +1410,7 @@ export class GitRepository {
    * tree's, the answer is `null`, though git would delete it.
    *
    * `null` is for git to do: nothing was changed. It is the answer wherever git does more than write each blob as it
-   * is: a filter, `ident`, `eol` or `working-tree-encoding` attribute on a file to write, `core.autocrlf`,
+   * is: a filter, `ident`, `eol` or `working-tree-encoding` attribute on a file to write, `core.autocrlf` true,
    * `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`, `index.maxPathLen`, a
    * sparse checkout, a hook `post-index-change`, a submodule, a replaced object, one gone that a partial clone may
    * fetch, a file marked or in conflict in the index, a split index or one of another version, a repository inside a
@@ -1692,7 +1702,11 @@ export class GitRepository {
     return [untracked, folders, options?.renames ?? false, pathspecs, options?.ignored ?? false, ignoreSubmodules];
   }
 
-  #diffArgs(method: DiffMethod, options: GitDiffRecordsOptions | undefined, format: number): NativeGitDiffArgs {
+  #diffArgs(
+    method: DiffMethod,
+    options: (GitDiffOptions & GitDiffRecordsOptions) | undefined,
+    format: number,
+  ): NativeGitDiffArgs {
     const [folders, pathspecs] = askedOf(options);
     const from = options?.from;
     const to = options?.to;
@@ -1717,6 +1731,7 @@ export class GitRepository {
       pathspecs,
       context,
       method === "diffRecords" && (options?.moved ?? false),
+      method === "diff" && (options?.binary ?? false),
     ];
   }
 
