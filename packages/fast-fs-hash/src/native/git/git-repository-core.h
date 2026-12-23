@@ -175,7 +175,7 @@ namespace fast_fs_hash {
         }
       }
       if (git_is_empty_blob_(oid, store->oidSize()) && (store->plain() || store->real(oid) == oid)) {
-        return GitIndexCopy::READ;  // git holds it without a file
+        return GitIndexCopy::READ;  // its id gives its content, its file gone or not
       }
       GitObject blob;
       const bool read = store->read(oid, blob);
