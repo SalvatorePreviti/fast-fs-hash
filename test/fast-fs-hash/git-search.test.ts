@@ -33,6 +33,7 @@ function gitPrints(
     ...(options.words === true ? ["-w"] : []),
     ...(options.ignoreCase === true ? ["-i"] : []),
     ...(options.binary === false ? ["-I"] : []),
+    ...(options.allTexts === true ? ["--all-match"] : []),
     ...texts.flatMap((text) => ["-e", text]),
     "--",
     ...(options.pathspecs ?? []),
@@ -518,7 +519,19 @@ describe("GitRepository.search", () => {
   it("stops the native search by its byte", async () => {
     const native = binding.gitRepositoryCreate(aged({ f: "needle" }), gitRepositoryEnv(cases.env), true, false);
     const ask = (stop: number) =>
-      [["needle"], false, false, false, false, true, undefined, undefined, new Uint8Array([stop]), false] as const;
+      [
+        ["needle"],
+        false,
+        false,
+        false,
+        false,
+        true,
+        undefined,
+        undefined,
+        new Uint8Array([stop]),
+        false,
+        false,
+      ] as const;
     expect(namesIn(await binding.gitSearch(native, ...ask(0)))).toEqual(["f"]);
     expect(await binding.gitSearch(native, ...ask(1))).toBeNull();
     expect(binding.gitSearchSync(native, ...ask(1))).toBeNull();
@@ -594,6 +607,7 @@ describe("GitRepository.search", () => {
       for (const words of [false, true]) {
         for (const ignoreCase of [false, true]) {
           await expectLines(dir, texts, { words, ignoreCase, untracked: true });
+          await expectSearch(dir, texts, { words, ignoreCase, untracked: true, allTexts: true });
         }
       }
     }
@@ -620,6 +634,52 @@ describe("GitRepository.search", () => {
     expect(lines).toHaveLength(1 + 3 + 1 + 80_011 + 7 * 3);
     expect(lines?.at(-1)?.slice(0, 7)).toBe("open|26");
     await expectLines(dir, ["needle", "x"], { untracked: true, words: true });
+  });
+
+  it("takes with `allTexts` the files that hold each text on some line, and gives every line that holds one", async () => {
+    const PIECE = 256 * 1024;
+    const dir = cases.kept(() => {
+      const made = aged({
+        apart: "one\nx\ntwo\none\n",
+        binary: "one\0two",
+        first: "one\none\n",
+        second: "two",
+        together: "two one",
+        within: "ones\nTwo\n",
+      });
+      cases.puts(made, {
+        far: `one\n${"-\n".repeat(PIECE)}two`,
+        farther: `two\n${"-\n".repeat(PIECE)}one\n${"-\n".repeat(PIECE)}`,
+        lacks: `one\n${"-\n".repeat(PIECE)}one`,
+      });
+      return made;
+    });
+    const all = { allTexts: true, untracked: true };
+    expect(await expectSearch(dir, ["one", "two"], all)).toEqual(["apart", "binary", "far", "farther", "together"]);
+    expect(await expectSearch(dir, "one\ntwo", { allTexts: true, index: true })).toEqual([
+      "apart",
+      "binary",
+      "together",
+    ]);
+    expect(await expectSearch(dir, ["ONE", "two"], { ...all, ignoreCase: true, binary: false })).toEqual([
+      "apart",
+      "far",
+      "farther",
+      "together",
+      "within",
+    ]);
+    expect(await expectSearch(dir, ["one", "one"], { allTexts: true })).toHaveLength(5);
+    expect(await expectSearch(dir, ["one", "zz"], all)).toEqual([]);
+    expect(await expectLines(dir, ["one", "two"], all)).toEqual([
+      "apart|1|one",
+      "apart|3|two",
+      "apart|4|one",
+      "far|1|one",
+      "far|262146|two",
+      "farther|1|two",
+      "farther|262146|one",
+      "together|1|two one",
+    ]);
   });
 
   it("rejects with its signal's reason, aborted before or meanwhile", async () => {

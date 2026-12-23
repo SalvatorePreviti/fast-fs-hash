@@ -183,6 +183,8 @@ export type NativeGitSearchArgs = [
   stop: Uint8Array | undefined,
   /** The lines in place of the names; `binary` is then false. */
   lines: boolean,
+  /** Each of them in a file, in place of any. */
+  allTexts: boolean,
 ];
 
 /** One gitUntracked call's, as gitTracked's. */

@@ -40,7 +40,8 @@
 namespace fast_fs_hash {
 
   struct GitSearchOptions {
-    std::vector<std::string> texts;  // any of them, each of one line
+    std::vector<std::string> texts;  // each of one line
+    bool allTexts = false;  // each of them in a file, whatever the lines; else any
     bool index = false;  // the index's content alone
     bool untracked = false;
     bool words = false;
@@ -241,6 +242,7 @@ namespace fast_fs_hash {
       size_t base;
       std::string piece;
       std::vector<size_t> next;  // where a text is held next, for each of sought_
+      std::vector<bool> held;  // with `allTexts`, those of sought_ the file holds up to here
     };
 
     Reader & reader_(int thread) {
@@ -385,6 +387,7 @@ namespace fast_fs_hash {
      *  not to be read is passed over, as git does. */
     bool searchFile_(Reader & reader, File & file) {
       reader.path.replace(reader.base, std::string::npos, file.name);
+      reader.held.assign(this->options_.allTexts ? this->sought_.size() : 0, false);
       if (this->options_.index) {
         return this->searchBlob_(reader, file, nullptr);
       }
@@ -523,6 +526,23 @@ namespace fast_fs_hash {
 
     /** Looks for the texts in `text`, some of `file` after `line` of its lines: into its `found`, and its lines. */
     void look_(Reader & reader, File & file, std::string_view text, uint64_t line, bool begins, bool ends) {
+      if (this->options_.allTexts) {
+        bool all = true;
+        for (size_t i = 0; i < this->sought_.size(); ++i) {
+          if (!reader.held[i]) {
+            reader.held[i] = this->sought_[i].find(text, 0, begins, ends) != GitSearchText::NONE;
+          }
+          all = all && reader.held[i];
+          if (ends && !all) {
+            file.found = Found::NO;  // the lines it has so far are not asked for
+            return;
+          }
+        }
+        if (!this->options_.lines) {
+          file.found = all ? Found::YES : Found::NO;
+          return;
+        }
+      }
       if (this->options_.lines) {
         this->takeLines_(reader, file, text, line);
       } else if (std::ranges::any_of(this->sought_, [&](const GitSearchText & sought) {

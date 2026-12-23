@@ -167,6 +167,10 @@ export interface GitSearchOptions {
   words?: boolean | undefined;
   /** `-i`: the case of ASCII letters does not count. Default `false`. */
   ignoreCase?: boolean | undefined;
+  /** `--all-match`: only the files that hold each of the texts, on one line or on several; a text of several lines
+   *  is several texts. {@link GitRepository.searchLines} gives every line of theirs that holds one. Default
+   *  `false`. */
+  allTexts?: boolean | undefined;
   /** `false` is `-I`: a file git takes for binary, by its `diff` attribute or a NUL near its start, is left out.
    *  Default `true`. */
   binary?: boolean | undefined;
