@@ -1,7 +1,12 @@
 import { askGitSync, GIT, GIT_SAID, gitProgram } from "./fast-fs-hash/_run-git";
 
-/** Asks git once for the processes of the run, and says at its end, beside its failures, which git its rows met. */
+/** Takes the GIT_* of the terminal or the hook that started the run from its processes, so that no test hangs on them:
+ *  vite.config.ts gives them their own. Asks git once for them all, and says at the end, beside the failures, which git
+ *  the rows met. */
 export default function setup(): () => void {
+  for (const name of Object.keys(process.env).filter((key) => key.startsWith("GIT_"))) {
+    delete process.env[name];
+  }
   let version: string;
   try {
     version = askGitSync(".", ["version"]).out.toString().trim();
