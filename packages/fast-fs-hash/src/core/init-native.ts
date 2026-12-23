@@ -587,10 +587,11 @@ export interface BindingExportNative {
    *  unknown handle. */
   watchStartTaskDone(this: void, handle: number): boolean;
   /** Tests alone: the events macOS flagged as lost, by flag, to every watcher of the process so far, its walks of
-   *  every root and the longest of them; null on another OS. */
+   *  every root and the longest of them, the events copied while a watcher was busy and how often they were more than
+   *  it holds; null on another OS. */
   watchDropsForTests(
     this: void,
-  ): { user: number; kernel: number; mustScan: number; rescans: number; longestNs: number } | null;
+  ): Record<"user" | "kernel" | "mustScan" | "rescans" | "longestNs" | "copied" | "capped", number> | null;
   watchWriteSnapshot(
     this: void,
     root: string,

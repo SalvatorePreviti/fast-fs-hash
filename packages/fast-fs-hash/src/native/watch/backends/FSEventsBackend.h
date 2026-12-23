@@ -2,25 +2,17 @@
 #define _FAST_FS_HASH_WATCH_FSEVENTS_BACKEND_H
 
 /**
- * macOS FSEvents backend.
+ * macOS FSEvents backend: a stream of file events on a serial GCD queue, whose thread is GCD's.
  *
- * Schedules an FSEventStream (file-level events) on a serial GCD dispatch
- * queue — GCD owns the thread, not us (no hand-run CFRunLoop, no pool thread
- * parked). The stream callback runs on the GCD queue, classifies each changed
- * file (create/update/delete) against a lightweight existence set, applies the
- * ignore filter, and hands the batch to the core via
- * `pushEventsFromBackendThread()` (lock-guarded inbox + uv_async). The core's
- * membership filter + debounce do the rest.
+ * The stream's callback classifies each changed file against known_, applies the ignore filter and hands the batch to
+ * the core. What may walk (a folder's event, a rule file's, a dropped one) or finds the state busy is copied to a
+ * second queue, `queue_`, as macOS drops the events of a client that a walk holds.
  *
- * Start and every target or presence change switch inside one block on the queue: a
- * new stream starts beside the running one, which retires once it reports the removal
- * of a cookie written after the new one started; then only what changed is scanned (an added or
- * moved root's tree, an added member), so a write is in the scan or in a stream. A
- * stream is stopped, invalidated and released only on the queue, so no callback
- * runs beside a switch or after teardown — no mutex needed. With followSymlinks the
- * stream also watches each followed link's target; a scan finding that set
- * changed switches the stream the same way, on the queue. A link with no target cannot be
- * streamed: checkResolutions walks it once it resolves.
+ * Start and every target or presence change is one block on queue_: a new stream starts beside the running one, which
+ * retires at the removal of a cookie written after that start; then only what changed is scanned (an added or moved
+ * root's tree, an added member), so a write is in the scan or in a stream. With followSymlinks the stream also watches
+ * each followed link's target; a scan finding that set changed switches the stream the same way. A link with no target
+ * cannot be streamed: checkResolutions walks it once it resolves.
  */
 
 #include "watch/backends/SnapshotBackendBase.h"  // known_ + classifyFile_ / baselineKnown_ / rescanAllAndDiff_
@@ -44,6 +36,7 @@
 #  include <cstdlib>
 #  include <cstring>
 #  include <memory>
+#  include <mutex>
 #  include <string>
 #  include <string_view>
 #  include <unordered_map>
@@ -60,6 +53,8 @@ namespace fast_fs_hash {
     std::atomic<uint64_t> mustScan{0};  // MustScanSubDirs, which comes with either or alone
     std::atomic<uint64_t> rescans{0};  // whole rescans, a drop's and any other
     std::atomic<uint64_t> longestNs{0};  // the longest of them
+    std::atomic<uint64_t> copied{0};  // events a callback left to queue_
+    std::atomic<uint64_t> capped{0};  // times those waiting were more than a watcher holds
 
     void told(FSEventStreamEventFlags flags) noexcept {
       this->user.fetch_add((flags & kFSEventStreamEventFlagUserDropped) != 0 ? 1 : 0, std::memory_order_relaxed);
@@ -81,7 +76,9 @@ namespace fast_fs_hash {
   class FSEventsBackend final : public SnapshotBackendBase {
    public:
     explicit FSEventsBackend(Watcher * watcher) noexcept :
-      SnapshotBackendBase(watcher), queue_(dispatch_queue_create("fast_fs_hash.fsevents", DISPATCH_QUEUE_SERIAL)) {
+      SnapshotBackendBase(watcher),
+      queue_(dispatch_queue_create("fast_fs_hash.fsevents", DISPATCH_QUEUE_SERIAL)),
+      delivery_(dispatch_queue_create("fast_fs_hash.fsevents.delivery", DISPATCH_QUEUE_SERIAL)) {
       this->racy_.emplace();  // ItemModified may be of a write the walk read, coalesced, or a mode change
       this->walkedIds_ = &this->walkedRoots_;
       if (const char * envMs = ::getenv("FAST_FS_HASH_FSEVENTS_STALL_MS")) {
@@ -90,6 +87,9 @@ namespace fast_fs_hash {
       }
       if (const char * hold = ::getenv("FAST_FS_HASH_TEST_HOLD")) {
         this->holdFile_ = hold;
+      }
+      if (const char * most = ::getenv("FAST_FS_HASH_TEST_PENDING_MAX")) {  // tests only
+        this->pendingMax_ = std::strtoull(most, nullptr, 10);
       }
       this->stallTimer_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, this->queue_);
       if (this->stallTimer_ != nullptr) {
@@ -113,13 +113,17 @@ namespace fast_fs_hash {
         dispatch_release(this->queue_);
         this->queue_ = nullptr;
       }
+      if (this->delivery_ != nullptr) {
+        dispatch_release(this->delivery_);
+        this->delivery_ = nullptr;
+      }
     }
 
     /** The stream starts, then the walk, on the queue; no barrier is asked of the backend before started(). */
     void start() override {
       this->makeCookieDir_();
       SwitchCall call{.self = this, .moved = nullptr, .newStream = false, .retiring = false};
-      dispatch_sync_f(this->queue_, &call, &switch_cb_);
+      dispatch_sync_f(this->queue_, &call, &switchAlone_cb_);
     }
 
     /** Kept roots keep their baseline: only an added, removed or moved root's tree is rescanned and diffed (with
@@ -160,74 +164,226 @@ namespace fast_fs_hash {
     static constexpr FSEventStreamEventFlags DROP_FLAGS = kFSEventStreamEventFlagMustScanSubDirs |
       kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped;
 
+    /** A stream's callback info, freed once its stop returned. `number`: which stream a copy came from, as a released
+     *  one's address may be the next one's. */
+    struct StreamTag {
+      FSEventsBackend * self;
+      uint64_t number;
+    };
+
+    /** Events copied from the streams' callbacks, in the order they came. */
+    struct Pending {
+      struct Event {
+        FSEventStreamEventFlags flags;
+        uint32_t path;  // its place in `paths`
+      };
+      struct Batch {
+        uint64_t stream;  // its tag's number
+        size_t end;  // past its last event
+      };
+      std::string paths;  // each ended by a NUL
+      std::vector<Event> events;
+      std::vector<Batch> batches;
+      bool dropped = false;  // some were lost: only cookies are copied from there on
+
+      size_t bytes() const noexcept { return this->paths.size() + (this->events.size() * sizeof(Event)); }
+
+      /** Empties it, a small buffer kept for the next events. */
+      void clear() {
+        if (this->paths.capacity() + (this->events.capacity() * sizeof(Event)) > KEPT_BYTES) [[unlikely]] {
+          *this = Pending();
+          return;
+        }
+        this->paths.clear();
+        this->events.clear();
+        this->batches.clear();
+        this->dropped = false;
+      }
+    };
+
+    /** Holds work_ for a block of queue_, which delivery_ then leaves free: macOS's mutex may go again and again to the
+     *  thread that just let it go. */
+    class QueueWork : NonCopyable {
+     public:
+      explicit QueueWork(FSEventsBackend * backend) : self_(backend) {
+        backend->workWaits_.fetch_add(1, std::memory_order_relaxed);
+        backend->work_.lock();
+        backend->workWaits_.fetch_sub(1, std::memory_order_relaxed);
+      }
+      ~QueueWork() { this->self_->work_.unlock(); }
+
+     private:
+      FSEventsBackend * const self_;
+    };
+
+    /** On delivery_, held as short as can be: macOS drops what waits meanwhile (some 100 ms under 10,000 writes a
+     *  second), and the rescan a drop asks for takes longer. A short batch (short_) is classified here where no block
+     * of queue_ runs and no copy waits; any other is copied for queue_, which this never waits on. */
     static void callback_(
-      ConstFSEventStreamRef stream,
+      ConstFSEventStreamRef,
       void * info,
       size_t numEvents,
       void * eventPaths,
       const FSEventStreamEventFlags flags[],
       const FSEventStreamEventId[]
     ) {
-      auto * self = static_cast<FSEventsBackend *>(info);
+      const auto * tag = static_cast<const StreamTag *>(info);
+      FSEventsBackend * self = tag->self;
       auto * const * paths = static_cast<char **>(eventPaths);
-      const bool current = stream == self->stream_;
+      if (numEvents <= INLINE_MAX && self->workWaits_.load(std::memory_order_relaxed) == 0) [[likely]] {
+        const std::unique_lock work(self->work_, std::try_to_lock);
+        if (work.owns_lock() && self->short_(numEvents, paths, flags)) [[likely]] {
+          self->inline_ = true;
+          self->classify_(tag->number, numEvents, [&](size_t i) {
+            return Told{.path = paths[i], .flags = flags[i]};
+          });
+          self->inline_ = false;
+          return;
+        }
+      }
+      bool asked = false;
+      {
+        const std::scoped_lock lock(self->pendingMutex_);
+        Pending & pending = self->pending_;
+        const size_t before = pending.events.size();
+        for (size_t i = 0; i < numEvents; ++i) {
+          if ((flags[i] & DROP_FLAGS) != 0) [[unlikely]] {
+            pending.dropped = true;
+            fsevents_drops_.told(flags[i]);
+          }
+          if (pending.dropped && !self->inCookieDir_(paths[i])) [[unlikely]] {
+            continue;
+          }
+          pending.events.push_back({.flags = flags[i], .path = static_cast<uint32_t>(pending.paths.size())});
+          pending.paths.append(paths[i], ::strlen(paths[i]) + 1);
+        }
+        pending.batches.push_back({.stream = tag->number, .end = pending.events.size()});
+        fsevents_drops_.copied.fetch_add(pending.events.size() - before, std::memory_order_relaxed);
+        if (!pending.dropped && pending.bytes() > self->pendingMax_) [[unlikely]] {
+          pending.dropped = true;
+          fsevents_drops_.capped.fetch_add(1, std::memory_order_relaxed);
+        }
+        asked = std::exchange(self->takeAsked_, true);
+      }
+      if (!asked) {
+        dispatch_async_f(self->queue_, self, &take_cb_);
+      }
+    }
+
+    /** Whether these events are classified in some 10 us each, with no walk and no stream stopped: files alone, none
+     * git reads its rules or work trees from, and nothing left to walk or retire. No copy waits, which they would pass.
+     */
+    bool short_(size_t numEvents, char * const * paths, const FSEventStreamEventFlags * flags) const {
+      const GitWatchTrees * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
+      if (
+        this->takeAsked_ || !this->retiring_.empty() || !this->replacedRoots_.empty() || !this->ruleDirs_.empty() ||
+        (git != nullptr && git->topsMoved())
+      ) {
+        return false;
+      }
+      // the OS or library flags are int macros
+      // NOLINTNEXTLINE(bugprone-signed-bitwise)
+      constexpr FSEventStreamEventFlags LONG = DROP_FLAGS | kFSEventStreamEventFlagItemIsDir |
+        kFSEventStreamEventFlagItemIsSymlink | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount;
+      for (size_t i = 0; i < numEvents; ++i) {
+        const char * const name = ::strrchr(paths[i], '/');
+        if ((flags[i] & LONG) != 0 || (name != nullptr && ::strncmp(name, "/.git", 5) == 0)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    /** On queue_: classifies what the callbacks copied, or rescans every root once for all that was lost. */
+    static void take_cb_(void * ctx) {
+      auto * self = static_cast<FSEventsBackend *>(ctx);
+      const QueueWork work(self);
+      Pending & taken = self->taken_;
+      {
+        const std::scoped_lock lock(self->pendingMutex_);
+        std::swap(taken, self->pending_);
+        self->takeAsked_ = false;
+      }
+      if (self->stopped_) {
+        return;  // asked by a callback that ran beside close(): the core may be going
+      }
+      if (taken.dropped) [[unlikely]] {
+        for (const Pending::Event & event : taken.events) {
+          const char * path = taken.paths.c_str() + event.path;
+          if (self->inCookieDir_(path) && (event.flags & kFSEventStreamEventFlagItemRemoved) == 0U) {
+            ::unlink(path);  // refused for the folder itself
+          }
+        }
+        // A drop names every path of the stream: rescan them all. The rescan stops every retiring stream and meets
+        // every barrier asked; a root's rename lost with the rest, the next root check checks every root.
+        self->checkEveryRoot_ = true;
+        self->rescanAndMeet_(true);
+      } else {
+        size_t first = 0;
+        for (const Pending::Batch & batch : taken.batches) {
+          self->classify_(batch.stream, batch.end - first, [&](size_t i) {
+            const Pending::Event & event = taken.events[first + i];
+            return Told{.path = taken.paths.c_str() + event.path, .flags = event.flags};
+          });
+          first = batch.end;
+        }
+      }
+      taken.clear();
+    }
+
+    /** Whether `path` is the cookie folder or in it. */
+    bool inCookieDir_(const char * path) const noexcept {
+      const size_t length = this->cookieDir_.size();
+      return length != 0 && ::strncmp(path, this->cookieDir_.c_str(), length) == 0 &&
+        (path[length] == '/' || path[length] == '\0');
+    }
+
+    struct Told {
+      const char * path;
+      FSEventStreamEventFlags flags;
+    };
+
+    /** Under work_: the `count` events `at` gives, one callback's of the stream numbered `stream`. */
+    template <typename At>
+    void classify_(uint64_t stream, size_t count, const At & at) {
+      const bool current = this->stream_ != nullptr && this->tag_->number == stream;
       uint64_t retireAt = 0;  // a retiring stream's: the first cookie number that retires it
       if (!current) {
-        const auto found = std::ranges::find_if(self->retiring_, [&](const RetiringStream & retiringStream) {
-          return retiringStream.stream == stream;
+        const auto found = std::ranges::find_if(this->retiring_, [stream](const RetiringStream & retiringStream) {
+          return retiringStream.tag->number == stream;
         });
-        if (found == self->retiring_.end()) {
-          return;  // stopped earlier in this queue's run
+        if (found == this->retiring_.end()) {
+          return;  // stopped since
         }
         retireAt = found->retireAt;
       }
-      bool dropped = false;
-      for (size_t i = 0; i < numEvents; ++i) {
-        if ((flags[i] & DROP_FLAGS) != 0) [[unlikely]] {
-          dropped = true;
-          fsevents_drops_.told(flags[i]);
-        }
-      }
       std::vector<RawEvent> out;
-      out.reserve(dropped ? 0 : numEvents);
+      out.reserve(count);
       std::vector<std::string> reconcileDirs;
       std::string scratch;  // one warm path buffer for the whole batch
-      const std::string & cookieDir = self->cookieDir_;
-      const size_t cookieLen = cookieDir.size();
-      const std::string & cookieBase = self->cookieBasePhys_;
+      const size_t cookieLen = this->cookieDir_.size();
+      const std::string & cookieBase = this->cookieBasePhys_;
       uint64_t met = 0;
       bool retired = false;
-      for (size_t i = 0; i < numEvents && !retired; ++i) {
-        const char * eventPath = paths[i];
-        if (
-          cookieLen != 0 && ::strncmp(eventPath, cookieDir.c_str(), cookieLen) == 0 &&
-          (eventPath[cookieLen] == '/' || eventPath[cookieLen] == '\0')
-        ) {
+      for (size_t i = 0; i < count && !retired; ++i) {
+        const auto [eventPath, flags] = at(i);
+        if (this->inCookieDir_(eventPath)) {
           char * end = nullptr;
           const uint64_t seq = eventPath[cookieLen] == '/' ? std::strtoull(eventPath + cookieLen + 1, &end, 10) : 0;
           const bool cookie = (end != nullptr) && *end == '-';  // `<seq>-<n>`: nothing else in the folder is one
-          if (cookie && (flags[i] & kFSEventStreamEventFlagItemRemoved) == 0U) {
+          if (cookie && (flags & kFSEventStreamEventFlagItemRemoved) == 0U) {
             ::unlink(eventPath);
           } else if (cookie) {
             met = seq > met ? seq : met;
             // What follows the cookie, the newer stream holds: a retiring stream stops at it.
             retired = !current && std::strtoull(end + 1, nullptr, 10) >= retireAt;
           }
-        } else if (!dropped && (cookieBase.empty() || !watch_path_under(eventPath, cookieBase))) {  // others' cookies
-                                                                                                    // too
-          self->handleOne_(eventPath, flags[i], !current, out, reconcileDirs, scratch);
-          if (current && ((flags[i] & kFSEventStreamEventFlagItemRenamed) != 0U)) [[unlikely]] {
-            self->noteRootRenamed_(eventPath, reconcileDirs);
+        } else if (cookieBase.empty() || !watch_path_under(eventPath, cookieBase)) {  // others' cookies too
+          this->handleOne_(eventPath, flags, !current, out, reconcileDirs, scratch);
+          if (current && ((flags & kFSEventStreamEventFlagItemRenamed) != 0U)) [[unlikely]] {
+            this->noteRootRenamed_(eventPath, reconcileDirs);
           }
         }
-      }
-      if (dropped) {
-        // The OS lost events, and a drop names every path of the stream: rescan them all. The rescan
-        // stops every retiring stream (this one too) and meets every barrier asked; a root's rename it held is lost
-        // too, so the next root check checks every root.
-        self->checkEveryRoot_ = true;
-        self->rescanAndMeet_(true);
-        return;
       }
       if (!reconcileDirs.empty()) {
         // A structural dir change (create/remove/rename) can move a subtree with no
@@ -239,20 +395,20 @@ namespace fast_fs_hash {
         // above, so this adds no duplicates.
         std::ranges::sort(reconcileDirs);
         reconcileDirs.erase(std::ranges::unique(reconcileDirs).begin(), reconcileDirs.end());
-        self->refilter_(reconcileDirs, out);
+        this->refilter_(reconcileDirs, out);
       }
       if (current && met != 0) {
-        self->walkReplaced_(out);
+        this->walkReplaced_(out);
       }
-      self->pushEvents_(out);
+      this->pushEvents_(out);
       if (retired) {
-        self->retire_(stream);
+        this->retire_(stream);
       } else if (current && met != 0) {
-        self->stalled_ = false;  // fseventsd delivers again
-        self->restreamBackoffMs_ = 0;
-        self->seenSeq_ = met > self->seenSeq_ ? met : self->seenSeq_;
-        if (self->retiring_.empty()) {
-          self->meet_(self->seenSeq_);
+        this->stalled_ = false;  // fseventsd delivers again
+        this->restreamBackoffMs_ = 0;
+        this->seenSeq_ = met > this->seenSeq_ ? met : this->seenSeq_;
+        if (this->retiring_.empty()) {
+          this->meet_(this->seenSeq_);
         }
       }
     }
@@ -271,10 +427,10 @@ namespace fast_fs_hash {
    private:
     /** A retiring stream reported its cookie's removal: everything after it the newer stream holds. The
      *  barriers the current stream saw meanwhile are met once no older stream is left. */
-    void retire_(ConstFSEventStreamRef stream) {
+    void retire_(uint64_t stream) {
       for (auto it = this->retiring_.begin(); it != this->retiring_.end(); ++it) {
-        if (it->stream == stream) {
-          fsevents_stop_(it->stream);
+        if (it->tag->number == stream) {
+          this->stop_(it->stream);
           this->retiring_.erase(it);
           break;
         }
@@ -287,12 +443,12 @@ namespace fast_fs_hash {
     /** Stop every retiring stream (on the queue): what they could still report is on disk now. */
     void stopRetiring_() {
       for (const auto & retiring : this->retiring_) {
-        fsevents_stop_(retiring.stream);
+        this->stop_(retiring.stream);
       }
       this->retiring_.clear();
     }
 
-    /** Rescan every root on the stream's queue (serialised with the callback) and meet every barrier asked before it
+    /** Rescan every root on queue_ and meet every barrier asked before it
      *  started: their changes are on disk by then. `dropped`: the OS lost events, a member link's re-point too. */
     void rescanAndMeet_(bool dropped) {
       const uint64_t asked = this->w_->barrierAsked();
@@ -353,7 +509,11 @@ namespace fast_fs_hash {
       }
     }
 
-    static void barrier_cb_(void * ctx) { static_cast<FSEventsBackend *>(ctx)->askBarrier_(); }
+    static void barrier_cb_(void * ctx) {
+      auto * self = static_cast<FSEventsBackend *>(ctx);
+      const QueueWork work(self);
+      self->askBarrier_();
+    }
 
     /** Barrier `seq` met (on the queue): the stall clock stops once no barrier waits on a cookie, else restarts when
      *  this met a newer barrier (a cookie reported again is no progress). */
@@ -386,6 +546,7 @@ namespace fast_fs_hash {
      *  (as watchman's cookie timeout answers a query); until a cookie arrives again barriers are answered so. */
     static void stall_cb_(void * ctx) {
       auto * self = static_cast<FSEventsBackend *>(ctx);
+      const QueueWork work(self);
       const bool armed = self->stallArmed_;
       self->stallArmed_ = false;  // a fire ends the clock: the next cookie a barrier waits on starts it again
       if (!armed || self->stopped_ || self->metSeq_ >= self->cookieSeq_) {
@@ -410,7 +571,7 @@ namespace fast_fs_hash {
       );
       this->nextRestreamMs_ = now + this->restreamBackoffMs_;
       if (this->stream_ != nullptr) {
-        fsevents_stop_(this->stream_);
+        this->stop_(this->stream_);
         this->stream_ = nullptr;
       }
       this->answeredSeq_ = UNANSWERED;
@@ -607,8 +768,16 @@ namespace fast_fs_hash {
       }
     }
 
-    static void resolutions_cb_(void * ctx) { static_cast<FSEventsBackend *>(ctx)->checkResolutions_(false); }
-    static void resolutionsAtBarrier_cb_(void * ctx) { static_cast<FSEventsBackend *>(ctx)->checkResolutions_(true); }
+    static void resolutions_cb_(void * ctx) {
+      auto * self = static_cast<FSEventsBackend *>(ctx);
+      const QueueWork work(self);
+      self->checkResolutions_(false);
+    }
+    static void resolutionsAtBarrier_cb_(void * ctx) {
+      auto * self = static_cast<FSEventsBackend *>(ctx);
+      const QueueWork work(self);
+      self->checkResolutions_(true);
+    }
 
     /** Create cookie `<seq>-<n>` (a fresh name: an existing file raises no event),
      *  recreating the directory once if it is gone. */
@@ -766,7 +935,7 @@ namespace fast_fs_hash {
     void restream_() {
       this->answeredSeq_ = UNANSWERED;  // the stream replaced retires only at a cookie written from now on
       if (this->stream_ != nullptr) {
-        this->retiring_.push_back(RetiringStream{.stream = this->stream_, .retireAt = 0});
+        this->retiring_.push_back(RetiringStream{.stream = this->stream_, .tag = std::move(this->tag_), .retireAt = 0});
         this->stream_ = nullptr;
       }
       this->buildStream_();
@@ -1089,7 +1258,8 @@ namespace fast_fs_hash {
       this->excluded_ = this->wantedExclusions_();
 
       FSEventStreamContext ctx{};
-      ctx.info = this;
+      this->tag_ = std::make_unique<StreamTag>(StreamTag{.self = this, .number = ++this->streams_});
+      ctx.info = this->tag_.get();
       this->stream_ = FSEventStreamCreate(
         nullptr,
         &callback_,
@@ -1118,7 +1288,7 @@ namespace fast_fs_hash {
         FSEventStreamSetExclusionPaths(this->stream_, cfExcluded);  // refused: the callback still filters them
         CFRelease(cfExcluded);
       }
-      FSEventStreamSetDispatchQueue(this->stream_, this->queue_);
+      FSEventStreamSetDispatchQueue(this->stream_, this->delivery_);
       if (FSEventStreamStart(this->stream_) == 0U) {
         this->w_->reportError("fast-fs-hash: FSEventStreamStart failed");
         this->w_->requestFallback();  // nothing watched: polling takes over from the baseline
@@ -1128,24 +1298,41 @@ namespace fast_fs_hash {
       }
     }
 
-    static void fsevents_stop_(FSEventStreamRef stream) {
+    /** Stops `stream` on delivery_: FSEvents does not say that a callback under way on another queue has ended when a
+     *  stop returns. Under work_, on which delivery_ never waits. */
+    void stop_(FSEventStreamRef stream) {
+      if (this->inline_) [[unlikely]] {
+        stopHere_(stream);  // on delivery_ already
+      } else {
+        dispatch_sync_f(this->delivery_, stream, &stopHere_);
+      }
+    }
+
+    static void stopHere_(void * ref) {
+      auto * const stream = static_cast<FSEventStreamRef>(ref);
       FSEventStreamStop(stream);
       FSEventStreamInvalidate(stream);
       FSEventStreamRelease(stream);
     }
 
-    /** Stop every stream on the queue, so no callback runs beside it or after. */
-    void teardownStream_() { dispatch_sync_f(this->queue_, this, &teardown_cb_); }
+    /** Stop every stream on the queue, so no callback runs after; then wait out the take one may have asked meanwhile.
+     */
+    void teardownStream_() {
+      dispatch_sync_f(this->queue_, this, &teardown_cb_);
+      dispatch_sync_f(this->queue_, nullptr, [](void *) {
+      });
+    }
 
     static void teardown_cb_(void * ctx) {
       auto * self = static_cast<FSEventsBackend *>(ctx);
+      const QueueWork work(self);
       self->stopped_ = true;  // no later block reaches the core
       if (self->stallTimer_ != nullptr) {
         dispatch_source_cancel(self->stallTimer_);
       }
       self->stopRetiring_();
       if (self->stream_ != nullptr) {
-        fsevents_stop_(self->stream_);
+        self->stop_(self->stream_);
         self->stream_ = nullptr;
       }
     }
@@ -1157,17 +1344,23 @@ namespace fast_fs_hash {
       bool retiring;  // out: an older stream still runs beside the new one
     };
 
-    /** On the queue, so the streams' callbacks wait it out. After a new stream, the removal of a cookie written
+    /** On queue_, the streams' callbacks copying meanwhile. After a new stream, the removal of a cookie written
      *  after it started retires the older one and re-asks an outstanding barrier the new stream never saw (met at
      *  once with nothing watched). */
     void switch_(const std::vector<std::string> * moved) {
       SwitchCall call{.self = this, .moved = moved, .newStream = false, .retiring = false};
-      dispatch_sync_f(this->queue_, &call, &switch_cb_);
+      dispatch_sync_f(this->queue_, &call, &switchAlone_cb_);
       if (call.newStream && (call.retiring || this->w_->barrierOutstanding() != 0)) {
         this->requestBarrier(this->w_->barrierAsked());
       }
     }
 
+    static void switchAlone_cb_(void * ctx) {
+      const QueueWork work(static_cast<SwitchCall *>(ctx)->self);
+      switch_cb_(ctx);
+    }
+
+    /** Under work_, which checkResolutions_ holds already. */
     static void switch_cb_(void * ctx) {
       auto * call = static_cast<SwitchCall *>(ctx);
       FSEventsBackend * self = call->self;
@@ -1345,10 +1538,26 @@ namespace fast_fs_hash {
 
     struct RetiringStream {
       FSEventStreamRef stream;
+      std::unique_ptr<StreamTag> tag;
       uint64_t retireAt;  // the cookie number from which a removal it reports retires it
     };
 
+    static constexpr size_t PENDING_MAX = size_t{16}
+      << 20;  // 10 s of 10,000 events a second, 60 times the longest walk
+    static constexpr size_t KEPT_BYTES = size_t{64} << 10;  // of a Pending between bursts
     dispatch_queue_t queue_ = nullptr;
+    static constexpr size_t INLINE_MAX = 1024;  // events classified on delivery_ at once: some 10 ms
+    dispatch_queue_t delivery_ = nullptr;  // the streams': waits on nothing but pendingMutex_
+    std::mutex work_;  // the backend's state but pending_: each block of queue_, or a callback that found it free
+    std::atomic<int> workWaits_{0};  // blocks of queue_ waiting for work_
+    bool inline_ = false;  // work_ is a callback's, on delivery_
+    std::mutex pendingMutex_;  // the two below; taken under work_ or alone
+    Pending pending_;
+    bool takeAsked_ = false;  // a take_cb_ is queued, for the copies in pending_; cleared under work_ too
+    Pending taken_;  // the copies being classified, empty between takes (queue)
+    size_t pendingMax_ = PENDING_MAX;  // bytes, past which the copies count as dropped
+    std::unique_ptr<StreamTag> tag_;  // stream_'s (queue)
+    uint64_t streams_ = 0;  // made so far (queue)
     FSEventStreamRef stream_ = nullptr;  // the current stream: written on the queue
     bool stopped_ = false;  // the teardown ran (on the queue, which alone reads it: serial, so no atomic)
     std::vector<RetiringStream> retiring_;  // older streams still delivering (queue only)
@@ -1378,8 +1587,8 @@ namespace fast_fs_hash {
     uint64_t restreamBackoffMs_ = 0;  // the wait after the last stall's restream; 0 once a cookie arrives (queue)
     uint64_t nextRestreamMs_ = 0;  // CLOCK_UPTIME_RAW ms before which a stall keeps the stream (queue)
     dispatch_source_t stallTimer_ = nullptr;
-    // `known_` (from SnapshotBackendBase) is written on the stream's queue, or on the loop
-    // thread once the stream is stopped (the swap to poll): never beside a callback, so no lock.
+    // `known_` (from SnapshotBackendBase) is written under work_, or on the loop
+    // thread once the stream is stopped (the swap to poll).
   };
 
 }  // namespace fast_fs_hash
