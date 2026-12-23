@@ -96,14 +96,27 @@ namespace fast_fs_hash {
     auto operator<=>(const GitPathspecEnv &) const = default;
   };
 
-  /** The environment git finds its config by, as the caller's thread sees it. */
-  struct GitEnv {
+  /** What of the environment a read of the config rests on, each a part of GitSharedConfig's key: what reads the config
+   *  takes this alone, so that none it reads is left out there. */
+  struct GitConfigFilesEnv {
     std::string home;
     std::string xdgConfigHome;
     std::string configGlobal;
     bool hasConfigGlobal = false;  // GIT_CONFIG_GLOBAL set (empty: no global config)
     std::optional<std::string> path;  // PATH: the git whose system files are read (git_system_files_)
+    std::string pathFrom;  // the folder git is started in, where PATH has a relative or an empty one; a watcher's: none
     std::string developerDir;  // DEVELOPER_DIR
+    std::string configSystemFile;  // GIT_CONFIG_SYSTEM, when hasConfigSystemFile
+    bool hasConfigSystemFile = false;
+    bool noSystem = false;  // GIT_CONFIG_NOSYSTEM
+    std::optional<bool> attrNoSystem = false;  // GIT_ATTR_NOSYSTEM; nullopt: git fails where it reads attributes
+    GitConfigEnv config;  // the entries set beside the files
+
+    auto operator<=>(const GitConfigFilesEnv &) const = default;
+  };
+
+  /** The environment git runs by, as the caller's thread sees it. */
+  struct GitEnv : GitConfigFilesEnv {
     std::string pwd;  // PWD
     std::optional<std::string> configFile;  // GIT_CONFIG, which git config alone reads
     std::optional<std::string> refStorage;  // GIT_REF_STORAGE_FORMAT, else GIT_REFERENCE_BACKEND
@@ -120,16 +133,11 @@ namespace fast_fs_hash {
     std::optional<std::string> graftFile;  // GIT_GRAFT_FILE
     std::optional<std::string> shallowFile;  // GIT_SHALLOW_FILE
     std::optional<std::string> attrSource;  // GIT_ATTR_SOURCE: the tree the folders' attributes are read from
-    std::string configSystemFile;  // GIT_CONFIG_SYSTEM, when hasConfigSystemFile
-    bool hasConfigSystemFile = false;
-    bool noSystem = false;  // GIT_CONFIG_NOSYSTEM
-    std::optional<bool> attrNoSystem = false;  // GIT_ATTR_NOSYSTEM; nullopt: git fails where it reads attributes
     GitPathspecEnv pathspecs;
     std::optional<bool> acrossFilesystem =
       false;  // GIT_DISCOVERY_ACROSS_FILESYSTEM; nullopt: where it looks for a .git
     std::string otherOwner;  // GIT_TEST_ASSUME_DIFFERENT_OWNER: every repository is another user's to git
     std::string sudoUser;  // SUDO_UID
-    GitConfigEnv config;  // the entries set beside the files
     std::optional<std::string> timeZone;  // TZ
     std::optional<std::string> characters;  // the locale LC_ALL, LC_CTYPE or LANG names; none: they are unset or empty
     std::optional<std::string> dateNow;  // GIT_TEST_DATE_NOW: the time a date counts from
@@ -138,7 +146,7 @@ namespace fast_fs_hash {
     auto operator<=>(const GitEnv &) const = default;  // a key of GitRepositoryState
   };
 
-  /** git's system files for a GitEnv (git_system_files_), each in git's order. */
+  /** git's system files for a GitConfigFilesEnv (git_system_files_), each in git's order. */
   struct GitSystemFiles {
     std::vector<std::string> config;
     std::vector<std::string> attributes;
@@ -148,7 +156,7 @@ namespace fast_fs_hash {
     bool operator==(const GitSystemFiles & other) const = default;
   };
 
-  /** Where the first `git` on `pathVar` reads its system files: `etc`, its sysconfdir (git's Makefile: `/etc` for
+  /** Where the first `git` on PATH reads its system files: `etc`, its sysconfdir (git's Makefile: `/etc` for
    *  the `/usr` prefix, else the prefix's; Homebrew's for its Cellar); on macOS `share`, read first, Apple's developer
    *  folder's `usr/share/git-core` (`/usr/bin/git` runs DEVELOPER_DIR's, else xcode-select's). None on Windows. */
   struct GitSystemDirs {
@@ -187,22 +195,40 @@ namespace fast_fs_hash {
 #endif
 
 #ifndef _WIN32
-  /** The first program `name` on `pathVar`, its relative folders passed over, `relative` then set; empty: none. */
+  /** Whether a folder of a PATH is relative or empty, which a program started in a folder is looked for from. */
+  inline bool git_path_relative_(std::string_view path) {
+    for (size_t at = 0; at < path.size() && path[at] == '/'; ++at) {
+      at = path.find(':', at);
+      if (at == std::string_view::npos) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** The first program `name` on `pathVar` as exec finds it once in the folder `from`; empty: none. With no `from` the
+   *  relative and the empty folders are passed over, `relative` then set. */
   inline std::string git_on_path_(
-    const std::optional<std::string> & pathVar, std::string_view name, bool * relative = nullptr
+    const std::optional<std::string> & pathVar,
+    std::string_view name,
+    const std::string & from,
+    bool * relative = nullptr
   ) {
     const std::string path = pathVar.value_or(_PATH_DEFPATH);  // where exec looks
     for (size_t start = 0; start <= path.size();) {
       const size_t colon = std::min(path.find(':', start), path.size());
       std::string candidate = path.substr(start, colon - start);
       start = colon + 1;
-      if (candidate.empty() || candidate[0] != '/') {
-        if (relative != nullptr) {
-          *relative = true;
+      candidate.append(candidate.empty() ? "" : "/").append(name);
+      if (candidate[0] != '/') {
+        if (from.empty()) {
+          if (relative != nullptr) {
+            *relative = true;
+          }
+          continue;
         }
-        continue;  // the current folder: a watcher's or a service's is no shell's
+        candidate = git_path_from_(from, candidate);
       }
-      candidate.append("/").append(name);
       struct stat st{};
       if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(candidate.c_str(), X_OK) == 0) {
         return candidate;
@@ -267,11 +293,11 @@ namespace fast_fs_hash {
   }
 #endif
 
-  inline GitSystemDirs git_system_dirs_(const std::optional<std::string> & pathVar, const std::string & developerDir) {
+  inline GitSystemDirs git_system_dirs_(const GitConfigFilesEnv & env) {
     GitSystemDirs dirs;
 #ifndef _WIN32
     bool relative = false;  // a git there, which only the folder it is started from tells, would run before this one
-    std::string found = git_on_path_(pathVar, "git", &relative);
+    std::string found = git_on_path_(env.path, "git", env.pathFrom, &relative);
     if (found.empty()) {
       dirs.etc = "/etc";  // a distribution's, were there one
       dirs.unknown = relative;
@@ -299,7 +325,7 @@ namespace fast_fs_hash {
 #  ifdef __APPLE__
     std::string dev;
     if (prefix == "/usr") {
-      dev = developerDir;
+      dev = env.developerDir;
       if (dev.empty()) {
         char buf[PATH_MAX];
         const ssize_t n = ::readlink("/var/db/xcode_select_link", buf, sizeof(buf) - 1);
@@ -322,8 +348,6 @@ namespace fast_fs_hash {
       dirs.share = dev + "/usr/share/git-core";
       dirs.prefix = dev + "/usr";
     }
-#  else
-    (void)developerDir;
 #  endif
     const size_t cellar = prefix.find("/Cellar/git/");
     if (dirs.prefix.empty()) {
@@ -338,18 +362,17 @@ namespace fast_fs_hash {
     dirs.etc = prefix == "/usr" ? std::string("/etc") : prefix + "/etc";
 #else
     dirs.unknown = true;  // none is looked for
-    (void)pathVar;
-    (void)developerDir;
+    (void)env;
 #endif
     return dirs;
   }
 
   /** `env`'s system files, as git reads them (a PATH walk: called off the JS thread): Apple's developer folder's
    *  first, then GIT_CONFIG_SYSTEM in place of the sysconfdir's; none under the NOSYSTEM variables. */
-  inline GitSystemFiles git_system_files_(const GitEnv & env) {
+  inline GitSystemFiles git_system_files_(const GitConfigFilesEnv & env) {
     GitSystemFiles files;
     const GitSystemDirs dirs =
-      env.noSystem && env.attrNoSystem.value_or(true) ? GitSystemDirs() : git_system_dirs_(env.path, env.developerDir);
+      env.noSystem && env.attrNoSystem.value_or(true) ? GitSystemDirs() : git_system_dirs_(env);
     if (!env.noSystem) {
       files.unknown = dirs.unknown;
       if (!dirs.share.empty()) {
@@ -434,14 +457,14 @@ namespace fast_fs_hash {
   }
 
   /** Where the git on PATH is installed; empty where only that one can tell. */
-  inline std::string git_prefix_(const GitEnv & env) {
-    const GitSystemDirs dirs = git_system_dirs_(env.path, env.developerDir);
+  inline std::string git_prefix_(const GitConfigFilesEnv & env) {
+    const GitSystemDirs dirs = git_system_dirs_(env);
     return dirs.unknown ? std::string() : dirs.prefix;
   }
 
   /** Puts a path in place of the start of a config's path that stands for one: `~` the home, `~user` that user's,
    *  `%(prefix)/` git's own. `path` is as it was unless DONE. */
-  inline GitExpanded git_expand_path_(std::string & path, const GitEnv & env) {
+  inline GitExpanded git_expand_path_(std::string & path, const GitConfigFilesEnv & env) {
     constexpr std::string_view prefix = "%(prefix)/";
     if (path.starts_with(prefix)) {
       const std::string installed = git_prefix_(env);
@@ -559,7 +582,7 @@ namespace fast_fs_hash {
   }
 
   /** Whether git fails to expand `value`, a path or an `:(optional)` one. */
-  inline bool git_config_refuses_path_(const std::string & value, const GitEnv & env) {
+  inline bool git_config_refuses_path_(const std::string & value, const GitConfigFilesEnv & env) {
     std::string path = value.substr(value.starts_with(GIT_OPTIONAL_PATH) ? GIT_OPTIONAL_PATH.size() : 0);
     return git_expand_path_(path, env) == GitExpanded::REFUSED;
   }
@@ -709,7 +732,7 @@ namespace fast_fs_hash {
   /** Where git is as it reads a repository's config. */
   struct GitConfigStart {
     bool linked = false;  // GitDirs::linked: core.bare and core.worktree of the shared config are the main work tree's
-    std::string folder;  // a relative path of GitEnv's starts there; empty: none is one
+    std::string folder;  // a relative path of GitConfigFilesEnv's starts there; empty: none is one
     std::string gitDir;  // the git directory as git is given it, maybe relative; empty: by its realpath alone
     const std::string * root = nullptr;  // the folder git is started in, its links followed; null: a watcher's read
     const std::string * spelled = nullptr;  // with root: that folder as the one who starts git may spell it
@@ -781,7 +804,7 @@ namespace fast_fs_hash {
    */
   struct GitConfigScope {
     // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members): a scope lives on the reader's stack only
-    const GitEnv & env;
+    const GitConfigFilesEnv & env;
     const std::string & gitDir;  // absolute
     const std::string & commonDir;
     // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
@@ -796,7 +819,7 @@ namespace fast_fs_hash {
     bool inIncludeIf = false;  // where git refuses a remote's URL while it reads them all
     bool tooDeep = false;  // the includes went past git's depth: it dies, and no other is followed
 
-    /** `path`, GitEnv's, as git opens it. */
+    /** `path`, GitConfigFilesEnv's, as git opens it. */
     std::string at(const std::string & path) const {
       return this->start == nullptr || this->start->folder.empty() ? path : git_path_from_(this->start->folder, path);
     }
@@ -1638,7 +1661,7 @@ namespace fast_fs_hash {
   }
 
   /** git's XDG config folder: `$XDG_CONFIG_HOME/git`, else `.config/git` in the home folder, else none. */
-  inline std::string git_xdg_dir_(const GitEnv & env) {
+  inline std::string git_xdg_dir_(const GitConfigFilesEnv & env) {
     if (!env.xdgConfigHome.empty()) {
       return env.xdgConfigHome + "/git";
     }
@@ -1647,7 +1670,9 @@ namespace fast_fs_hash {
 
   /** Reads the environment's entries, the last of git's order, with what they include. core.bare and core.worktree are
    *  the repository's own files' to set: GitConfigEnv::bare. */
-  inline void git_read_env_(const GitEnv & env, GitConfig & config, GitReads & reads, GitConfigScope & scope) {
+  inline void git_read_env_(
+    const GitConfigFilesEnv & env, GitConfig & config, GitReads & reads, GitConfigScope & scope
+  ) {
     const std::string none;
     GitConfigReader reader(none, config, reads, scope);
     for (const auto & [key, value] : env.config.entries) {
@@ -1663,7 +1688,7 @@ namespace fast_fs_hash {
    *  XDG git/config then HOME's .gitconfig), the common directory's config, config.worktree under its
    *  extensions.worktreeConfig, then the environment's entries unless they are refused. */
   inline void git_read_configs_once_(
-    const GitEnv & env,
+    const GitConfigFilesEnv & env,
     const GitSystemFiles & system,
     const std::string & xdgGit,
     GitConfig & config,
@@ -1764,7 +1789,7 @@ namespace fast_fs_hash {
   /** A top's config as git reads it (git_read_configs_once_), a hasconfig:remote.*.url condition met by every remote
    *  URL of the config first; every entry goes to `entries` when given. `start`: GitConfigScope's. */
   inline void git_read_configs_(
-    const GitEnv & env,
+    const GitConfigFilesEnv & env,
     const GitSystemFiles & system,
     const std::string & xdgGit,
     GitConfig & config,
