@@ -257,6 +257,8 @@ export type NativeGitDiffArgs = [
   dstPrefix: string,
   /** Of gitDiffRecords alone. */
   untrackedApart: boolean,
+  /** git's word for it; `undefined`: untracked. */
+  ignoreSubmodules: string | undefined,
 ];
 
 /** One gitShortIds call's. */

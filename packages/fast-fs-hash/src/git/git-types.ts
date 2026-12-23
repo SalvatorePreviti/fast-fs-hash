@@ -246,6 +246,10 @@ export type GitUntrackedMode = "all" | "normal" | "no";
  *  untracked files, or all but another commit checked out. */
 export type GitIgnoreSubmodules = "none" | "untracked" | "dirty";
 
+/** What {@link GitRepository.diff} passes over in a submodule: as {@link GitIgnoreSubmodules}, or `"all"`, any change of
+ *  one, added and deleted too, but that a file becomes or became one. */
+export type GitDiffIgnoreSubmodules = GitIgnoreSubmodules | "all";
+
 /** Options for {@link GitRepository.changes}. */
 export interface GitChangesOptions {
   /** Default `"normal"`, git's own: `status.showUntrackedFiles` changes nothing but by a value git refuses. */
@@ -381,6 +385,8 @@ export interface GitDiffOptions {
   srcPrefix?: string | undefined;
   /** `--dst-prefix`: the new side's, as `srcPrefix`. Default `"b/"`. */
   dstPrefix?: string | undefined;
+  /** `--ignore-submodules`, whatever the config says. Default `"untracked"`, git's own. */
+  ignoreSubmodules?: GitDiffIgnoreSubmodules | undefined;
   /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`), of those listed
    *  where both are given, as git 2.36 and later. With a `*`, every change when one of them is there, else nothing.
    *  Default every change. */

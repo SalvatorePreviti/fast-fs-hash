@@ -353,7 +353,7 @@ namespace fast_fs_hash {
   }
 
   /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, pathspecs, context, moved,
-   *  binary, srcPrefix, dstPrefix, untrackedApart) */
+   *  binary, srcPrefix, dstPrefix, untrackedApart, ignoreSubmodules) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options, GitFolderNames & names) {
     options.from = git_text_(info[1]);
     options.fromEmpty = info[1].IsString() && options.from.empty();
@@ -374,6 +374,7 @@ namespace fast_fs_hash {
     options.binary = arg_true_(info[13]);
     options.prefixes = {.from = git_text_(info[14]), .to = git_text_(info[15])};
     options.apart = arg_true_(info[16]);
+    options.submodules = git_submodule_ignore_(git_text_(info[17])).value_or(options.submodules);
   }
 
   /** (handle, revisions[] or the one alone, length) */

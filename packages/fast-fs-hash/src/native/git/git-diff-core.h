@@ -86,6 +86,23 @@ namespace fast_fs_hash {
     bool refreshes = true;  // diff.autoRefreshIndex: against the work tree, a file of another stat alone is no change
   };
 
+  /** What git passes over of a submodule's changes (--ignore-submodules), each value also what those before it do. */
+  enum class GitSubmoduleIgnore : uint8_t {
+    NONE,
+    UNTRACKED,  // files untracked in it
+    DIRTY,  // all but another commit checked out
+    ALL,
+  };
+
+  /** The value as git's config spells it; none where git takes it for no such value. */
+  inline std::optional<GitSubmoduleIgnore> git_submodule_ignore_(std::string_view value) {
+    return value == "none"   ? std::optional(GitSubmoduleIgnore::NONE)
+      : value == "untracked" ? std::optional(GitSubmoduleIgnore::UNTRACKED)
+      : value == "dirty"     ? std::optional(GitSubmoduleIgnore::DIRTY)
+      : value == "all"       ? std::optional(GitSubmoduleIgnore::ALL)
+                             : std::nullopt;
+  }
+
   /** What git diff compares a tree with: each value is the JS side's number for it. */
   enum class GitDiffSide : uint8_t { WORK_TREE, INDEX, REVISION };
 
@@ -108,6 +125,7 @@ namespace fast_fs_hash {
     GitPatchPrefixes prefixes;  // a patch's
     bool moved = false;  // of the records' formats: which lines were moved too
     std::string filter;  // the statuses listed, empty for all; a '*': everything where one is among them, else nothing
+    GitSubmoduleIgnore submodules = GitSubmoduleIgnore::UNTRACKED;  // whatever is configured
     GitDetect detect = GitDetect::NONE;
     uint32_t renameLimit = 0;  // git's -l, 0 for none
     bool everything = true;
@@ -1421,6 +1439,17 @@ namespace fast_fs_hash {
    *  can tell. */
   using GitDiffCounted = std::function<bool(std::span<const uint32_t>)>;
 
+  /** Has nothing told of a change git drops with --ignore-submodules=all, before it looks for renames: any of a
+   *  submodule but one that a file becomes or became, or that is unmerged. */
+  inline void git_diff_pass_link_(GitDiffRecord & record) noexcept {
+    const bool from = record.fromMode == GIT_MODE_GITLINK;
+    const bool to = record.toMode == GIT_MODE_GITLINK;
+    if (record.status != 'U' && ((from && to) || (from && record.toMode == 0) || (to && record.fromMode == 0))) {
+      record.fromMode = record.toMode = 0;  // no rename's side
+      record.moved = true;
+    }
+  }
+
   /** Writes `changes`, all there are, into `out`, those that are renames as such where the options ask, the lines
    *  counted where the format has them (on `pool`, null: on this thread); false where only git can tell. `disk`:
    *  GitRenames'; `counted`, null: nothing to read. */
@@ -1436,6 +1465,9 @@ namespace fast_fs_hash {
     GitDiffAnswer & out
   ) {
     out.text = options.format == GIT_DIFF_PATCH || options.format == GIT_DIFF_RECORDS_PATCH;
+    if (options.submodules == GitSubmoduleIgnore::ALL) {
+      std::ranges::for_each(changes.list, git_diff_pass_link_);
+    }
     const bool paired = GitRenames::pairs(changes, options.detect);
     if (!git_diff_renames_(repository, objects, options, config.unread, changes, disk)) {
       return false;
@@ -1526,7 +1558,7 @@ namespace fast_fs_hash {
     bool run(GitDiffAnswer & out, ThreadPool * pool, const GitDiffConfig & config) {
       if (
         this->options_.detect != GitDetect::NONE || git_diff_counts_(this->options_.format) || !config.order.empty() ||
-        config.orderUnread
+        config.orderUnread || this->options_.submodules == GitSubmoduleIgnore::ALL
       ) {
         GitDiffRecords changes;
         return this->collect(changes) &&
